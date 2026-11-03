@@ -53,7 +53,13 @@ Integration tests that need Docker are marked/segregated and are not part of the
 
 - C#: file-scoped namespaces, `_camelCase` private fields, warnings are errors, central package versions in
   `backend/Directory.Packages.props`. Handlers implement `ICommandHandler<,>` / `IQueryHandler<,>`; expected failures
-  use `Result`, not exceptions. Cross-module access only through `DocuMind.Application.Contracts.<Module>`.
+  use `Result`, not exceptions. Modules never reach into each other's namespaces in ANY layer; cross-module access
+  goes only through `DocuMind.<Layer>.Contracts.<Module>` (enforced by `ModuleBoundaries` architecture tests).
+  The Application project references only Domain and the DI abstractions, never the ASP.NET Core framework.
 - Python: type hints everywhere, mypy strict, `core/` and `services/` never import concrete adapters (enforced by test).
-- Angular: standalone components, signals, `input()`/`output()`, `ui/` never calls HTTP (enforced by lint).
+- Angular: standalone components, signals, `input()`/`output()`. `ui/` and `shared/` never call HTTP: no `HttpClient`
+  (static or dynamic import), `fetch` or `XMLHttpRequest` (enforced by lint; `data-access/` is where HTTP lives).
+- Secrets are EMPTY in the `.env.example` files on purpose; generate values with
+  `uv run python -c "import secrets; print(secrets.token_hex(32))"`. Never reintroduce placeholder secrets.
+- The AI service is default-deny: every route except `/health` needs `X-Internal-Api-Key` (middleware, no per-route opt-in).
 - Test names describe behaviour: `Viewer_cannot_upload_to_folder`, `test_empty_allowed_folders_returns_no_chunks`.
