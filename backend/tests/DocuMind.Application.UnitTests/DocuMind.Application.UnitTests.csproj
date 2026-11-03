@@ -5,11 +5,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="NSubstitute" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Using Include="NSubstitute" />
+    <!-- The tests build a real ServiceProvider; the Application project itself only sees the abstractions. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
 </Project>
