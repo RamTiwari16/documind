@@ -17,10 +17,13 @@ or personal data.
 ## Run it
 
 ```bash
-cp .env.example .env                        # then replace every "change-me"
+cp .env.example .env                        # secrets are EMPTY on purpose: fill in every one
 cp ai-service/.env.example ai-service/.env  # add your Gemini key here, and only here
+# generate a strong secret (64 hex chars) for each one:
+uv run python -c "import secrets; print(secrets.token_hex(32))"
 docker compose up -d --build
 docker compose --profile local-llm up -d --build   # also start Ollama
+# app: http://localhost:4200   API: http://localhost:5080
 ```
 
 ## Run the tests
