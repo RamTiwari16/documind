@@ -7,7 +7,7 @@ Wait for "go" before starting the next milestone.
 
 | # | Milestone | Status | Notes |
 |---|---|---|---|
-| M0 | Foundation | in review | `docs/plan/M0.md` |
+| M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
 | M1 | Identity and RBAC | todo | |
 | M2 | Documents and ingestion | todo | needs Docker Desktop on the dev machine |
 | M3 | Ask with RAG | todo | |
