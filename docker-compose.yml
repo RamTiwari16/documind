@@ -3,18 +3,36 @@
 #   docker compose --profile local-llm up -d --build   # plus the local Ollama fallback
 #
 # Needs two git-ignored files: ./.env (from .env.example) and ./ai-service/.env (from ai-service/.env.example).
-# Only the browser-facing and developer ports are published, and only on 127.0.0.1.
-# The AI service publishes NO port: it is reachable from the .NET API over the compose network only.
+# Secrets are EMPTY in the examples on purpose: `${VAR:?...}` makes compose refuse to start until you set them.
+#
+# Exposure: only the browser-facing and developer ports are published, and only on 127.0.0.1.
+# The AI service publishes NO port. Networks are split so each container only sees what it needs:
+#   edge       frontend  <-> api
+#   data       api       <-> sqlserver
+#   messaging  api, ai-worker <-> rabbitmq
+#   ai         api       <-> ai-service   (the ONLY path to the AI service, plus the internal API key)
+#   retrieval  ai-service, ai-worker <-> qdrant, ollama
+# ai-service and ai-worker still have outbound internet (Gemini API, model download): the networks are not "internal".
 
 name: documind
 
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
 x-ai-service: &ai-service
+  <<: *hardening
   build: ./ai-service
   env_file:
     - path: ./ai-service/.env
       required: true
   environment:
-    INTERNAL_API_KEY: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env}
+    # One source of truth: compose injects the shared key from the root .env (this overrides ai-service/.env).
+    INTERNAL_API_KEY: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
+    # Read by the Qdrant adapter from M2 on.
+    QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
     HF_HOME: /models
   volumes:
     - models:/models
@@ -32,6 +50,7 @@ services:
       - "127.0.0.1:1433:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
+    networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" || exit 1"]
       interval: 10s
@@ -50,6 +69,7 @@ services:
       - "127.0.0.1:15672:15672"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
+    networks: [messaging]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -60,10 +80,17 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.20.0
+    environment:
+      # Chunk text and folder ids live here, so it must not be readable without the key (RBAC would be bypassed).
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+      # Upstream defaults are CORS on and telemetry on: turn both off.
+      QDRANT__SERVICE__ENABLE_CORS: "false"
+      QDRANT__TELEMETRY_DISABLED: "true"
     ports:
       - "127.0.0.1:6333:6333"
     volumes:
       - qdrant-data:/qdrant/storage
+    networks: [retrieval]
     healthcheck:
       test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
       interval: 10s
@@ -78,20 +105,22 @@ services:
       - "127.0.0.1:11434:11434"
     volumes:
       - ollama-data:/root/.ollama
+    networks: [retrieval]
     restart: unless-stopped
 
   api:
+    <<: *hardening
     build: ./backend
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
-      ConnectionStrings__Default: Server=sqlserver,1433;Database=DocuMind;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
       AiService__BaseUrl: http://ai-service:8000
-      AiService__InternalApiKey: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env}
-      Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
+      AiService__InternalApiKey: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
+      # M1 adds the database connection (a least-privilege login, NOT sa) and the JWT signing key here.
     ports:
       - "127.0.0.1:5080:8080"
     volumes:
       - files-data:/data/files
+    networks: [edge, data, messaging, ai]
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -101,13 +130,12 @@ services:
 
   ai-service:
     <<: *ai-service
-    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "app.main:create_app_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000"]
     expose:
       - "8000"
+    networks: [ai, retrieval]
     depends_on:
       qdrant:
-        condition: service_healthy
-      rabbitmq:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
@@ -119,6 +147,7 @@ services:
   ai-worker:
     <<: *ai-service
     command: ["python", "-m", "app.worker"]
+    networks: [messaging, retrieval]
     depends_on:
       qdrant:
         condition: service_healthy
@@ -126,12 +155,21 @@ services:
         condition: service_healthy
 
   frontend:
+    <<: *hardening
     build: ./frontend
     ports:
-      - "127.0.0.1:4200:80"
+      - "127.0.0.1:4200:8080"
+    networks: [edge]
     depends_on:
       - api
     restart: unless-stopped
+
+networks:
+  edge:
+  data:
+  messaging:
+  ai:
+  retrieval:
 
 volumes:
   sqlserver-data:
