@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.angular/
+tools/
+coverage/
+Dockerfile
+**/.env*
+**/*.pfx

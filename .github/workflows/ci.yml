@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: backend/global.json
+      - run: dotnet restore
+      - run: dotnet build --no-restore -c Release
+      - run: dotnet format --verify-no-changes --no-restore
+      - run: dotnet test --no-build -c Release --collect:"XPlat Code Coverage" --results-directory ./TestResults
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: backend-coverage
+          path: backend/TestResults/**/coverage.cobertura.xml
+          if-no-files-found: ignore
+
+  ai-service:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: ai-service/uv.lock
+      - run: uv sync --frozen
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run mypy app
+      - run: uv run pytest --cov
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  # The Compose file and Dockerfiles cannot be exercised on every dev machine (Docker Desktop is optional locally),
+  # so CI is their gate: validate, build every image, start the stack and smoke-test the security properties.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Create env files with throw-away random secrets
+        run: |
+          cat > .env <<EOF
+          MSSQL_SA_PASSWORD=Aa1!$(openssl rand -hex 12)
+          RABBITMQ_DEFAULT_USER=documind
+          RABBITMQ_DEFAULT_PASS=$(openssl rand -hex 16)
+          INTERNAL_API_KEY=$(openssl rand -hex 32)
+          QDRANT_API_KEY=$(openssl rand -hex 32)
+          EOF
+          cp ai-service/.env.example ai-service/.env
+      - name: Compose must refuse to start with the empty example secrets
+        run: |
+          mkdir -p empty/ai-service
+          cp docker-compose.yml empty/ && cp .env.example empty/.env && cp ai-service/.env.example empty/ai-service/.env
+          if out="$(cd empty && docker compose config --quiet 2>&1)"; then echo "compose accepted empty secrets"; exit 1; fi
+          # refused because of an empty secret (compose reports one of them), not because of some other error
+          echo "$out" | grep -qE "MSSQL_SA_PASSWORD|RABBITMQ_DEFAULT_PASS|INTERNAL_API_KEY|QDRANT_API_KEY"
+      - name: Validate the Compose file (with and without the Ollama profile)
+        run: |
+          docker compose config --quiet
+          docker compose --profile local-llm config --quiet
+      - name: Compose security invariants (networks, published ports, hardening, Qdrant auth)
+        run: |
+          docker compose --profile local-llm config --format json > compose.json
+          python3 scripts/check-compose.py compose.json
+      - name: Build every image
+        run: docker compose build
+      - name: Start the stack
+        run: docker compose up -d --wait --wait-timeout 300
+      - name: Smoke test
+        run: |
+          # api, frontend and ai-worker have no healthcheck, so `--wait` only waits for "running": retry until ready
+          retry() { curl -fsS --retry 20 --retry-delay 3 --retry-all-errors "$@"; }
+          retry http://127.0.0.1:5080/health
+          retry -o /dev/null http://127.0.0.1:4200/
+          # nginx must proxy /api to the .NET API (404 comes from the API, a 502 would mean the proxy is broken)
+          for _ in $(seq 1 20); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4200/api/does-not-exist)"
+            test "$code" = 404 && break
+            sleep 3
+          done
+          test "$code" = 404
+          # Qdrant must reject calls without its API key
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6333/collections)"
+          test "$code" = 401 -o "$code" = 403
+          # The AI service must be default-deny: /health is public, everything else needs the internal key
+          docker compose exec -T ai-service python - <<'PY'
+          import urllib.error, urllib.request
+          urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5)
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8000/anything", timeout=5)
+          except urllib.error.HTTPError as error:
+              assert error.code == 401, error.code
+          else:
+              raise SystemExit("unauthenticated request was accepted")
+          PY
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  # Spec 8: e2e (Playwright) joins this workflow in M4; the nightly LLM evaluation job joins in M7.

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DocuMind.Application\DocuMind.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tests build a real ServiceProvider; the Application project itself only sees the abstractions. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>
