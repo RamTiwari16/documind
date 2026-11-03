@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DocuMind.Domain\DocuMind.Domain.csproj" />
+    <ProjectReference Include="..\..\src\DocuMind.Application\DocuMind.Application.csproj" />
+    <ProjectReference Include="..\..\src\DocuMind.Infrastructure\DocuMind.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\DocuMind.Api\DocuMind.Api.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NetArchTest.Rules" />
+  </ItemGroup>
+
+</Project>

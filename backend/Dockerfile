@@ -1,0 +1,23 @@
+# Build context: ./backend
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+# Restore first, so this layer is cached until a csproj or package version changes.
+COPY global.json Directory.Build.props Directory.Packages.props DocuMind.sln ./
+COPY src/DocuMind.Domain/DocuMind.Domain.csproj src/DocuMind.Domain/
+COPY src/DocuMind.Application/DocuMind.Application.csproj src/DocuMind.Application/
+COPY src/DocuMind.Infrastructure/DocuMind.Infrastructure.csproj src/DocuMind.Infrastructure/
+COPY src/DocuMind.Api/DocuMind.Api.csproj src/DocuMind.Api/
+RUN dotnet restore src/DocuMind.Api/DocuMind.Api.csproj
+
+COPY src/ src/
+RUN dotnet publish src/DocuMind.Api/DocuMind.Api.csproj -c Release --no-restore -o /app/publish
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+WORKDIR /app
+COPY --from=build /app/publish .
+
+ENV ASPNETCORE_HTTP_PORTS=8080
+EXPOSE 8080
+USER $APP_UID
+ENTRYPOINT ["dotnet", "DocuMind.Api.dll"]
