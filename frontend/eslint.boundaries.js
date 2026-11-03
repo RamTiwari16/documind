@@ -60,10 +60,28 @@ const policies = [
   },
 ];
 
-/** `@angular/common/http` is banned in presentational code: ui/ components never call HTTP. */
+/** Presentational code never calls HTTP: no HttpClient (static or dynamic import), fetch or XMLHttpRequest. */
 const noHttpInUi = {
   files: ['src/app/features/*/ui/**/*.ts', 'src/app/shared/**/*.ts'],
   rules: {
+    'no-restricted-syntax': [
+      'error',
+      {
+        selector: "ImportExpression[source.value='@angular/common/http']",
+        message:
+          'ui/ and shared/ code must not call HTTP. Do it in data-access/ and pass data in via input().',
+      },
+      {
+        selector:
+          "CallExpression[callee.name='fetch'], CallExpression[callee.property.name='fetch']",
+        message:
+          'ui/ and shared/ code must not call fetch(). Do it in data-access/ and pass data in via input().',
+      },
+      {
+        selector: "NewExpression[callee.name='XMLHttpRequest']",
+        message: 'ui/ and shared/ code must not use XMLHttpRequest. Do it in data-access/.',
+      },
+    ],
     'no-restricted-imports': [
       'error',
       {
