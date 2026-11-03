@@ -64,6 +64,22 @@ const forbidden = [
     'no-restricted-imports',
     'ui must not use HttpClient',
   ],
+  ['src/app/features/demo/ui/bad-ui-fetch.ts', 'no-restricted-syntax', 'ui must not call fetch()'],
+  [
+    'src/app/features/demo/ui/bad-ui-dynamic-http.ts',
+    'no-restricted-syntax',
+    'ui must not dynamically import HttpClient',
+  ],
+  [
+    'src/app/features/demo/ui/bad-ui-xhr.ts',
+    'no-restricted-syntax',
+    'ui must not use XMLHttpRequest',
+  ],
+  [
+    'src/app/shared/bad-shared-fetch.ts',
+    'no-restricted-syntax',
+    'shared must not call window.fetch()',
+  ],
   [
     'src/app/features/demo/data-access/bad-store.ts',
     'boundaries/dependencies',
