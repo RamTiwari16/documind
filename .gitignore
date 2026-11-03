@@ -1,0 +1,64 @@
+# Secrets – never commit. Only *.example files are tracked.
+.env
+.env.*
+!.env.example
+*.pfx
+*.pem
+*.key
+secrets.json
+appsettings.Development.json
+appsettings.*.local.json
+
+# Local data
+/data/
+*.mdf
+*.ldf
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+coverage/
+*.trx
+*.coverage
+*.nupkg
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+ai-service/eval/reports/*
+!ai-service/eval/reports/.gitkeep
+
+# Node / Angular
+node_modules/
+dist/
+.angular/
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+*.tsbuildinfo
+npm-debug.log*
+
+# IDE / OS
+.idea/
+**/.vscode/*
+!**/.vscode/extensions.json
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local state (agents in .claude/agents are tracked)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+graphify-out/

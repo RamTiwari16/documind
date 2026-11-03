@@ -1,0 +1,192 @@
+# DocuMind – local stack.
+#   docker compose up -d --build                       # everything except Ollama
+#   docker compose --profile local-llm up -d --build   # plus the local Ollama fallback
+#
+# Needs two git-ignored files: ./.env (from .env.example) and ./ai-service/.env (from ai-service/.env.example).
+# Secrets are EMPTY in the examples on purpose: `${VAR:?...}` makes compose refuse to start until you set them.
+#
+# Exposure: only the browser-facing and developer ports are published, and only on 127.0.0.1.
+# The AI service publishes NO port. Docker networks are symmetric, so every pair that must talk gets its own
+# network and each container only sees what it needs:
+#   edge       frontend  <-> api
+#   data       api       <-> sqlserver
+#   messaging  api, ai-worker <-> rabbitmq
+#   ai         api       <-> ai-service   (the only way in to the AI service, plus the internal API key)
+#   llm        ai-service <-> ollama
+#   search     ai-service <-> qdrant
+#   ingest     ai-worker  <-> qdrant
+# ai-service and ai-worker still have outbound internet (Gemini API, model download): the networks are not "internal".
+# scripts/check-compose.py asserts these invariants (CI runs it against `docker compose config`).
+
+name: documind
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-ai-service: &ai-service
+  <<: *hardening
+  build: ./ai-service
+  env_file:
+    - path: ./ai-service/.env
+      required: true
+  environment:
+    # One source of truth: compose injects the shared key from the root .env (this overrides ai-service/.env).
+    INTERNAL_API_KEY: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
+    # Read by the Qdrant adapter from M2 on.
+    QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+    HF_HOME: /models
+  volumes:
+    - models:/models
+    # Read-only view of the uploads. nocopy: only the api image may seed the volume's ownership (see backend/Dockerfile).
+    - type: volume
+      source: files-data
+      target: /data/files
+      read_only: true
+      volume:
+        nocopy: true
+  restart: unless-stopped
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:1433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.3.7-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in .env}
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks: [messaging]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    environment:
+      # Chunk text and folder ids live here, so it must not be readable without the key (RBAC would be bypassed).
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+      # Upstream defaults are CORS on and telemetry on: turn both off.
+      QDRANT__SERVICE__ENABLE_CORS: "false"
+      QDRANT__TELEMETRY_DISABLED: "true"
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    networks: [search, ingest]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.40.14
+    profiles: ["local-llm"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks: [llm]
+    restart: unless-stopped
+
+  api:
+    <<: *hardening
+    build: ./backend
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      AiService__BaseUrl: http://ai-service:8000
+      AiService__InternalApiKey: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
+      # M1 adds the database connection (a least-privilege login, NOT sa) and the JWT signing key here.
+    ports:
+      - "127.0.0.1:5080:8080"
+    volumes:
+      - files-data:/data/files
+    networks: [edge, data, messaging, ai]
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ai-service:
+    <<: *ai-service
+    command: ["uvicorn", "app.main:create_app_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    expose:
+      - "8000"
+    networks: [ai, llm, search]
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  ai-worker:
+    <<: *ai-service
+    command: ["python", "-m", "app.worker"]
+    networks: [messaging, ingest]
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    <<: *hardening
+    build: ./frontend
+    ports:
+      - "127.0.0.1:4200:8080"
+    networks: [edge]
+    depends_on:
+      - api
+    restart: unless-stopped
+
+networks:
+  edge:
+  data:
+  messaging:
+  ai:
+  llm:
+  search:
+  ingest:
+
+volumes:
+  sqlserver-data:
+  rabbitmq-data:
+  qdrant-data:
+  ollama-data:
+  files-data:
+  models:
