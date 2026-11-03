@@ -5,3 +5,8 @@ tests/
 *.user
 .vs/
 Dockerfile
+**/.env*
+**/*.pfx
+**/secrets.json
+**/appsettings.Development.json
+**/appsettings.*.local.json

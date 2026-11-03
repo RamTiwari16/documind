@@ -11,6 +11,7 @@ public class LayerDependencyTests
     private static readonly Assembly DomainAssembly = typeof(Result).Assembly;
     private static readonly Assembly ApplicationAssembly = typeof(ApplicationAssemblyMarker).Assembly;
     private static readonly Assembly InfrastructureAssembly = typeof(InfrastructureAssemblyMarker).Assembly;
+    private static readonly Assembly ApiAssembly = typeof(Program).Assembly;
 
     private const string Domain = "DocuMind.Domain";
     private const string Application = "DocuMind.Application";
@@ -38,13 +39,20 @@ public class LayerDependencyTests
     [Fact]
     public void Domain_references_only_the_base_class_library()
     {
-        var references = DomainAssembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty);
-
-        references.ShouldAllBe(name => name.StartsWith("System", StringComparison.Ordinal) || name == "netstandard");
+        ReferencedAssemblyNames(DomainAssembly).ShouldAllBe(name => IsBaseClassLibrary(name));
     }
 
     [Fact]
-    public void Application_depends_only_on_Domain()
+    public void Application_depends_only_on_Domain_and_the_DI_abstractions()
+    {
+        var allowed = new[] { "DocuMind.Domain", "Microsoft.Extensions.DependencyInjection.Abstractions" };
+
+        ReferencedAssemblyNames(ApplicationAssembly)
+            .ShouldAllBe(name => IsBaseClassLibrary(name) || allowed.Contains(name));
+    }
+
+    [Fact]
+    public void Application_does_not_depend_on_Infrastructure_or_Api()
     {
         var result = Types.InAssembly(ApplicationAssembly)
             .ShouldNot().HaveDependencyOnAny(Infrastructure, Api)
@@ -67,19 +75,28 @@ public class LayerDependencyTests
     [InlineData(Domain)]
     [InlineData(Application)]
     [InlineData(Infrastructure)]
+    [InlineData(Api)]
     public void Modules_do_not_reach_into_each_other(string layerNamespace)
     {
         var assembly = layerNamespace switch
         {
             Domain => DomainAssembly,
             Application => ApplicationAssembly,
-            _ => InfrastructureAssembly,
+            Infrastructure => InfrastructureAssembly,
+            _ => ApiAssembly,
         };
 
-        var violations = ModuleBoundaries.FindViolations(assembly, layerNamespace, ModuleBoundaries.Modules);
+        var violations = ModuleBoundaries.FindViolations(
+            assembly, layerNamespace, ModuleBoundaries.LayerRoots, ModuleBoundaries.Modules);
 
         violations.ShouldBeEmpty();
     }
+
+    private static IEnumerable<string> ReferencedAssemblyNames(Assembly assembly) =>
+        assembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty);
+
+    private static bool IsBaseClassLibrary(string name) =>
+        name.StartsWith("System", StringComparison.Ordinal) || name == "netstandard";
 
     private static string FailureMessage(TestResult result) =>
         "Offending types: " + string.Join(", ", result.FailingTypeNames ?? []);

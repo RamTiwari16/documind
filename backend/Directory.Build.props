@@ -9,6 +9,9 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <Deterministic>true</Deterministic>
+    <!-- Application code, not a multi-language library: `Error` is the idiomatic Result-pattern name.
+         Lives here (not only in .editorconfig) because the Docker build context is ./backend. -->
+    <NoWarn>$(NoWarn);CA1716</NoWarn>
   </PropertyGroup>
 
 </Project>
