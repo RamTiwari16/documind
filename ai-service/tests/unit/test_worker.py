@@ -4,6 +4,7 @@ import logging
 import pytest
 
 from app import worker
+from tests.conftest import TEST_API_KEY
 
 
 async def test_worker_keeps_running_until_asked_to_stop() -> None:
@@ -34,7 +35,7 @@ async def test_serve_runs_the_worker_with_a_stop_event(monkeypatch: pytest.Monke
 
 @pytest.mark.usefixtures("restore_logging")
 def test_main_configures_logging_and_starts_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("INTERNAL_API_KEY", "from-env")
+    monkeypatch.setenv("INTERNAL_API_KEY", TEST_API_KEY)
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
     started: list[bool] = []
     monkeypatch.setattr(worker, "_serve", lambda: started.append(True))

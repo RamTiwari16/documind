@@ -5,7 +5,7 @@ import pytest
 
 from app.config import Settings
 
-TEST_API_KEY = "test-internal-key"
+TEST_API_KEY = "test-internal-key-0123456789abcdef"
 
 
 @pytest.fixture
