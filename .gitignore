@@ -6,6 +6,8 @@
 *.pem
 *.key
 secrets.json
+appsettings.Development.json
+appsettings.*.local.json
 
 # Local data
 /data/
