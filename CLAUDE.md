@@ -34,6 +34,7 @@ docs/        spec, plans, ADRs, threat model (M7), review checklist
 backend:     cd backend && dotnet build && dotnet format --verify-no-changes && dotnet test
 ai-service:  cd ai-service && uv run ruff check && uv run ruff format --check && uv run mypy app && uv run pytest --cov
 frontend:    cd frontend && npm run lint && npm test && npm run build
+compose:     python scripts/check-compose.py docker-compose.yml   (needs PyYAML: use `uv run python` from ai-service/)
 e2e (M4+):   docker compose up -d && npx playwright test
 ```
 

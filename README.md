@@ -21,6 +21,8 @@ cp .env.example .env                        # secrets are EMPTY on purpose: fill
 cp ai-service/.env.example ai-service/.env  # add your Gemini key here, and only here
 # generate a strong secret (64 hex chars) for each one:
 uv run python -c "import secrets; print(secrets.token_hex(32))"
+# MSSQL_SA_PASSWORD must mix upper, lower, digit and symbol, so use 'Aa1!' + 24 hex chars:
+uv run python -c "import secrets; print('Aa1!' + secrets.token_hex(12))"
 docker compose up -d --build
 docker compose --profile local-llm up -d --build   # also start Ollama
 # app: http://localhost:4200   API: http://localhost:5080

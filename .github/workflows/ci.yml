@@ -97,21 +97,33 @@ jobs:
           mkdir -p empty/ai-service
           cp docker-compose.yml empty/ && cp .env.example empty/.env && cp ai-service/.env.example empty/ai-service/.env
           if out="$(cd empty && docker compose config --quiet 2>&1)"; then echo "compose accepted empty secrets"; exit 1; fi
-          echo "$out" | grep -q "MSSQL_SA_PASSWORD"   # refused because of the empty secret, not some other error
+          # refused because of an empty secret (compose reports one of them), not because of some other error
+          echo "$out" | grep -qE "MSSQL_SA_PASSWORD|RABBITMQ_DEFAULT_PASS|INTERNAL_API_KEY|QDRANT_API_KEY"
       - name: Validate the Compose file (with and without the Ollama profile)
         run: |
           docker compose config --quiet
           docker compose --profile local-llm config --quiet
+      - name: Compose security invariants (networks, published ports, hardening, Qdrant auth)
+        run: |
+          docker compose --profile local-llm config --format json > compose.json
+          python3 scripts/check-compose.py compose.json
       - name: Build every image
         run: docker compose build
       - name: Start the stack
         run: docker compose up -d --wait --wait-timeout 300
       - name: Smoke test
         run: |
-          curl -fsS http://127.0.0.1:5080/health
-          curl -fsS -o /dev/null http://127.0.0.1:4200/
+          # api, frontend and ai-worker have no healthcheck, so `--wait` only waits for "running": retry until ready
+          retry() { curl -fsS --retry 20 --retry-delay 3 --retry-all-errors "$@"; }
+          retry http://127.0.0.1:5080/health
+          retry -o /dev/null http://127.0.0.1:4200/
           # nginx must proxy /api to the .NET API (404 comes from the API, a 502 would mean the proxy is broken)
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4200/api/does-not-exist)" = 404
+          for _ in $(seq 1 20); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4200/api/does-not-exist)"
+            test "$code" = 404 && break
+            sleep 3
+          done
+          test "$code" = 404
           # Qdrant must reject calls without its API key
           code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6333/collections)"
           test "$code" = 401 -o "$code" = 403

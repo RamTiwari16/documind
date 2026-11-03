@@ -56,13 +56,18 @@ M0 is scaffolding only, so no component is ticked yet.
   Enforced by `ModuleBoundaries` (fixtures prove it fails for same-layer and cross-layer violations).
 - **`shared/` must not import `core/`** (lint-enforced). The `has-role` directive (M4) therefore reads the role through an
   injection token that `shared/` defines and `core/auth` provides, instead of importing the auth service.
-- The AI service is **default-deny**: a pure-ASGI middleware requires `X-Internal-Api-Key` on every HTTP route except
-  `/health`, before any body is read. Tested against the real `create_app()` with a deliberately unguarded route.
+- The AI service is **default-deny**: a pure-ASGI middleware requires `X-Internal-Api-Key` on every HTTP request and
+  WebSocket handshake except `GET /health`, before any body is read. Tested against the real `create_app()` with
+  deliberately unguarded HTTP and WebSocket routes.
 - **Secrets are empty in both `.env.example` files** so compose and the AI service refuse to start until real values are
   set (no public example password can ever run). `INTERNAL_API_KEY` must be 32+ characters.
-- Compose: five networks (`edge`, `data`, `messaging`, `ai`, `retrieval`) so the AI service is reachable only from the
-  API; Qdrant requires an API key with CORS and telemetry off; our containers drop all capabilities and set
-  `no-new-privileges`; the frontend runs as non-root nginx on 8080; every host port binds to 127.0.0.1.
+- Compose: seven networks, one per pair that must talk (`edge`, `data`, `messaging`, `ai`, `llm`, `search`, `ingest`), so
+  the AI service is reachable only from the API and its own backends (Qdrant, Ollama); Qdrant requires an API key with
+  CORS and telemetry off; our containers drop all capabilities and set `no-new-privileges`; the frontend runs as non-root
+  nginx on 8080; every host port binds to 127.0.0.1. `scripts/check-compose.py` asserts all of this (23 invariants) and
+  CI runs it against `docker compose config`; it was mutation-tested here (extra network, 0.0.0.0 port, missing key).
+- Ollama stays published on `127.0.0.1:11434` because spec 4.1 lists it as a dev port; it is profile-only and has no
+  document data.
 - Angular critical-CSS inlining is **off** in production: it emits an inline `<script>` that the CSP (`script-src 'self'`)
   blocks, which would leave styles stuck at `media="print"` as soon as `styles.scss` is non-empty.
 - Dev proxy: `ng serve` proxies `/api` to `http://localhost:5080` (`frontend/proxy.conf.json`).
@@ -82,6 +87,11 @@ M0 is scaffolding only, so no component is ticked yet.
   itself (it is published on 127.0.0.1:5080 without nginx), `Cache-Control: no-store` on auth responses.
 - TLS termination ADR before the first `Secure` cookie (spec 7 requires HTTPS; nginx currently listens on plain HTTP).
 - Python logging: add a masking filter before M3 (nothing logs secrets today; there is no redaction safety net yet).
+- Add `permissions-policy` and the other API response headers together with the API security-headers work above.
+- CI: add gitleaks (secret scan), `npm audit` and `pip-audit` steps in M1, before seed passwords exist. (They do not need
+  Docker, so they are not blocked by the missing local Docker Desktop.)
+- M2: add `qdrant_api_key: SecretStr = Field(min_length=32)` to the AI service `Settings` when the Qdrant adapter lands
+  (compose only enforces non-empty for the Qdrant key, the RabbitMQ password and the SQL Server password).
 - Split the AI worker's settings from the API's: the worker currently needs `INTERNAL_API_KEY` only because both share
   one `Settings` class. Do it in M2 when the worker config diverges.
 
@@ -92,13 +102,15 @@ M0 is scaffolding only, so no component is ticked yet.
   `docker` job (validate, build, `up --wait`, smoke tests) is the first real run. Install Docker Desktop before M2.
 - `gh` is not installed; there are no PRs, branches are merged locally.
 - `ai-worker` is an idle placeholder (`app/worker.py`); the RabbitMQ consumer arrives in M2.
-- Not applied (cannot be verified without Docker): `read_only: true` root filesystems, base-image digest pins, Action SHA
-  pins, `npm audit` / `pip-audit` / secret-scan CI steps. Dependabot is configured. Revisit in M7 (the nightly eval job
-  gets the `GEMINI_API_KEY` secret and must run only on `schedule` / `workflow_dispatch`).
-- M2: `client_max_body_size` is already 21m on `/api/`; `files-data` is created writable for the API user.
+- Not applied (cannot be verified without Docker): `read_only: true` root filesystems, base-image digest pins and Action
+  SHA pins. Dependabot is configured (including `docker-compose`). Revisit in M7 (the nightly eval job gets the
+  `GEMINI_API_KEY` secret and must run only on `schedule` / `workflow_dispatch`).
+- M2, verify with Docker: the shared `files-data` volume must be writable by the API user. The api image creates
+  `/data/files` owned by `$APP_UID`; the AI containers mount it read-only with `nocopy` so they cannot seed root
+  ownership. If a fresh volume still comes up root-owned, add a one-shot init service that chowns it.
+- `client_max_body_size 21m` applies to every `/api/` route (not only uploads); set per-route limits in M1/M2.
 - Starlette deprecation warning about `httpx` in `TestClient` (`httpx2`): check licence, then migrate.
 - npm 11 blocked the install scripts of `lmdb` and `msgpackr-extract` (Angular build cache). The build works without them.
-- `ai-service` WebSocket scope is not covered by the API-key middleware; the service has no WebSocket routes.
 - The product README, `docs/architecture.md` (Mermaid) and `docs/threat-model.md` are M7 deliverables; the README is a stub.
 
 ## Review log
@@ -107,3 +119,7 @@ M0 is scaffolding only, so no component is ticked yet.
   repo-root `.editorconfig`, outside the Docker build context) plus an overclaimed Application-layer rule and gaps in the
   module and no-HTTP lint rules. Security reviewer: no BLOCKER; MAJORs on opt-in API-key checking, Qdrant exposure, flat
   networking, placeholder secrets, and `sa`/JWT defaults in compose. All fixed or carried into M1 above.
+- M0 round 2: both reviewers **APPROVE** (no BLOCKER or MAJOR). Verified independently: the backend image build step now
+  succeeds without the root `.editorconfig`, the API-key middleware survived about 45 raw-socket bypass probes against a
+  real uvicorn process, and every round-1 item was FIXED or DEFERRED with a record. Their remaining MINOR/NIT items were
+  then applied (listed in the commit message); that last small commit was verified by me but not re-reviewed.

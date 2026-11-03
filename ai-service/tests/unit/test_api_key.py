@@ -1,9 +1,10 @@
 """The internal API key is enforced by default for every route of the real app (default-deny)."""
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from starlette.websockets import WebSocketDisconnect
 
 from app.api.security import INTERNAL_API_KEY_HEADER
 from app.config import Settings
@@ -22,6 +23,12 @@ def _app_with_unguarded_route(settings: Settings) -> FastAPI:
     @app.post("/v1/anything")
     def anything(payload: Payload) -> dict[str, str]:
         return {"echo": payload.question}
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("hello")
+        await websocket.close()
 
     return app
 
@@ -95,3 +102,21 @@ def test_rejection_does_not_reveal_the_expected_key(client: TestClient) -> None:
     )
 
     assert TEST_API_KEY not in response.text
+
+
+def test_websocket_without_the_api_key_is_refused(client: TestClient) -> None:
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/ws"):
+        pass
+
+
+def test_websocket_with_a_wrong_api_key_is_refused(client: TestClient) -> None:
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect("/ws", headers={INTERNAL_API_KEY_HEADER: "wrong"}),
+    ):
+        pass
+
+
+def test_websocket_with_the_correct_api_key_is_accepted(client: TestClient) -> None:
+    with client.websocket_connect("/ws", headers={INTERNAL_API_KEY_HEADER: TEST_API_KEY}) as socket:
+        assert socket.receive_text() == "hello"

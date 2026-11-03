@@ -12,7 +12,7 @@ COPY app ./app
 
 FROM python:3.12-slim AS runtime
 RUN useradd --system --create-home --uid 10001 app \
-    && mkdir -p /models /data/files \
+    && mkdir -p /models \
     && chown app:app /models
 WORKDIR /app
 COPY --from=build --chown=app:app /app /app
