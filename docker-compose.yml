@@ -6,13 +6,17 @@
 # Secrets are EMPTY in the examples on purpose: `${VAR:?...}` makes compose refuse to start until you set them.
 #
 # Exposure: only the browser-facing and developer ports are published, and only on 127.0.0.1.
-# The AI service publishes NO port. Networks are split so each container only sees what it needs:
+# The AI service publishes NO port. Docker networks are symmetric, so every pair that must talk gets its own
+# network and each container only sees what it needs:
 #   edge       frontend  <-> api
 #   data       api       <-> sqlserver
 #   messaging  api, ai-worker <-> rabbitmq
-#   ai         api       <-> ai-service   (the ONLY path to the AI service, plus the internal API key)
-#   retrieval  ai-service, ai-worker <-> qdrant, ollama
+#   ai         api       <-> ai-service   (the only way in to the AI service, plus the internal API key)
+#   llm        ai-service <-> ollama
+#   search     ai-service <-> qdrant
+#   ingest     ai-worker  <-> qdrant
 # ai-service and ai-worker still have outbound internet (Gemini API, model download): the networks are not "internal".
+# scripts/check-compose.py asserts these invariants (CI runs it against `docker compose config`).
 
 name: documind
 
@@ -36,7 +40,13 @@ x-ai-service: &ai-service
     HF_HOME: /models
   volumes:
     - models:/models
-    - files-data:/data/files:ro
+    # Read-only view of the uploads. nocopy: only the api image may seed the volume's ownership (see backend/Dockerfile).
+    - type: volume
+      source: files-data
+      target: /data/files
+      read_only: true
+      volume:
+        nocopy: true
   restart: unless-stopped
 
 services:
@@ -90,7 +100,7 @@ services:
       - "127.0.0.1:6333:6333"
     volumes:
       - qdrant-data:/qdrant/storage
-    networks: [retrieval]
+    networks: [search, ingest]
     healthcheck:
       test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
       interval: 10s
@@ -105,7 +115,7 @@ services:
       - "127.0.0.1:11434:11434"
     volumes:
       - ollama-data:/root/.ollama
-    networks: [retrieval]
+    networks: [llm]
     restart: unless-stopped
 
   api:
@@ -133,7 +143,7 @@ services:
     command: ["uvicorn", "app.main:create_app_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000"]
     expose:
       - "8000"
-    networks: [ai, retrieval]
+    networks: [ai, llm, search]
     depends_on:
       qdrant:
         condition: service_healthy
@@ -147,7 +157,7 @@ services:
   ai-worker:
     <<: *ai-service
     command: ["python", "-m", "app.worker"]
-    networks: [messaging, retrieval]
+    networks: [messaging, ingest]
     depends_on:
       qdrant:
         condition: service_healthy
@@ -169,7 +179,9 @@ networks:
   data:
   messaging:
   ai:
-  retrieval:
+  llm:
+  search:
+  ingest:
 
 volumes:
   sqlserver-data:

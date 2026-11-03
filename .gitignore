@@ -52,8 +52,8 @@ npm-debug.log*
 
 # IDE / OS
 .idea/
-.vscode/*
-!.vscode/extensions.json
+**/.vscode/*
+!**/.vscode/extensions.json
 .DS_Store
 Thumbs.db
 desktop.ini
