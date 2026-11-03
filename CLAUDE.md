@@ -1,0 +1,59 @@
+# DocuMind – instructions for Claude Code
+
+Permission-aware document Q&A (RAG) chatbot. Full spec: `docs/spec.md` (read it before non-trivial work).
+Plan and status: `PROGRESS.md`, `docs/plan/M<n>.md`, `docs/adr/`. Review rules: `docs/review-checklist.md`.
+
+## Non-negotiable rules (spec section 2)
+
+1. **Free tools only.** Check the licence before adding a dependency and list it in `docs/dependencies.md`.
+   Banned: MediatR v13+, AutoMapper v15+, FluentAssertions v8+, MassTransit v9+, PyMuPDF, LangChain, LlamaIndex.
+2. **No secrets in git.** `dotnet user-secrets`, git-ignored `.env` files, committed `.env.example`.
+   The Gemini key lives only in `ai-service/.env`, never in Angular or .NET. Never paste keys into chat.
+3. **Security is enforced on the server.** Angular checks are for usability only.
+4. **The LLM never decides access.** Permission filtering happens before any text reaches the LLM.
+5. **Tests are part of every change.** Unit tests never touch the network, real LLMs, databases or Docker.
+6. **Verify library APIs against the official docs** for the installed version. Pin versions. Never invent APIs.
+7. **Git:** Conventional Commits, one branch per milestone (`m1-identity-rbac`), merge to `main` only after the
+   reviewer approves. Never push unless asked.
+8. **Ask before** destructive actions and before changing a fixed decision in spec section 3.
+9. Keep `PROGRESS.md` and `docs/adr/` current.
+
+## Layout
+
+```
+backend/     .NET 10 modular monolith (Domain ← Application ← Infrastructure, Api on top). Tests in backend/tests.
+ai-service/  Python 3.12 FastAPI, ports and adapters: core/ and services/ import only adapters/*/base.py
+frontend/    Angular 22: core/ shared/ features/<f>/{data-access,ui,pages}; boundaries enforced by ESLint
+docs/        spec, plans, ADRs, threat model (M7), review checklist
+.claude/agents/  test-engineer, reviewer, security-reviewer
+```
+
+## Commands (all must pass before review)
+
+```
+backend:     cd backend && dotnet build && dotnet format --verify-no-changes && dotnet test
+ai-service:  cd ai-service && uv run ruff check && uv run ruff format --check && uv run mypy app && uv run pytest --cov
+frontend:    cd frontend && npm run lint && npm test && npm run build
+e2e (M4+):   docker compose up -d && npx playwright test
+```
+
+`npm test` runs the Angular unit tests (Vitest) and the folder-boundary test (`tools/boundaries.test.js`).
+Integration tests that need Docker are marked/segregated and are not part of the unit run.
+
+## Machine notes (Windows 11)
+
+- `uv` was installed with `pip install --user uv`; it is **not on PATH** in some shells. Prefix with
+  `PATH="$PATH:/c/Users/Ram/AppData/Roaming/Python/Python313/Scripts"` or call the full path to `uv.exe`.
+- **Docker Desktop is not installed** (as of M0). Compose files and Dockerfiles are validated by CI only.
+  Anything needing Testcontainers/Compose cannot run locally until Docker Desktop is installed (needed from M2).
+- `gh` CLI is not installed: merge locally with `git merge --no-ff`.
+- In heredocs, backslashes can be collapsed by the shell tool; prefer the Write/Edit tools for files containing `\`.
+
+## Conventions
+
+- C#: file-scoped namespaces, `_camelCase` private fields, warnings are errors, central package versions in
+  `backend/Directory.Packages.props`. Handlers implement `ICommandHandler<,>` / `IQueryHandler<,>`; expected failures
+  use `Result`, not exceptions. Cross-module access only through `DocuMind.Application.Contracts.<Module>`.
+- Python: type hints everywhere, mypy strict, `core/` and `services/` never import concrete adapters (enforced by test).
+- Angular: standalone components, signals, `input()`/`output()`, `ui/` never calls HTTP (enforced by lint).
+- Test names describe behaviour: `Viewer_cannot_upload_to_folder`, `test_empty_allowed_folders_returns_no_chunks`.
