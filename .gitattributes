@@ -1,0 +1,16 @@
+# Normalise line endings so Windows, CI and Docker agree.
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.cs text eol=lf
+*.py text eol=lf
+*.ts text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.woff2 binary
