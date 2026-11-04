@@ -1,5 +1,7 @@
+using DocuMind.Api;
 using DocuMind.Application;
 using DocuMind.Infrastructure;
+using DocuMind.Infrastructure.Persistence;
 using Serilog;
 using Serilog.Formatting.Compact;
 
@@ -13,12 +15,14 @@ builder.Host.UseSerilog((context, services, logger) => logger
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
-builder.Services.AddHealthChecks();
+builder.Services.AddApi(builder.Configuration);
 
 var app = builder.Build();
 
-app.UseSerilogRequestLogging();
-app.MapHealthChecks("/health");
+// Migrate and seed (when configured) BEFORE the first request is served.
+await app.Services.GetRequiredService<DatabaseInitializer>().RunAsync(app.Lifetime.ApplicationStopping);
+
+app.UseApi();
 
 app.Run();
 

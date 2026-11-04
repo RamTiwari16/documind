@@ -1,0 +1,4 @@
+# EF Core generates these files; they are not hand-formatted. This file sits INSIDE the Docker build context
+# (./backend), unlike the repo-root .editorconfig, so the image build and the local build treat them the same.
+[*.cs]
+generated_code = true
