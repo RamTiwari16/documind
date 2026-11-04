@@ -35,9 +35,9 @@ public class AuditEndpointTests(ApiFactory factory) : IClassFixture<ApiFactory>,
         var session = await Client.LoginAsync(created.Email, password);                                           // auth.login_succeeded
         var rotated = await Client.RefreshAsync(session.RefreshCookie);                                           // auth.token_refreshed
         await Client.RefreshAsync(session.RefreshCookie);                                                         // auth.token_reuse_detected
-        await Client.RefreshAsync("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");                                 // auth.refresh_failed
         var second = await Client.LoginAsync(created.Email, password);
         await Client.SendAsync(HttpMethod.Post, "/api/auth/logout", new { }, null, second.RefreshCookie);        // auth.logout
+        await Client.RefreshAsync(second.RefreshCookie);                                                          // auth.refresh_failed (revoked)
         for (var i = 0; i < 5; i++)
         {
             await Client.LoginAsync(created.Email, "Wrong-Passw0rd-x" + i);                                      // auth.account_locked
@@ -165,5 +165,48 @@ public class AuditEndpointTests(ApiFactory factory) : IClassFixture<ApiFactory>,
     {
         (await Client.GetAsync("/api/admin/audit", _world.Viewer.Token)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         (await Client.GetAsync("/api/admin/audit", _world.Manager.Token)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    [SqlServerFact]
+    public async Task Refreshing_with_a_token_nobody_issued_leaves_no_audit_row_so_anonymous_callers_cannot_grow_the_table()
+    {
+        var before = (await ApiClient.ReadAsync<PagedResultOf<AuditLogItem>>(await Client.GetAsync("/api/admin/audit?pageSize=1", _world.Admin.Token))).TotalCount;
+
+        for (var i = 0; i < 5; i++)
+        {
+            await Client.RefreshAsync(RefreshTokenSecretFor(i));
+        }
+
+        var after = (await ApiClient.ReadAsync<PagedResultOf<AuditLogItem>>(await Client.GetAsync("/api/admin/audit?pageSize=1", _world.Admin.Token))).TotalCount;
+        after.ShouldBe(before);
+    }
+
+    private static string RefreshTokenSecretFor(int i) => Domain.Identity.RefreshTokenSecret.NewRaw() + (i == int.MinValue ? "x" : string.Empty);
+
+    [SqlServerFact]
+    public async Task A_signed_in_callers_failed_login_for_someone_else_is_not_blamed_on_the_caller()
+    {
+        async Task<int> RowsAttributedToViewer() =>
+            (await ApiClient.ReadAsync<PagedResultOf<AuditLogItem>>(
+                await Client.GetAsync($"/api/admin/audit?userId={_world.Viewer.User.Id}&action=auth.login_failed&pageSize=1", _world.Admin.Token))).TotalCount;
+        var before = await RowsAttributedToViewer();
+
+        // A signed-in Viewer posts a login for an email that does not exist.
+        await Client.SendAsync(HttpMethod.Post, "/api/auth/login", new { email = $"ghost-{Guid.NewGuid():N}@documind.test", password = "Wrong-Passw0rd-1" }, _world.Viewer.Token);
+
+        (await RowsAttributedToViewer()).ShouldBe(before);
+    }
+
+    [SqlServerFact]
+    public async Task Text_typed_into_the_login_form_cannot_forge_fields_in_an_audit_row()
+    {
+        await Client.PostAsync("/api/auth/login", new { email = "x@evil.com;reason=locked_out;family_revoked=true", password = "Wrong-Passw0rd-1" });
+
+        var failed = (await ApiClient.ReadAsync<PagedResultOf<AuditLogItem>>(
+            await Client.GetAsync("/api/admin/audit?action=auth.login_failed&pageSize=20", _world.Admin.Token))).Items;
+
+        failed.ShouldNotContain(r => r.Details!.Contains("family_revoked", StringComparison.Ordinal));
+        failed.ShouldNotContain(r => r.Details!.Contains("evil.com", StringComparison.Ordinal));
+        failed.ShouldContain(r => r.Details!.Contains("email=***", StringComparison.Ordinal));
     }
 }

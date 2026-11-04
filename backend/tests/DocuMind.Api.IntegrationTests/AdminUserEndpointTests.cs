@@ -128,6 +128,7 @@ public class AdminUserEndpointTests(ApiFactory factory) : IClassFixture<ApiFacto
     [SqlServerTheory]
     [InlineData("""{"email":"x@documind.test","displayName":"X","password":"Aa1-valid-password","role":"Root","department":"","language":"en"}""")]
     [InlineData("""{"email":"x@documind.test","displayName":"X","password":"Aa1-valid-password","role":2,"department":"","language":"en"}""")]
+    [InlineData("""{"email":"x@documind.test","displayName":"X","password":"Aa1-valid-password","role":"Viewer, Manager","department":"","language":"en"}""")]
     [InlineData("""{"email":"x@documind.test","displayName":"X","password":"Aa1-valid-password","department":"","language":"en"}""")]
     [InlineData("""{"email":"not-an-email","displayName":"X","password":"Aa1-valid-password","role":"Viewer","department":"","language":"en"}""")]
     [InlineData("""{"email":"x@documind.test","displayName":"","password":"Aa1-valid-password","role":"Viewer","department":"","language":"en"}""")]
@@ -179,6 +180,10 @@ public class AdminUserEndpointTests(ApiFactory factory) : IClassFixture<ApiFacto
     [SqlServerTheory]
     [InlineData("""{"role":"Root"}""")]
     [InlineData("""{"role":3}""")]
+    [InlineData("""{"role":"Viewer, Manager"}""")]
+    [InlineData("""{"role":"Viewer,Manager"}""")]
+    [InlineData("""{"role":" Viewer"}""")]
+    [InlineData("""{"role":"1"}""")]
     [InlineData("""{"role":null}""")]
     [InlineData("""{}""")]
     public async Task An_invalid_role_is_a_400_and_changes_nothing(string json)

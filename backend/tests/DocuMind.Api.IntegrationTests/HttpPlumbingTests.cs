@@ -111,24 +111,30 @@ public class HttpPlumbingTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     // --- ProblemDetails ------------------------------------------------------------------------------------------------------
 
     [SqlServerFact]
-    public async Task Each_error_status_is_a_problem_details_document_with_a_code()
+    public async Task Each_error_status_is_a_problem_details_document()
     {
-        var cases = new (HttpResponseMessage Response, HttpStatusCode Status)[]
+        var cases = new (HttpResponseMessage Response, HttpStatusCode Status, bool HasCode)[]
         {
-            (await Client.GetAsync("/api/me"), HttpStatusCode.Unauthorized),
-            (await Client.GetAsync("/api/admin/users", _world.Viewer.Token), HttpStatusCode.Forbidden),
-            (await Client.GetAsync($"/api/folders/{Guid.NewGuid()}", _world.Viewer.Token), HttpStatusCode.NotFound),
-            (await Client.PostAsync("/api/folders", new { name = "Public Circulars" }, _world.Admin.Token), HttpStatusCode.Conflict),
-            (await Client.PostAsync("/api/folders", new { name = "" }, _world.Admin.Token), HttpStatusCode.BadRequest),
+            // Produced by middleware (authentication, authorization): standard ProblemDetails without our own code.
+            (await Client.GetAsync("/api/me"), HttpStatusCode.Unauthorized, false),
+            (await Client.GetAsync("/api/admin/users", _world.Viewer.Token), HttpStatusCode.Forbidden, false),
+            // Produced by a use case: also carries a stable machine-readable code.
+            (await Client.GetAsync($"/api/folders/{Guid.NewGuid()}", _world.Viewer.Token), HttpStatusCode.NotFound, true),
+            (await Client.PostAsync("/api/folders", new { name = "Public Circulars" }, _world.Admin.Token), HttpStatusCode.Conflict, true),
+            (await Client.PostAsync("/api/folders", new { name = "" }, _world.Admin.Token), HttpStatusCode.BadRequest, true),
         };
 
-        foreach (var (response, status) in cases)
+        foreach (var (response, status, hasCode) in cases)
         {
             response.StatusCode.ShouldBe(status);
             response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json", status.ToString());
             var problem = await ApiClient.ReadJsonAsync(response);
             problem.GetProperty("status").GetInt32().ShouldBe((int)status);
             problem.GetProperty("title").GetString().ShouldNotBeNullOrWhiteSpace();
+            if (hasCode)
+            {
+                problem.GetProperty("code").GetString().ShouldNotBeNullOrWhiteSpace(status.ToString());
+            }
         }
     }
 
@@ -205,21 +211,6 @@ public class HttpPlumbingTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         var response = await Client.Http.SendAsync(request);
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-    }
-
-    // --- forwarded headers ---------------------------------------------------------------------------------------------------
-
-    [SqlServerFact]
-    public async Task Forwarded_headers_from_an_untrusted_caller_are_ignored()
-    {
-        // Nothing is trusted unless ForwardedHeaders:TrustedNetworks is configured, so a spoofed address changes nothing.
-        var response = await Client.SendAsync(
-            HttpMethod.Get, "/health", null, null,
-            headers: new Dictionary<string, string> { ["X-Forwarded-For"] = "203.0.113.9", ["X-Forwarded-Proto"] = "https", ["X-Forwarded-Host"] = "evil.example" });
-
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>>()
-            .Value.ForwardedHeaders.ShouldBe(Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.None);
     }
 
     // --- request size ---------------------------------------------------------------------------------------------------

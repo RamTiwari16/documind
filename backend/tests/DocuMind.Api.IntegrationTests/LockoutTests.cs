@@ -91,8 +91,10 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [SqlServerFact]
-    public async Task Lock_out_stops_new_tokens_but_an_access_token_already_issued_keeps_working_until_it_expires()
+    public async Task A_locked_out_user_keeps_their_session_the_access_token_and_a_live_refresh_cookie()
     {
+        // Lock-out stops password guessing. It must not become a way to end somebody else's session: anyone who knows an email
+        // could otherwise keep that user (the only Admin, say) signed out by failing logins every fifteen minutes.
         var (client, _, email, password, _) = await NewUserAsync();
         var session = await client.LoginAsync(email, password);
         for (var attempt = 1; attempt <= 5; attempt++)
@@ -100,11 +102,14 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
             await client.LoginAsync(email, "Wrong-Passw0rd-" + attempt);
         }
 
-        // No new refresh while locked...
-        (await client.RefreshAsync(session.RefreshCookie)).Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        // ...but the existing short-lived access token is not killed, otherwise failing logins for someone's email would
-        // end their live session (a denial of service on any user).
+        var refreshed = await client.RefreshAsync(session.RefreshCookie);
+
+        refreshed.Response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        refreshed.RefreshCookie.ShouldNotBeNull().ShouldNotBe(session.RefreshCookie); // a new live cookie, not a deletion
         (await client.GetAsync("/api/me", session.AccessToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.GetAsync("/api/me", refreshed.AccessToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        // ...while a new password login is still refused.
+        (await client.LoginAsync(email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
     [SqlServerFact]

@@ -26,12 +26,20 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     public string JwtSigningKey { get; } = TestSecrets.HexKey();
 
+    /// <summary>The connection string of this factory's own database (null when the factory uses none).</summary>
+    public string? DatabaseConnectionString => _database?.ConnectionString;
+
     public const string AdminEmail = "admin@documind.local";
     public const string ManagerEmail = "manager@documind.local";
     public const string ViewerEmail = "viewer@documind.local";
 
     /// <summary>Overrides applied on top of the defaults below (a test class can tighten a limit, for example).</summary>
     protected virtual IReadOnlyDictionary<string, string?> ExtraSettings => new Dictionary<string, string?>();
+
+    /// <summary>Lets a derived factory register extra test services (a log sink, a start-up filter).</summary>
+    protected virtual void ConfigureExtraServices(IServiceCollection services)
+    {
+    }
 
     /// <summary>Test-only endpoint modules mapped next to the real ones.</summary>
     protected void AddEndpointModule<T>()
@@ -102,6 +110,8 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             {
                 services.AddSingleton(typeof(IEndpointModule), module);
             }
+
+            ConfigureExtraServices(services);
         });
     }
 

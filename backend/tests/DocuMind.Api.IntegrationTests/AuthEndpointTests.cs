@@ -3,6 +3,9 @@ using System.Text.Json;
 using DocuMind.Api.Identity;
 using DocuMind.Application.Identity;
 using DocuMind.Domain.Contracts.Identity;
+using DocuMind.Infrastructure.Identity;
+using DocuMind.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace DocuMind.Api.IntegrationTests;
@@ -72,6 +75,21 @@ public class AuthEndpointTests(ApiFactory factory) : IClassFixture<ApiFactory>
         jwt.GetClaim("email").Value.ShouldBe(ApiFactory.AdminEmail);
         jwt.GetClaim("sstamp").Value.ShouldNotBeNullOrWhiteSpace();
         (jwt.ValidTo - jwt.ValidFrom).ShouldBe(TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(5));
+    }
+
+    [SqlServerFact]
+    public async Task The_token_carries_a_fingerprint_of_the_security_stamp_never_the_stamp_itself()
+    {
+        var login = await Client.LoginAsync(ApiFactory.AdminEmail, factory.AdminPassword);
+        using var scope = factory.Services.CreateScope();
+        var user = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Users.AsNoTracking().SingleAsync(u => u.Email == ApiFactory.AdminEmail);
+
+        var claim = new JsonWebToken(login.AccessToken).GetClaim("sstamp").Value;
+
+        claim.ShouldNotBe(user.SecurityStamp);
+        claim.ShouldBe(SecurityStampFingerprint.Of(user.SecurityStamp!));
+        System.Text.Encoding.UTF8.GetString(Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(login.AccessToken.Split('.')[1]))
+            .ShouldNotContain(user.SecurityStamp!);
     }
 
     [SqlServerFact]
@@ -239,7 +257,8 @@ public class AuthEndpointTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var results = await Task.WhenAll(client.RefreshAsync(login.RefreshCookie), client.RefreshAsync(login.RefreshCookie));
 
         results.Count(r => r.Response.StatusCode == HttpStatusCode.OK).ShouldBeLessThanOrEqualTo(1);
-        results.ShouldContain(r => r.Response.StatusCode == HttpStatusCode.Unauthorized);
+        // The loser is told it lost the race (409) or, if the winner had already committed, that the token is spent (401).
+        results.ShouldContain(r => r.Response.StatusCode == HttpStatusCode.Unauthorized || r.Response.StatusCode == HttpStatusCode.Conflict);
     }
 
     [SqlServerFact]
