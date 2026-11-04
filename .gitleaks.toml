@@ -5,7 +5,10 @@ title = "DocuMind"
 useDefault = true
 
 [allowlist]
-description = "Test fixtures: the integration tests generate random secrets per run and use obvious fake values to prove that weak keys are refused."
-paths = [
-  '''backend/tests/DocuMind\.Api\.IntegrationTests/StartupGuardTests\.cs''',
+description = "Obvious fake values in StartupGuardTests that prove weak or placeholder signing keys are refused. Everything else in the file is still scanned."
+regexes = [
+  'k3Y9-short-but-random-ish',
+  'changeme-changeme-changeme-changeme-1234',
+  'your-256-bit-secret-your-256-bit-secret',
+  'a-very-secret-password-that-is-long-enough',
 ]
