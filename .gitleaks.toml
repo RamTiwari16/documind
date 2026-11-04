@@ -1,0 +1,11 @@
+# gitleaks configuration (CI runs the official image over the full history).
+title = "DocuMind"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures: the integration tests generate random secrets per run and use obvious fake values to prove that weak keys are refused."
+paths = [
+  '''backend/tests/DocuMind\.Api\.IntegrationTests/StartupGuardTests\.cs''',
+]

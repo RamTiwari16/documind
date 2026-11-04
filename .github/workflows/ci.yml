@@ -60,7 +60,7 @@ jobs:
       - name: Known-vulnerable Python packages
         run: |
           uv export --frozen --no-hashes --no-emit-project --format requirements-txt > requirements.audit.txt
-          uvx pip-audit -r requirements.audit.txt --no-deps --disable-pip
+          uvx pip-audit==2.10.1 -r requirements.audit.txt --no-deps --disable-pip
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy app
@@ -148,13 +148,14 @@ jobs:
           retry() { curl -fsS --retry 20 --retry-delay 3 --retry-all-errors "$@"; }
           retry http://127.0.0.1:5080/health
           retry -o /dev/null http://127.0.0.1:4200/
-          # nginx must proxy /api to the .NET API (404 comes from the API, a 502 would mean the proxy is broken)
+          # nginx must proxy /api to the .NET API. The API is default-deny, so even an unknown route answers 401 to an
+          # anonymous caller: a 401 proves the API answered (a 502/504 means the proxy is broken, a 404 would come from nginx).
           for _ in $(seq 1 20); do
             code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4200/api/does-not-exist)"
-            test "$code" = 404 && break
+            test "$code" = 401 && break
             sleep 3
           done
-          test "$code" = 404
+          test "$code" = 401
           # Qdrant must reject calls without its API key
           code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6333/collections)"
           test "$code" = 401 -o "$code" = 403
