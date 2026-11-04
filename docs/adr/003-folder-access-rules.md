@@ -43,7 +43,12 @@ One pure function, `FolderAccessPolicy.Evaluate(role, grant)`, is the only place
 - Access changes apply on the next request without logging in again (grants are read per request).
 - The AI pipeline (M3) must build `allowedFolderIds` from the same function, so chat can never see more than the folder
   endpoints show.
-- A leftover Write grant on a demoted user is harmless but remains visible in the permission list until an Admin saves it again.
+- **A leftover Write grant survives a demotion and revives on a later promotion.** A Manager with Write who is demoted to
+  Viewer cannot write (the rule is evaluated per request), but the row stays; promoting the user back to Manager makes the
+  Write effective again without a new grant. It is not cleaned up automatically because the Identity module must not reach
+  into the Folders tables (module boundary) and the effect is visible and Admin-only: the permission list shows every
+  grant. Mitigation: review the grants when promoting someone (the M4 admin page shows role and grants together). A
+  cross-module cleanup through a `Contracts.Folders` port is the fix if this ever matters.
 
 ## Alternatives considered
 

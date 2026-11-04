@@ -24,8 +24,14 @@ installed.
    suite silently skipped.
 4. Unit tests (Domain, Application, Architecture) never touch a database; handlers are tested against list-backed fakes.
 5. Test secrets (signing key, passwords) are random per run; nothing in the tests is a usable credential elsewhere.
-6. Host creation in the test factory is serialized by a lock: `WebApplicationFactory` locates the host through a
-   process-wide diagnostic listener, and several factories starting at once could otherwise receive each other's settings.
+6. `WebApplicationFactory` is not reliable when **several factories start at once** or when **a host fails fast**:
+   it finds the host through a process-wide diagnostic listener (settings of one factory can land on another, so host creation
+   is serialized by a lock) and, if start-up fails, it can surface an `ObjectDisposedException` from its own entry-point thread
+   instead of the validation error (the lock does not remove this). So: tests never assert on the *message* of a failed
+   `WebApplicationFactory` start. Configuration guards are tested on the option validators directly and on a plain generic
+   host (`HostBuilder` + `AddInfrastructure`), which has no entry-point thread; the factory is used only to prove "starts" and
+   "does not start". Serilog's request logging is wired to the host's own logger so tests that capture logs do not see each
+   other's events.
 
 ## Consequences
 

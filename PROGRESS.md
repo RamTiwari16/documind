@@ -64,7 +64,7 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - Compose: seven networks, one per pair that must talk (`edge`, `data`, `messaging`, `ai`, `llm`, `search`, `ingest`), so
   the AI service is reachable only from the API and its own backends (Qdrant, Ollama); Qdrant requires an API key with
   CORS and telemetry off; our containers drop all capabilities and set `no-new-privileges`; the frontend runs as non-root
-  nginx on 8080; every host port binds to 127.0.0.1. `scripts/check-compose.py` asserts all of this (23 invariants) and
+  nginx on 8080; every host port binds to 127.0.0.1. `scripts/check-compose.py` asserts all of this (32 invariants since M1) and
   CI runs it against `docker compose config`; it was mutation-tested here (extra network, 0.0.0.0 port, missing key).
 - Ollama stays published on `127.0.0.1:11434` because spec 4.1 lists it as a dev port; it is profile-only and has no
   document data.
@@ -100,7 +100,7 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 | `ForwardedHeaders` trusting only the Docker network, restricted `AllowedHosts` | **Done**: forwarded headers trusted only from the frontend's fixed address (`/32`, pinned `edge` subnet); `AllowedHosts` lists named hosts. |
 | Security headers on the API, `no-store` on auth responses, Permissions-Policy | **Done** (all `/api` responses are `no-store`). |
 | TLS termination ADR | **Done**: ADR-004. |
-| Per-route request size limits | **Done for the API**: 64 KB default for `/api`, overridable per endpoint through request-size metadata (the M2 upload uses it). nginx still allows 21 MB for `/api/`. |
+| Per-route request size limits | **Done**: 64 KB default for `/api` in the API and in nginx (`/api/` and the chat route), overridable per endpoint through request-size metadata; M2 adds an nginx location for the upload with its own 21 MB limit. |
 | Python log masking filter | **Deferred to M3** as the item itself says ("before M3"): no Python code logs secrets today. |
 | gitleaks, `npm audit`, `pip-audit` in CI (+ `dotnet list package --vulnerable`) | **Done** (CI only; `npm audit` and `pip-audit` were run locally and pass at the configured thresholds; gitleaks could not be run locally). 19 *moderate* npm advisories remain in dev tooling (typescript-eslint chain); the CI gate is `high`. |
 | M2: `qdrant_api_key` in `Settings`, split worker settings, `files-data` ownership | Unchanged, still M2. |
@@ -110,7 +110,13 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - **M1, expired refresh-token rows are never purged** (they only accumulate). Add a periodic cleanup when a background-job host exists (M2).
 - **M1, no refresh grace window:** two tabs refreshing at once look like token reuse and sign the user out (ADR-002). The Angular client (M4) must refresh through a single flight.
 - **M1, one query per authenticated request** for the security-stamp check; revisit with caching if M3 streaming makes it hot.
-- **M1, audit retention setting** (component 19) is not built yet; it arrives with the rest of audit in M3. Authorization denials (403) are not audited, only logged.
+- **M1, audit retention setting** (component 19) is not built yet; it arrives with the rest of audit in M3. Until then anonymous callers can still add `auth.login_failed` rows at the login rate limit (10 per address per minute); refreshes with unissued tokens write nothing. Authorization denials (403) are not audited and the request log carries no user id, so a denial is only visible as a status code in the log.
+- **M1, no password change / reset, no deactivate, no unlock, no revoke-all-sessions.** The only lever an Admin has after a credential theft is a role change (which rotates the stamp and ends sessions). Seed and Admin-set passwords are permanent, and the `Seed__*Password` values stay in the API container's environment. Schedule: Admin reset-password / unlock / deactivate / revoke-sessions use cases with the M4 admin pages, before M7. Related accepted trade-off: lock-out is per account (ADR-002), so someone who knows an email can keep password sign-in locked for it; existing sessions are unaffected.
+- **M1, a leftover Write grant revives on re-promotion** (ADR-003). Reason it is not fixed: the Identity module must not touch Folders tables; the effect is Admin-only and visible in the permission list.
+- **M1, rate limiting depends on a correct client address** (ADR-004): behind a TLS terminator nginx needs `real_ip` configured, or all clients share one bucket (one abuser could lock everyone out of login). Documented as an operational requirement; not verifiable without a deployment topology.
+- **M1, the runtime SQL login is `db_owner`** (it must migrate at start-up). A compromised API could edit or erase audit rows at SQL level. Longer term: separate migration and runtime logins, and an append-only audit table. The password is substituted textually into `init.sql`, so it must not contain a quote (documented in `.env.example`).
+- **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
+- **M1, Actions are tag-pinned, not SHA-pinned** (unchanged deferral).
 - **M1, OpenAPI/Scalar** are not added yet (the Angular client generator needs them in M4).
 - **M1, unverified here (no Docker):** the `sqlserver-init` service, the pinned `edge` subnet, the compose `depends_on: service_completed_successfully`, Testcontainers, the gitleaks image and the new CI smoke test. The SQL script and every shell step were run or syntax-checked locally; CI is the first real run.
 
@@ -140,3 +146,22 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
   succeeds without the root `.editorconfig`, the API-key middleware survived about 45 raw-socket bypass probes against a
   real uvicorn process, and every round-1 item was FIXED or DEFERRED with a record. Their remaining MINOR/NIT items were
   then applied (listed in the commit message); that last small commit was verified by me but not re-reviewed.
+
+- M1 round 1: reviewer **CHANGES REQUIRED** (2 BLOCKER, 1 MAJOR, several MINOR): the CI smoke test expected a 404 from an unknown route but
+  default-deny answers 401 (CI would have failed deterministically); the start-up guard tests failed in about half of the full runs
+  (a `WebApplicationFactory` race when a host fails fast; ADR-005 overclaimed the earlier lock); the refresh endpoint deleted the cookie
+  on every failure, contradicting ADR-002; parallel logins broke the lock-out. Security reviewer: **CHANGES REQUIRED**, no
+  authentication bypass, forgery, privilege escalation or folder-existence oracle found, but three MAJORs: parallel logins bypassed the
+  5-try limit (36 of 40 requests returned 500, at least 80 guesses evaluated, audit rows lost), the locked-out/refresh behaviour let anyone
+  keep an account (even the only Admin) signed out, and the per-address rate limit collapses to one bucket behind a TLS terminator
+  (plus IPv6 /64 bypass). MINOR: account-enumeration timing (about 30 ms), `JsonStringEnumConverter` accepting `"Viewer, Manager"` (= Admin),
+  unique-violation/deadlock races ending as 500, forgeable text in audit rows, anonymous audit growth, sliding refresh expiry with no cap,
+  raw security stamp in the JWT, test gaps (no concurrency, log, forwarded-header, audit-rollback or route-enumeration test).
+  **Fixed in round 2:** atomic attempt claiming before the password check; refresh allowed while locked, cookie cleared only for dead
+  tokens, `Auth.RefreshConflict` 409 for the race loser; decoy work equalising timing (medians now within noise); strict enum converter;
+  one 409 handler for races plus retries in logout/revocation; masked email domain whitelist, no audit for unissued tokens, actor never
+  guessed; absolute 30-day session cap (migration regenerated); stamp fingerprint in the JWT; nginx body caps, `$http_host`, `real_ip`
+  guidance; IPv6 /64 rate-limit keys; start-up tests moved to validators and a generic host (and the 4060 branch fixed); route-enumeration
+  test; seeder, forwarded-header, log-capture, audit-atomicity and concurrency tests; vacuous compose check fixed; gitleaks config; pip-audit
+  pinned. Recorded, not fixed (with reasons above): stale-grant revival, no password reset/deactivate (M4), `db_owner` runtime login,
+  cosmetic 415/Location, SHA-pinned Actions.
