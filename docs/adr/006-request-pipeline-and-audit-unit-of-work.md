@@ -25,7 +25,17 @@ audited, and an audit row that can be lost while the change it describes succeed
 4. **`IAuditTrail.Record` only stages a row** in the current unit of work; the handler's single `SaveChangesAsync` commits
    the change and its audit row together. Handlers that go through ASP.NET Identity (which saves by itself) wrap the work
    in an explicit transaction, serializable where a count-based rule must hold (the last Admin cannot be demoted).
-5. Audit details are built from ids, counts and masked values. Email addresses are masked (`r***@example.com`), and no
+5. **The actor of an audit row is whatever the entry says, never guessed from the caller.** A signed-in Viewer who posts
+   to the anonymous login route for an unknown email is not blamed for the failure. Text that an anonymous caller types
+   (the login email) is masked and its domain restricted to letters, digits, dots and hyphens, so it cannot forge fields or
+   markup in a row an Admin reads. A refresh with a token nobody issued writes no row at all.
+6. **Races are conflicts, not crashes.** A unique-index violation, a deadlock victim or an optimistic-concurrency loss (two
+   admins creating the same folder, a double-click, a logout racing a refresh) is mapped to **409** by one exception handler
+   (`DbConflict`). Logout and family revocation retry from fresh data when they lose the concurrency check, so the session
+   really ends; a failed login attempt is counted with atomic statements (ADR-002) rather than a read-modify-write.
+7. **Concrete handler classes are not registered as services**: only the guarded interface is resolvable, so nothing can inject
+   `LoginCommandHandler` directly and skip the authorization and validation decorator.
+8. Audit details are built from ids, counts and masked values. Email addresses are masked (`r***@example.com`), and no
    password, token or IP address is recorded.
 
 ## Consequences

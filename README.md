@@ -21,17 +21,33 @@ cp .env.example .env                        # secrets are EMPTY on purpose: fill
 cp ai-service/.env.example ai-service/.env  # add your Gemini key here, and only here
 # generate a strong secret (64 hex chars) for each one:
 uv run python -c "import secrets; print(secrets.token_hex(32))"
-# MSSQL_SA_PASSWORD must mix upper, lower, digit and symbol, so use 'Aa1!' + 24 hex chars:
+# MSSQL_SA_PASSWORD and MSSQL_APP_PASSWORD must mix upper, lower, digit and symbol, so use 'Aa1!' + 24 hex chars:
 uv run python -c "import secrets; print('Aa1!' + secrets.token_hex(12))"
+# JWT_SIGNING_KEY: 64 hex chars (above). SEED_*_PASSWORD (demo users): 12+ chars with upper, lower and digit:
+uv run python -c "import secrets; print('Aa1-' + secrets.token_hex(12))"
 docker compose up -d --build
 docker compose --profile local-llm up -d --build   # also start Ollama
 # app: http://localhost:4200   API: http://localhost:5080
+# demo users: admin@documind.local, manager@documind.local, viewer@documind.local (passwords = the SEED_*_PASSWORD values)
 ```
+
+Browse the stack at `http://localhost:4200` (not `127.0.0.1`): the cookie endpoints check the browser's origin.
+
+### Deploying behind HTTPS (operational requirements)
+
+The stack serves plain HTTP on the loopback interface and carries no certificates ([ADR-004](docs/adr/004-tls-cookies-and-api-security-headers.md)).
+For anything beyond a developer machine:
+
+- **Terminate TLS in front of nginx** (reverse proxy, load balancer or ingress). Without it, tokens travel in clear text.
+- **Tell nginx who the proxy is** (`set_real_ip_from`, `real_ip_header X-Forwarded-For`, see the commented block in
+  `frontend/nginx.conf`). The login and refresh rate limits are per client address; without this every client looks like the
+  proxy, so one abuser could lock everybody out of signing in.
+- Replace the demo users, or at least their passwords, and never reuse the `.env` secrets elsewhere.
 
 ## Run the tests
 
 ```bash
-cd backend    && dotnet test
+cd backend    && dotnet test      # API integration tests need SQL Server: LocalDB (Windows), Docker, or DOCUMIND_TEST_SQLSERVER (ADR-005)
 cd ai-service && uv run pytest --cov
 cd frontend   && npm test
 ```

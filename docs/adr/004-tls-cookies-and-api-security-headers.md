@@ -19,18 +19,30 @@ first authentication data, so the TLS position has to be written down.
    itself does not carry certificates, because there is nothing to protect on a developer's loopback interface and a
    self-signed certificate would only train people to click through warnings. HSTS belongs to that terminator for the
    same reason; the API does not emit it over plain HTTP.
-3. **The API never trusts `X-Forwarded-*` by default.** Only networks listed in `ForwardedHeaders:TrustedNetworks` are
+3. **The client address must be real all the way down, or the rate limit becomes one shared bucket.** The login and refresh
+   limits are per client address. nginx overwrites `X-Forwarded-For` with the TCP peer, which is the Docker gateway when
+   browsing locally and the TLS terminator in a real deployment, so behind a terminator **every client would look like the
+   terminator and one abuser could lock everybody out**. When a terminator is in front of nginx, configure nginx's `real_ip`
+   module (`set_real_ip_from <terminator network>; real_ip_header X-Forwarded-For; real_ip_recursive on;`, shown commented
+   in `frontend/nginx.conf`) so nginx sees the real client first. This is an operational requirement of any deployment with
+   a terminator; it is listed in the README and the M7 threat model. IPv6 clients are grouped by their /64, because one
+   subscriber normally controls a whole /64 and could otherwise mint a new bucket per request.
+4. **The API never trusts `X-Forwarded-*` by default.** Only networks listed in `ForwardedHeaders:TrustedNetworks` are
    believed, and only for `For` and `Proto` (never `Host`). Compose lists exactly one address: the frontend container,
    which has a fixed IP on a pinned `edge` subnet (`172.30.10.10/32`). nginx overwrites `X-Forwarded-For` with the real
    peer address, so a client cannot inject its own.
-4. **The API sets its own security headers**, because it is reachable without nginx on `127.0.0.1:5080`:
+5. **The API sets its own security headers**, because it is reachable without nginx on `127.0.0.1:5080`:
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
    `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, a restrictive
-   `Permissions-Policy`, and `Cache-Control: no-store` on everything under `/api`.
-5. **Hosts and origins are allow-listed:** `AllowedHosts` names the hosts the API answers to (no wildcard), CORS allows
+   `Permissions-Policy`, and `Cache-Control: no-store` on everything under `/api`. Every `/api` request body is capped at
+   64 KB (413), overridable per endpoint through request-size metadata (the M2 upload will use it); nginx caps `/api/` at
+   64 KB too. The `Server` header is removed.
+6. **Hosts and origins are allow-listed:** `AllowedHosts` names the hosts the API answers to (no wildcard), CORS allows
    only the configured Angular origin with credentials, and every configured origin must be a plain origin (no wildcard,
-   path or trailing slash) or the API refuses to start.
-6. **The SQL Server link** uses `Encrypt=True;TrustServerCertificate=True` on the isolated `data` network (only the API and
+   path or trailing slash) or the API refuses to start. nginx forwards the browser's `Host` **with its port**
+   (`$http_host`), so the cookie endpoints' same-origin check matches `http://localhost:4200`; browse the stack at
+   `http://localhost:4200` (not `127.0.0.1`).
+7. **The SQL Server link** uses `Encrypt=True;TrustServerCertificate=True` on the isolated `data` network (only the API and
    a one-shot init job are on it). Pinning the server certificate is deferred until Docker is available to verify it
    (see `PROGRESS.md`).
 
