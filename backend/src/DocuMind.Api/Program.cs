@@ -1,7 +1,6 @@
 using DocuMind.Api;
 using DocuMind.Application;
 using DocuMind.Infrastructure;
-using DocuMind.Infrastructure.Persistence;
 using Serilog;
 using Serilog.Formatting.Compact;
 
@@ -18,9 +17,6 @@ builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddApi(builder.Configuration);
 
 var app = builder.Build();
-
-// Migrate and seed (when configured) BEFORE the first request is served.
-await app.Services.GetRequiredService<DatabaseInitializer>().RunAsync(app.Lifetime.ApplicationStopping);
 
 app.UseApi();
 
