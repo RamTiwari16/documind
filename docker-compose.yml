@@ -8,8 +8,8 @@
 # Exposure: only the browser-facing and developer ports are published, and only on 127.0.0.1.
 # The AI service publishes NO port. Docker networks are symmetric, so every pair that must talk gets its own
 # network and each container only sees what it needs:
-#   edge       frontend  <-> api
-#   data       api       <-> sqlserver
+#   edge       frontend  <-> api   (pinned subnet: the API trusts X-Forwarded-For only from the frontend's fixed address)
+#   data       api, sqlserver-init <-> sqlserver
 #   messaging  api, ai-worker <-> rabbitmq
 #   ai         api       <-> ai-service   (the only way in to the AI service, plus the internal API key)
 #   llm        ai-service <-> ollama
@@ -69,6 +69,25 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # Creates the DocuMind database and the least-privilege `documind_app` login (docker/sqlserver/init.sql), then exits.
+  # The API depends on it finishing successfully and never receives the `sa` password.
+  sqlserver-init:
+    <<: *hardening
+    image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command: ["/opt/mssql-tools18/bin/sqlcmd -C -b -S sqlserver -U sa -i /init.sql"]
+    environment:
+      # sqlcmd reads the sa password from SQLCMDPASSWORD (not from the command line) and $(MSSQL_APP_PASSWORD) from the environment.
+      SQLCMDPASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD in .env}
+      MSSQL_APP_PASSWORD: ${MSSQL_APP_PASSWORD:?set MSSQL_APP_PASSWORD in .env}
+    volumes:
+      - ./docker/sqlserver/init.sql:/init.sql:ro
+    networks: [data]
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+
   rabbitmq:
     image: rabbitmq:4.3.7-management
     environment:
@@ -125,15 +144,29 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       AiService__BaseUrl: http://ai-service:8000
       AiService__InternalApiKey: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
-      # M1 adds the database connection (a least-privilege login, NOT sa) and the JWT signing key here.
+      # Least-privilege login created by sqlserver-init (db_owner of DocuMind only), NOT sa.
+      # Encrypt=True with TrustServerCertificate=True on the isolated `data` network: pinning the certificate is deferred
+      # until Docker is available to verify it (see PROGRESS.md).
+      ConnectionStrings__Default: Server=sqlserver,1433;Database=DocuMind;User Id=documind_app;Password=${MSSQL_APP_PASSWORD:?set MSSQL_APP_PASSWORD in .env};Encrypt=True;TrustServerCertificate=True
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?set JWT_SIGNING_KEY in .env (64 hex characters)}
+      Database__MigrateOnStartup: "true"
+      # Demo users: passwords come from .env only (12+ characters, upper, lower, digit).
+      Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?set SEED_ADMIN_PASSWORD in .env}
+      Seed__ManagerPassword: ${SEED_MANAGER_PASSWORD:?set SEED_MANAGER_PASSWORD in .env}
+      Seed__ViewerPassword: ${SEED_VIEWER_PASSWORD:?set SEED_VIEWER_PASSWORD in .env}
+      Cors__AllowedOrigins__0: http://localhost:4200
+      # Hosts the API answers to (nginx forwards the browser's Host; `api` is the Docker-internal name).
+      AllowedHosts: localhost;127.0.0.1;[::1];api
+      # Believe X-Forwarded-For/-Proto only from the frontend container (fixed address on the edge network).
+      ForwardedHeaders__TrustedNetworks__0: 172.30.10.10/32
     ports:
       - "127.0.0.1:5080:8080"
     volumes:
       - files-data:/data/files
     networks: [edge, data, messaging, ai]
     depends_on:
-      sqlserver:
-        condition: service_healthy
+      sqlserver-init:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -169,13 +202,18 @@ services:
     build: ./frontend
     ports:
       - "127.0.0.1:4200:8080"
-    networks: [edge]
+    networks:
+      edge:
+        ipv4_address: 172.30.10.10
     depends_on:
       - api
     restart: unless-stopped
 
 networks:
   edge:
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
   data:
   messaging:
   ai:
