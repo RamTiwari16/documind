@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace DocuMind.Api.IntegrationTests.Support;
 
@@ -55,6 +56,19 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         if (_database is not null)
         {
             await _database.DropAsync();
+        }
+    }
+
+    // WebApplicationFactory finds the host by listening for the entry point's "host building" events, and that listener is
+    // process-wide. With several factories starting at once (xUnit runs test classes in parallel) one factory's settings can
+    // land on another's host. Building hosts one at a time removes the race; the tests themselves still run in parallel.
+    private static readonly object HostCreationGate = new();
+
+    protected override IHost CreateHost(IHostBuilder builder)
+    {
+        lock (HostCreationGate)
+        {
+            return base.CreateHost(builder);
         }
     }
 

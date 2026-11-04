@@ -51,6 +51,7 @@ public static class DependencyInjection
 
         services.AddScoped<DemoDataSeeder>();
         services.AddSingleton<DatabaseInitializer>();
+        services.AddHostedService<DatabaseInitializerHostedService>();
 
         return services;
     }
