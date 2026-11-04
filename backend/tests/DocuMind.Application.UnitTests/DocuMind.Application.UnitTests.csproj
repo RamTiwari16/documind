@@ -1,7 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\DocuMind.Domain\DocuMind.Domain.csproj" />
     <ProjectReference Include="..\..\src\DocuMind.Application\DocuMind.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NSubstitute" />
+    <!-- Gives NSubstitute DbSets that support async LINQ, so handlers run against in-memory lists (no database). -->
+    <PackageReference Include="MockQueryable.NSubstitute" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="NSubstitute" />
   </ItemGroup>
 
   <ItemGroup>
