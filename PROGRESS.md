@@ -115,6 +115,9 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - **M1, a leftover Write grant revives on re-promotion** (ADR-003). Reason it is not fixed: the Identity module must not touch Folders tables; the effect is Admin-only and visible in the permission list.
 - **M1, rate limiting depends on a correct client address** (ADR-004): behind a TLS terminator nginx needs `real_ip` configured, or all clients share one bucket (one abuser could lock everyone out of login). Documented as an operational requirement; not verifiable without a deployment topology.
 - **M1, the runtime SQL login is `db_owner`** (it must migrate at start-up). A compromised API could edit or erase audit rows at SQL level. Longer term: separate migration and runtime logins, and an append-only audit table. The password is substituted textually into `init.sql`, so it must not contain a quote (documented in `.env.example`).
+- **M1, dev databases created before the round-1 fixes must be dropped** (`docker compose down -v`, or drop the DocuMind database / LocalDB test databases): the initial migration was regenerated (new `FamilyStartedAt` column) instead of stacking a second one, because nothing had shipped.
+- **M1, an access token issued just before the 30-day session cap can outlive it by up to 15 minutes** (stateless tokens; ADR-002). Not clamped because the token service does not know the family.
+- **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances.
 - **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
 - **M1, Actions are tag-pinned, not SHA-pinned** (unchanged deferral).
 - **M1, OpenAPI/Scalar** are not added yet (the Angular client generator needs them in M4).
@@ -158,10 +161,23 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
   unique-violation/deadlock races ending as 500, forgeable text in audit rows, anonymous audit growth, sliding refresh expiry with no cap,
   raw security stamp in the JWT, test gaps (no concurrency, log, forwarded-header, audit-rollback or route-enumeration test).
   **Fixed in round 2:** atomic attempt claiming before the password check; refresh allowed while locked, cookie cleared only for dead
-  tokens, `Auth.RefreshConflict` 409 for the race loser; decoy work equalising timing (medians now within noise); strict enum converter;
+  tokens, `Auth.RefreshConflict` 409 for the race loser; decoy work equalising timing (medians within a few milliseconds, about 4 ms residual); strict enum converter;
   one 409 handler for races plus retries in logout/revocation; masked email domain whitelist, no audit for unissued tokens, actor never
   guessed; absolute 30-day session cap (migration regenerated); stamp fingerprint in the JWT; nginx body caps, `$http_host`, `real_ip`
   guidance; IPv6 /64 rate-limit keys; start-up tests moved to validators and a generic host (and the 4060 branch fixed); route-enumeration
   test; seeder, forwarded-header, log-capture, audit-atomicity and concurrency tests; vacuous compose check fixed; gitleaks config; pip-audit
   pinned. Recorded, not fixed (with reasons above): stale-grant revival, no password reset/deactivate (M4), `db_owner` runtime login,
   cosmetic 415/Location, SHA-pinned Actions.
+- M1 round 2: security reviewer **APPROVE** (all three round-1 MAJORs fixed or honestly recorded; probes re-run against the new code:
+  40 parallel wrong logins gave 40x 401 and no 500, at most five guesses evaluated, locked-out refresh 200, logout-vs-refresh 25/25 clean,
+  timing gap about 4 ms, enum bypass closed, session cap verified at the boundary). Independent reviewer **CHANGES REQUIRED** on one MAJOR in
+  my round-1 fix: claiming one of five attempt slots *before* checking the password let overlapping correct logins (6 of 6 rounds with two
+  parallel logins after four typos; 35 of 40 in a burst) and cancelled requests (29 of 48 trials left the count at 5 with no lock) lock the
+  real owner. Both reviewers' other findings (duplicate-key race logging the clear email through EF Core's Error-level event, the dead
+  documentation claims about the per-address limit, a stale browse-localhost caution, the migration replacement, plan A9 wording) are
+  addressed below.
+  **Fixed for round 3:** the claim-first design was replaced (it could not be patched safely): password checks for one account now take
+  turns (`LoginAttemptGate`), a failure is one atomic `UPDATE` that becomes the lock-out at five, nothing is reserved in advance. Tests
+  that fail against the old design: parallel correct logins, the double-click-after-typos scenario, aborted correct login, aborted wrong
+  guess state, lock-out-disabled users; plus gate unit tests and a log check for the duplicate-key race (EF Core's `Update` and
+  `Database.Command` error events are silenced because they print the clear key value; the conflict handler logs the SQL error number).

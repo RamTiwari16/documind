@@ -31,7 +31,7 @@ docker compose --profile local-llm up -d --build   # also start Ollama
 # demo users: admin@documind.local, manager@documind.local, viewer@documind.local (passwords = the SEED_*_PASSWORD values)
 ```
 
-Browse the stack at `http://localhost:4200` (not `127.0.0.1`): the cookie endpoints check the browser's origin.
+The cookie endpoints check the browser's origin against the address you browse, so `http://localhost:4200` and `http://127.0.0.1:4200` both work.
 
 ### Deploying behind HTTPS (operational requirements)
 
@@ -42,6 +42,8 @@ For anything beyond a developer machine:
 - **Tell nginx who the proxy is** (`set_real_ip_from`, `real_ip_header X-Forwarded-For`, see the commented block in
   `frontend/nginx.conf`). The login and refresh rate limits are per client address; without this every client looks like the
   proxy, so one abuser could lock everybody out of signing in.
+- Set the real hostname: `AllowedHosts` (the hosts the API answers to) and `Cors__AllowedOrigins__0` (your `https://` origin).
+  Both fail closed: with the defaults the API answers 400 to an unknown host and the cookie endpoints answer 403 to a foreign origin.
 - Replace the demo users, or at least their passwords, and never reuse the `.env` secrets elsewhere.
 
 ## Run the tests

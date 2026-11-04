@@ -40,8 +40,8 @@ first authentication data, so the TLS position has to be written down.
 6. **Hosts and origins are allow-listed:** `AllowedHosts` names the hosts the API answers to (no wildcard), CORS allows
    only the configured Angular origin with credentials, and every configured origin must be a plain origin (no wildcard,
    path or trailing slash) or the API refuses to start. nginx forwards the browser's `Host` **with its port**
-   (`$http_host`), so the cookie endpoints' same-origin check matches `http://localhost:4200`; browse the stack at
-   `http://localhost:4200` (not `127.0.0.1`).
+   (`$http_host`), so the cookie endpoints' same-origin check matches the address you browse (`http://localhost:4200` or
+   `http://127.0.0.1:4200`). The configured CORS origin is `http://localhost:4200`.
 7. **The SQL Server link** uses `Encrypt=True;TrustServerCertificate=True` on the isolated `data` network (only the API and
    a one-shot init job are on it). Pinning the server certificate is deferred until Docker is available to verify it
    (see `PROGRESS.md`).
