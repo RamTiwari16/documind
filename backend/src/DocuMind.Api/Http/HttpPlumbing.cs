@@ -39,7 +39,7 @@ internal sealed partial class CorrelationIdMiddleware(RequestDelegate next)
     public const string HeaderName = "X-Correlation-Id";
     public const string ItemKey = "DocuMind.CorrelationId";
 
-    [GeneratedRegex("^[A-Za-z0-9._-]{1,64}$")]
+    [GeneratedRegex(@"\A[A-Za-z0-9._-]{1,64}\z")]
     private static partial Regex Safe();
 
     public async Task InvokeAsync(HttpContext context)

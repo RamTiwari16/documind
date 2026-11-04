@@ -55,7 +55,13 @@ internal sealed class AuthEndpoints : IEndpointModule
         var result = await handler.Handle(new RefreshCommand(RefreshCookie.Read(http.Request)), cancellationToken);
         if (result.IsFailure)
         {
-            RefreshCookie.Delete(http.Response); // a dead cookie is no use to the browser
+            // Only a definitively dead token (unknown, expired, revoked, reused) clears the cookie. A lost race (409) must
+            // not: the winner's response carries the live cookie, and clearing it here would sign the user out.
+            if (result.Error != IdentityErrors.RefreshConflict)
+            {
+                RefreshCookie.Delete(http.Response);
+            }
+
             return result.Error.ToProblem();
         }
 
