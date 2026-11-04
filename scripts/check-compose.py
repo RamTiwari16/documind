@@ -92,7 +92,13 @@ def main(path: str) -> int:
     connection = api_env.get("ConnectionStrings__Default", "")
     login = connection.split("User Id=")[1].split(";")[0] if "User Id=" in connection else ""
     check("the api connects to the database as the least-privilege login, never as sa", login == "documind_app")
-    check("the api never receives the sa password", not any("MSSQL_SA_PASSWORD" in value for value in api_env.values()) and "SQLCMDPASSWORD" not in api_env)
+    # In CI the file is `docker compose config` output, where ${MSSQL_SA_PASSWORD} is already replaced by its value, so a name check
+    # alone would be vacuous: also compare against the resolved sa password taken from the sqlserver service itself.
+    sa_password = str(environment(services["sqlserver"]).get("MSSQL_SA_PASSWORD", ""))
+    check("the api never receives the sa password (by name or by value)",
+          "SQLCMDPASSWORD" not in api_env
+          and not any("MSSQL_SA_PASSWORD" in value for value in api_env.values())
+          and not (len(sa_password) >= 8 and any(sa_password in value for value in api_env.values())))
     check("the api has a JWT signing key, demo-user passwords and migrations enabled",
           bool(api_env.get("Jwt__SigningKey")) and all(api_env.get(f"Seed__{who}Password") for who in ("Admin", "Manager", "Viewer"))
           and api_env.get("Database__MigrateOnStartup", "").lower() == "true")
