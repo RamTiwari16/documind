@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Sockets;
 using System.Threading.RateLimiting;
 using DocuMind.Api.Http;
 using Microsoft.AspNetCore.RateLimiting;
@@ -50,10 +51,12 @@ internal static class RateLimitPolicies
         return services;
     }
 
-    // Keyed by the connection's address. Behind nginx this is only the real client when ForwardedHeaders trusts nginx's network.
+    // Keyed by the connection's address. Behind nginx this is only the real client when ForwardedHeaders trusts nginx's network
+    // (and nginx itself sees the real client: see ADR-004). IPv6 clients are grouped by /64, because one subscriber normally
+    // controls a whole /64 and could otherwise mint a fresh bucket per request.
     private static RateLimitPartition<string> PerClient(HttpContext context, int permitsPerMinute) =>
         RateLimitPartition.GetFixedWindowLimiter(
-            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            ClientKey(context.Connection.RemoteIpAddress),
             _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = permitsPerMinute,
@@ -61,4 +64,26 @@ internal static class RateLimitPolicies
                 QueueLimit = 0,
                 AutoReplenishment = true,
             });
+
+    internal static string ClientKey(System.Net.IPAddress? address)
+    {
+        if (address is null)
+        {
+            return "unknown";
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address.ToString();
+        }
+
+        Span<byte> bytes = stackalloc byte[16];
+        address.TryWriteBytes(bytes, out _);
+        return Convert.ToHexString(bytes[..8]) + "/64";
+    }
 }

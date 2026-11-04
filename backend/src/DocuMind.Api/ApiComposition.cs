@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using DocuMind.Api.Audit;
 using DocuMind.Api.Folders;
 using DocuMind.Api.Http;
@@ -26,8 +25,8 @@ public static class ApiComposition
 
         services.ConfigureHttpJsonOptions(options =>
         {
-            // Enums travel as their names ("Admin", "Write"). Numbers are rejected: they would bypass the name checks.
-            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false));
+            // Enums travel as their exact names ("Admin", "Write"): no numbers, no comma-separated lists (see StrictEnumConverter).
+            options.SerializerOptions.Converters.Add(new StrictEnumConverterFactory());
         });
 
         // Every error body is ProblemDetails. Unexpected exceptions never carry exception text to the client.
@@ -44,6 +43,8 @@ public static class ApiComposition
                 }
             };
         });
+
+        services.AddExceptionHandler<ConflictExceptionHandler>();
 
         services.AddBearerAuthentication();
         services.AddAuthorizationPolicies();
@@ -79,7 +80,9 @@ public static class ApiComposition
         app.UseForwardedHeaders();
 
         app.UseMiddleware<CorrelationIdMiddleware>();
-        app.UseSerilogRequestLogging();
+        // The host's own logger, not Serilog's process-wide static one: with several app instances in a process (tests) the
+        // static logger belongs to whichever configured it last.
+        app.UseSerilogRequestLogging(options => options.Logger = app.Services.GetService<Serilog.ILogger>());
         app.UseExceptionHandler();
         app.UseStatusCodePages();
         app.UseMiddleware<SecurityHeadersMiddleware>();
