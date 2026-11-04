@@ -1,0 +1,42 @@
+# ADR-005: Integration tests run against a real SQL Server
+
+- Status: Accepted
+- Date: 2026-11-04
+- Milestone: M1
+
+## Context
+
+The API integration tests (spec 8) need a database. The behaviour worth testing depends on SQL Server itself: the real
+migrations, unique indexes, case-insensitive collation (folder names), the `rowversion` token that makes refresh rotation
+safe under concurrency, ASP.NET Identity's tables, and serializable transactions. EF Core's InMemory provider and SQLite
+differ on all of these. The development machine has no Docker Desktop yet (needed from M2), but SQL Server LocalDB is
+installed.
+
+## Decision
+
+1. Integration tests use **a real SQL Server, never a stand-in**. The test host resolves one in this order:
+   `DOCUMIND_TEST_SQLSERVER` (a connection string), then Windows **LocalDB**, then a **Testcontainers** SQL Server (Docker,
+   the same image tag as `docker-compose.yml`).
+2. **Every test class gets its own throw-away database**, created and migrated with the real migrations at start-up and
+   dropped afterwards. Classes run in parallel; tests inside a class run in sequence.
+3. Where none is available the SQL Server tests are **skipped with the reason printed**. CI sets
+   `DOCUMIND_REQUIRE_SQLSERVER=1`, which turns "none available" into a **failure**, so CI cannot go green with the API
+   suite silently skipped.
+4. Unit tests (Domain, Application, Architecture) never touch a database; handlers are tested against list-backed fakes.
+5. Test secrets (signing key, passwords) are random per run; nothing in the tests is a usable credential elsewhere.
+6. Host creation in the test factory is serialized by a lock: `WebApplicationFactory` locates the host through a
+   process-wide diagnostic listener, and several factories starting at once could otherwise receive each other's settings.
+
+## Consequences
+
+- A change that breaks a migration, an index or a concurrency rule fails here, not in production.
+- The suite needs LocalDB, Docker or a server connection string. The skip message says so.
+- LocalDB is Windows-only; Linux and macOS developers and CI use Testcontainers.
+- Per-class databases cost about a second each; the whole suite takes under a minute.
+
+## Alternatives considered
+
+- **EF Core InMemory:** fast but not relational: no unique indexes, no transactions, no `rowversion`. It would have passed
+  tests that production fails.
+- **SQLite in memory:** relational, but its collation, types and concurrency model differ from SQL Server's.
+- **A shared database for the whole run:** faster, but tests would depend on each other's data.
