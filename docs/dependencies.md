@@ -84,7 +84,7 @@ before switching (tests only, no runtime impact today).
 | uv | 0.13.7 | MIT OR Apache-2.0 |
 | dotnet-ef (local tool, `backend/.config/dotnet-tools.json`) | 10.0.14 | MIT |
 | gitleaks (CI secret scan, official container image `zricethezav/gitleaks`) | v8.30.1 | MIT (the GitHub Action wrapper is not OSI-licensed, so it is not used) |
-| pip-audit (CI, via `uvx`) | latest | Apache-2.0 |
+| pip-audit (CI, via `uvx`) | 2.10.1 | Apache-2.0 |
 | sqlcmd / mssql-tools18 (inside the SQL Server image, for `sqlserver-init`) | 18 | Microsoft EULA, container use only, not redistributed |
 | SQL Server (container) | 2022-CU27 | Developer edition: free for development and test, **not for production** (Microsoft EULA) |
 | RabbitMQ (container) | 4.3.7 | MPL-2.0 |

@@ -83,6 +83,7 @@ public static class ApiComposition
         app.UseExceptionHandler();
         app.UseStatusCodePages();
         app.UseMiddleware<SecurityHeadersMiddleware>();
+        app.UseMiddleware<RequestBodyLimitMiddleware>();
         app.UseCors(CorsPolicy);
         app.UseRateLimiter();
         app.UseAuthentication();

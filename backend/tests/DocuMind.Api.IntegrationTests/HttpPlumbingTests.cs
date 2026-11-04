@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DocuMind.Api.Folders;
 
 namespace DocuMind.Api.IntegrationTests;
 
@@ -219,6 +220,41 @@ public class HttpPlumbingTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>>()
             .Value.ForwardedHeaders.ShouldBe(Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.None);
+    }
+
+    // --- request size ---------------------------------------------------------------------------------------------------
+
+    [SqlServerFact]
+    public async Task An_oversized_request_body_is_refused_with_413_before_it_is_read()
+    {
+        var huge = $$"""{"email":"a@b.c","password":"{{new string('x', 70_000)}}"}""";
+
+        var response = await Client.SendAsync(HttpMethod.Post, "/api/auth/login", huge);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.RequestEntityTooLarge);
+        (await ApiClient.ReadJsonAsync(response)).GetProperty("code").GetString().ShouldBe("Request.TooLarge");
+    }
+
+    [SqlServerFact]
+    public async Task The_largest_legitimate_body_fits_under_the_limit()
+    {
+        var grants = Enumerable.Range(0, 500).Select(_ => new GrantDto(Guid.NewGuid(), Domain.Folders.FolderAccessLevel.Write)).ToList();
+        var json = System.Text.Json.JsonSerializer.Serialize(new SetPermissionsRequest(grants), ApiClient.Json);
+
+        json.Length.ShouldBeLessThan(64 * 1024);
+        var response = await Client.SendAsync(HttpMethod.Put, $"/api/folders/{_world.CircularsId}/permissions", json, _world.Admin.Token);
+
+        // Accepted by the size limit; refused later because those users do not exist (400), not because of the size (413).
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [SqlServerFact]
+    public async Task The_server_software_is_not_advertised()
+    {
+        var response = await Client.GetAsync("/health");
+
+        response.Headers.Contains("Server").ShouldBeFalse();
+        response.Headers.Contains("X-Powered-By").ShouldBeFalse();
     }
 
     [SqlServerFact]
