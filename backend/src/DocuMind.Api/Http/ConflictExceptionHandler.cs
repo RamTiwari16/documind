@@ -16,13 +16,13 @@ internal sealed partial class ConflictExceptionHandler(ILogger<ConflictException
             return false;
         }
 
-        LogLostRace(exception.GetType().Name);
+        LogLostRace(DbConflict.Describe(exception));
         await ProblemMapping
             .Problem(StatusCodes.Status409Conflict, "Conflict", "Request.Conflict", "The data was changed by another request. Please try again.")
             .ExecuteAsync(httpContext);
         return true;
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "A request lost a data race ({ExceptionType}); answered 409.")]
-    private partial void LogLostRace(string exceptionType);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A request lost a data race ({Race}); answered 409.")]
+    private partial void LogLostRace(string race);
 }

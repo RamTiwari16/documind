@@ -13,6 +13,25 @@ public static class DbConflict
     private const int UniqueIndexViolation = 2601;
     private const int UniqueConstraintViolation = 2627;
 
+    /// <summary>What kind of race this was, for the log: the exception type and the SQL Server error number. Never the message: a unique-key message contains the clear key value (an email).</summary>
+    public static string Describe(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql)
+            {
+                return $"SqlException error {sql.Number}";
+            }
+
+            if (current is DbUpdateConcurrencyException)
+            {
+                return nameof(DbUpdateConcurrencyException);
+            }
+        }
+
+        return exception.GetType().Name;
+    }
+
     public static bool IsConflict(Exception exception)
     {
         for (var current = exception; current is not null; current = current.InnerException)

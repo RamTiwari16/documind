@@ -62,6 +62,46 @@ public class ConcurrencyTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         results.ShouldAllBe(r => r.Response.StatusCode == HttpStatusCode.OK || r.Response.StatusCode == HttpStatusCode.Unauthorized);
     }
 
+    [SqlServerFact]
+    public async Task Parallel_correct_logins_all_succeed_and_the_owner_is_never_locked()
+    {
+        // Before the final design a burst of 6+ concurrent correct logins refused most of them and locked the real owner.
+        var password = TestSecrets.Password();
+        var user = await Client.CreateUserAsync(_world.Admin.Token, Role.Viewer, password);
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Client.LoginAsync(user.Email, password)));
+
+        results.ShouldAllBe(r => r.Response.StatusCode == HttpStatusCode.OK);
+        (await Client.LoginAsync(user.Email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK); // not locked afterwards
+    }
+
+    [SqlServerFact]
+    public async Task Overlapping_correct_logins_after_four_typos_all_succeed_and_reset_the_counter()
+    {
+        // The reviewer's exact scenario: four failures, then two parallel logins with the CORRECT password (a double click).
+        // Sequentially both succeed and the counter resets; the same must hold in parallel (it used to lock the account).
+        for (var round = 0; round < 3; round++)
+        {
+            var password = TestSecrets.Password();
+            var user = await Client.CreateUserAsync(_world.Admin.Token, Role.Viewer, password);
+            for (var i = 0; i < 4; i++)
+            {
+                await Client.LoginAsync(user.Email, $"Wrong-Passw0rd-{i}");
+            }
+
+            var both = await Task.WhenAll(Client.LoginAsync(user.Email, password), Client.LoginAsync(user.Email, password));
+
+            both.ShouldAllBe(r => r.Response.StatusCode == HttpStatusCode.OK, $"round {round}");
+            // Counter was reset by the success: four more typos still do not lock, and the correct password still works.
+            for (var i = 0; i < 4; i++)
+            {
+                await Client.LoginAsync(user.Email, $"Wrong-Passw0rd-again-{i}");
+            }
+
+            (await Client.LoginAsync(user.Email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK, $"round {round}");
+        }
+    }
+
     // --- check-then-insert races -----------------------------------------------------------------------------------------
 
     [SqlServerFact]

@@ -158,6 +158,28 @@ public class ForwardedHeadersAndLoggingTests
     });
 
     [SqlServerFact]
+    public Task A_duplicate_key_race_never_writes_the_clear_email_to_the_log() => WithApp<LoggingApiFactory>(async factory =>
+    {
+        var client = factory.NewClient();
+        var admin = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
+        var email = $"dupe-race-{Guid.NewGuid():N}@documind.test";
+
+        // The unique-index backstop fires for the losers. SQL Server's message then contains the key value (the email), which
+        // EF Core would print at Error level by default.
+        var calls = Enumerable.Range(0, 8).Select(_ => client.PostAsync(
+            "/api/admin/users",
+            new DocuMind.Api.Identity.CreateUserRequest(email, "Race", TestSecrets.Password(), DocuMind.Domain.Contracts.Identity.Role.Viewer, "QA", "en"),
+            admin));
+        var statuses = (await Task.WhenAll(calls)).Select(r => r.StatusCode).ToArray();
+
+        statuses.ShouldAllBe(s => s == HttpStatusCode.Created || s == HttpStatusCode.Conflict);
+        var text = string.Join('\n', factory.Sink.Events.Select(e =>
+            e.RenderMessage(System.Globalization.CultureInfo.InvariantCulture) + " " + e.Exception));
+        text.ShouldNotContain(email, Case.Insensitive);
+        text.ShouldNotContain("duplicate key value", Case.Insensitive);
+    });
+
+    [SqlServerFact]
     public Task Logs_never_contain_a_password_a_clear_email_a_token_or_a_refresh_cookie() => WithApp<LoggingApiFactory>(async factory =>
     {
         var client = factory.NewClient();

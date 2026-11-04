@@ -1,5 +1,8 @@
+using DocuMind.Api.Identity;
 using DocuMind.Application.Audit;
 using DocuMind.Domain.Contracts.Identity;
+using DocuMind.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace DocuMind.Api.IntegrationTests;
 
@@ -126,6 +129,105 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
 
         rows.Count(r => r.Action == "auth.account_locked").ShouldBe(1);
         rows.Count(r => r.Action == "auth.login_failed").ShouldBe(7);
+    }
+
+    private async Task<(int FailedCount, bool Locked)> StateOfAsync(Guid userId)
+    {
+        using var scope = factory.Services.CreateScope();
+        var row = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Users.AsNoTracking()
+            .Where(u => u.Id == userId).Select(u => new { u.AccessFailedCount, u.LockoutEnd }).SingleAsync();
+        return (row.AccessFailedCount, row.LockoutEnd is { } end && end >= DateTimeOffset.UtcNow);
+    }
+
+    [SqlServerFact]
+    public async Task An_aborted_login_with_the_correct_password_never_leaves_the_owner_refused()
+    {
+        // Angular cancels in-flight requests and mobile networks drop them. After four typos, aborting a correct login at any
+        // moment must leave the owner able to sign in (the version that reserved a slot first stranded it and locked the account).
+        var (client, _, email, password, _) = await NewUserAsync();
+        var random = new Random(7);
+
+        for (var trial = 0; trial < 25; trial++)
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                await client.LoginAsync(email, $"Wrong-Passw0rd-{trial}-{i}");
+            }
+
+            using var abort = new CancellationTokenSource();
+            abort.CancelAfter(random.Next(1, 150));
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new LoginRequest(email, password), options: ApiClient.Json),
+            };
+            try
+            {
+                using var _ = await client.Http.SendAsync(request, abort.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // aborted by the client, as intended
+            }
+
+            await Task.Delay(250); // let whatever the server was doing finish
+            (await client.LoginAsync(email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK, $"trial {trial}");
+        }
+    }
+
+    [SqlServerFact]
+    public async Task An_aborted_wrong_guess_leaves_a_consistent_state_never_five_failures_without_a_lock()
+    {
+        var (client, adminToken, _, _, _) = await NewUserAsync();
+        var random = new Random(11);
+
+        for (var trial = 0; trial < 20; trial++)
+        {
+            var password = TestSecrets.Password();
+            var user = await client.CreateUserAsync(adminToken, Role.Viewer, password);
+            for (var i = 0; i < 4; i++)
+            {
+                await client.LoginAsync(user.Email, $"Wrong-Passw0rd-{i}");
+            }
+
+            using var abort = new CancellationTokenSource();
+            abort.CancelAfter(random.Next(1, 150));
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new LoginRequest(user.Email, "Wrong-Passw0rd-aborted"), options: ApiClient.Json),
+            };
+            try
+            {
+                using var _ = await client.Http.SendAsync(request, abort.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            await Task.Delay(250);
+            var (failed, locked) = await StateOfAsync(user.Id);
+
+            // Either the guess was never evaluated (4 failures, open) or it was counted and tipped the lock (0, locked).
+            // 5 failures without a lock is the stranded state that refused the owner.
+            (locked ? failed == 0 : failed == 4).ShouldBeTrue($"trial {trial}: failed={failed} locked={locked}");
+        }
+    }
+
+    [SqlServerFact]
+    public async Task A_user_whose_lock_out_is_switched_off_is_never_locked_and_never_refused_as_locked()
+    {
+        var (client, _, email, password, userId) = await NewUserAsync();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<DocuMind.Infrastructure.Identity.ApplicationUser>>();
+            (await users.SetLockoutEnabledAsync((await users.FindByIdAsync(userId.ToString()))!, false)).Succeeded.ShouldBeTrue();
+        }
+
+        for (var i = 0; i < 8; i++)
+        {
+            (await client.LoginAsync(email, $"Wrong-Passw0rd-{i}")).Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        (await client.LoginAsync(email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     [SqlServerFact]
