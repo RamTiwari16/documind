@@ -12,6 +12,7 @@ namespace DocuMind.Application.UnitTests.Identity;
 public class RefreshCommandHandlerTests
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromDays(7);
+    private static readonly TimeSpan MaxSession = TimeSpan.FromDays(30);
 
     private readonly FakeDb _db = new();
     private readonly RecordingAuditTrail _audit = new();
@@ -109,14 +110,13 @@ public class RefreshCommandHandlerTests
     }
 
     [Fact]
-    public async Task An_unknown_token_fails_and_is_audited_without_a_user()
+    public async Task An_unknown_token_fails_without_an_audit_row_so_anonymous_guesses_cannot_fill_the_audit_log()
     {
         var result = await Refresh(RefreshTokenSecret.NewRaw());
 
         result.Error.ShouldBe(IdentityErrors.InvalidRefreshToken);
-        var entry = _audit.Entries.ShouldHaveSingleItem();
-        entry.Action.ShouldBe(AuditActions.RefreshFailed);
-        entry.UserId.ShouldBeNull();
+        _audit.Entries.ShouldBeEmpty();
+        _db.SaveCalls.ShouldBe(0);
     }
 
     [Fact]
@@ -137,8 +137,8 @@ public class RefreshCommandHandlerTests
     {
         var family = Guid.NewGuid();
         var (rawFirst, first) = Seed(family);
-        var second = first.Rotate(RefreshTokenSecret.Hash("second"), _clock.UtcNow, Lifetime);
-        var third = second.Rotate(RefreshTokenSecret.Hash("third"), _clock.UtcNow, Lifetime);
+        var second = first.Rotate(RefreshTokenSecret.Hash("second"), _clock.UtcNow, Lifetime, MaxSession);
+        var third = second.Rotate(RefreshTokenSecret.Hash("third"), _clock.UtcNow, Lifetime, MaxSession);
         _db.RefreshTokens.Add(second);
         _db.RefreshTokens.Add(third);
 
@@ -158,7 +158,7 @@ public class RefreshCommandHandlerTests
     public async Task Reuse_detection_leaves_other_families_of_the_same_user_alone()
     {
         var (rawReused, reused) = Seed();
-        var successor = reused.Rotate(RefreshTokenSecret.Hash("next"), _clock.UtcNow, Lifetime);
+        var successor = reused.Rotate(RefreshTokenSecret.Hash("next"), _clock.UtcNow, Lifetime, MaxSession);
         _db.RefreshTokens.Add(successor);
         var (_, otherDevice) = Seed();
 
@@ -182,17 +182,16 @@ public class RefreshCommandHandlerTests
     }
 
     [Fact]
-    public async Task A_locked_out_user_cannot_refresh_but_the_session_is_not_destroyed()
+    public async Task A_locked_out_user_can_still_refresh_an_established_session()
     {
+        // Lock-out stops password guessing. If it also stopped refresh, anyone could end a victim's session by failing logins.
         var (raw, token) = Seed();
         _accounts.FindByIdAsync(_account.Id, Arg.Any<CancellationToken>()).Returns(_account with { IsLockedOut = true });
 
         var result = await Refresh(raw);
 
-        result.Error.ShouldBe(IdentityErrors.InvalidRefreshToken);
-        token.IsRevoked.ShouldBeFalse();
-        _tokens.DidNotReceiveWithAnyArgs().Issue(default!);
-        _audit.Entries.ShouldHaveSingleItem().Details.ShouldNotBeNull().ShouldContain("locked_out");
+        result.IsSuccess.ShouldBeTrue();
+        token.WasRotated.ShouldBeTrue();
     }
 
     [Fact]
@@ -208,13 +207,70 @@ public class RefreshCommandHandlerTests
     }
 
     [Fact]
-    public async Task Two_parallel_refreshes_cannot_both_succeed()
+    public async Task The_loser_of_two_parallel_refreshes_gets_a_conflict_not_a_dead_session()
     {
         var (raw, _) = Seed();
         _db.SaveException = new DbUpdateConcurrencyException("someone else rotated it first");
 
         var result = await Refresh(raw);
 
+        // A distinct error: the endpoint must NOT clear the cookie, because the winner's new cookie is the live one.
+        result.Error.ShouldBe(IdentityErrors.RefreshConflict);
+        result.Error.Type.ShouldBe(DocuMind.Domain.Common.ErrorType.Conflict);
+    }
+
+    [Fact]
+    public async Task Reuse_detection_still_revokes_the_family_when_it_loses_a_race_with_a_rotation()
+    {
+        var family = Guid.NewGuid();
+        var (rawFirst, first) = Seed(family);
+        var second = first.Rotate(RefreshTokenSecret.Hash("second"), _clock.UtcNow, Lifetime, MaxSession);
+        _db.RefreshTokens.Add(second);
+
+        // While we were revoking the live token (second), its owner refreshed it: the database now holds a third, live token.
+        var committedFirst = RefreshToken.Issue(_account.Id, family, RefreshTokenSecret.Hash(rawFirst), _clock.UtcNow, Lifetime);
+        var committedSecond = committedFirst.Rotate(RefreshTokenSecret.Hash("second"), _clock.UtcNow, Lifetime, MaxSession);
+        var committedThird = committedSecond.Rotate(RefreshTokenSecret.Hash("third"), _clock.UtcNow, Lifetime, MaxSession);
+        _db.SaveFailuresOnce.Enqueue(new DbUpdateConcurrencyException("the live token was rotated while we revoked"));
+        _db.OnClearTracker = () =>
+        {
+            _db.RefreshTokens.Clear();
+            foreach (var t in new[] { committedFirst, committedSecond, committedThird }) { _db.RefreshTokens.Add(t); }
+        };
+
+        var result = await Refresh(rawFirst);
+
         result.Error.ShouldBe(IdentityErrors.InvalidRefreshToken);
+        _db.SaveCalls.ShouldBe(2);
+        _db.ClearTrackerCalls.ShouldBe(1);
+        committedThird.IsRevoked.ShouldBeTrue(); // the retry reached the token that did not exist when we first looked
+        _audit.Entries.ShouldContain(e => e.Action == AuditActions.TokenReuseDetected);
+    }
+
+    [Fact]
+    public async Task A_login_older_than_the_session_cap_cannot_be_refreshed_however_recently_it_was_used()
+    {
+        var raw = RefreshTokenSecret.NewRaw();
+        var old = RefreshToken.Issue(_account.Id, Guid.NewGuid(), RefreshTokenSecret.Hash(raw), _clock.UtcNow.AddDays(-31), TimeSpan.FromDays(60));
+        _db.RefreshTokens.Add(old);
+
+        var result = await Refresh(raw);
+
+        result.Error.ShouldBe(IdentityErrors.InvalidRefreshToken);
+        old.IsRevoked.ShouldBeTrue();
+        _audit.Entries.ShouldHaveSingleItem().Details.ShouldNotBeNull().ShouldContain("session_expired");
+        _tokens.DidNotReceiveWithAnyArgs().Issue(default!);
+    }
+
+    [Fact]
+    public async Task A_refreshed_token_never_outlives_the_session_cap()
+    {
+        var raw = RefreshTokenSecret.NewRaw();
+        var started = _clock.UtcNow.AddDays(-28);
+        _db.RefreshTokens.Add(RefreshToken.Issue(_account.Id, Guid.NewGuid(), RefreshTokenSecret.Hash(raw), started, TimeSpan.FromDays(60)));
+
+        var result = await Refresh(raw);
+
+        result.Value.RefreshTokenExpiresAt.ShouldBe(started + MaxSession); // two days left, not seven
     }
 }

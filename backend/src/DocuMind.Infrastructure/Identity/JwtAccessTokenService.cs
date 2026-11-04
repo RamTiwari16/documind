@@ -42,7 +42,7 @@ public sealed class JwtAccessTokenService(IOptions<JwtOptions> options, IClock c
                 new Claim(JwtRegisteredClaimNames.Email, account.Email),
                 new Claim(NameClaim, account.DisplayName),
                 new Claim(RoleClaim, RoleNames.ToName(account.Role)),
-                new Claim(SecurityStampClaim, account.SecurityStamp),
+                new Claim(SecurityStampClaim, SecurityStampFingerprint.Of(account.SecurityStamp)),
             ]),
         };
 
@@ -53,4 +53,6 @@ public sealed class JwtAccessTokenService(IOptions<JwtOptions> options, IClock c
 public sealed class AuthSettings(IOptions<AuthOptions> options) : IAuthSettings
 {
     public TimeSpan RefreshTokenLifetime { get; } = TimeSpan.FromDays(options.Value.RefreshTokenDays);
+
+    public TimeSpan MaxSessionLifetime { get; } = TimeSpan.FromDays(options.Value.MaxSessionDays);
 }

@@ -7,8 +7,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DocuMind.Application.Audit;
 
-/// <summary>Stages audit rows in the current unit of work. It never saves: the caller commits change and audit together.</summary>
-public sealed class AuditTrail(IAppDbContext db, IClock clock, ICurrentUser currentUser, ICorrelationContext correlation) : IAuditTrail
+/// <summary>Stages audit rows in the current unit of work. It never saves: the caller commits change and audit together.
+/// The actor is whatever the entry says (null for an unknown login): a signed-in caller who posts to an anonymous endpoint is not blamed.</summary>
+public sealed class AuditTrail(IAppDbContext db, IClock clock, ICorrelationContext correlation) : IAuditTrail
 {
     public void Record(AuditEntry entry)
     {
@@ -16,7 +17,7 @@ public sealed class AuditTrail(IAppDbContext db, IClock clock, ICurrentUser curr
 
         db.AuditLogs.Add(AuditLog.Record(
             clock.UtcNow,
-            entry.UserId ?? currentUser.UserId,
+            entry.UserId, // never guessed from the caller: anonymous endpoints (login) must record who the ENTRY is about
             entry.Action,
             entry.Outcome,
             entry.ResourceType,

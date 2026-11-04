@@ -136,6 +136,9 @@ namespace DocuMind.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("FamilyId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset>("FamilyStartedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<Guid?>("ReplacedById")
                         .HasColumnType("uniqueidentifier");
 

@@ -35,17 +35,13 @@ public static class DependencyInjection
                 .Where(i => i.IsGenericType && Guards.ContainsKey(i.GetGenericTypeDefinition()))
                 .ToArray();
 
-            if (handlerInterfaces.Length > 0)
-            {
-                services.AddScoped(type);
-            }
-
             foreach (var serviceType in handlerInterfaces)
             {
                 var concrete = type;
                 var guard = Guards[serviceType.GetGenericTypeDefinition()].MakeGenericType(serviceType.GetGenericArguments());
+                // The concrete handler is built here and is NOT registered as a service, so nothing can inject it and skip the guard.
                 services.AddScoped(serviceType, provider =>
-                    ActivatorUtilities.CreateInstance(provider, guard, provider.GetRequiredService(concrete)));
+                    ActivatorUtilities.CreateInstance(provider, guard, ActivatorUtilities.CreateInstance(provider, concrete)));
             }
 
             foreach (var validatorInterface in type.GetInterfaces()

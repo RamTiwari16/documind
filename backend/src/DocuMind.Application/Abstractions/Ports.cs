@@ -46,6 +46,12 @@ public interface IAppDbContext
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 
     Task<IDbContextTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Forgets every loaded and staged entity. Used before retrying a unit of work that lost an optimistic-concurrency race:
+    /// the retry must start from what is in the database now, not from stale tracked copies.
+    /// </summary>
+    void ClearChangeTracker();
 }
 
 public sealed record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalCount);

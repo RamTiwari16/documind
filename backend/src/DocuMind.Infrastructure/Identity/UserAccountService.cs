@@ -9,8 +9,8 @@ using Microsoft.EntityFrameworkCore;
 namespace DocuMind.Infrastructure.Identity;
 
 /// <summary>
-/// ASP.NET Core Identity behind the Application port. Passwords, lock-out counting and role storage all go through
-/// <see cref="UserManager{TUser}"/>; nothing here stores or logs a password.
+/// ASP.NET Core Identity behind the Application port. Passwords and role storage go through <see cref="UserManager{TUser}"/>;
+/// nothing here stores or logs a password. Failed-attempt counting is NOT left to Identity (see CheckCredentialsAsync).
 /// </summary>
 public sealed class UserAccountService(
     UserManager<ApplicationUser> users,
@@ -18,10 +18,18 @@ public sealed class UserAccountService(
     IClock clock,
     IPasswordHasher<ApplicationUser> hasher) : IUserAccountService
 {
-    // Verified against when the email is unknown (or the account is locked), so every login attempt spends about the
-    // same time hashing and "does this email exist?" cannot be read from response timing.
+    // Verified against when the email is unknown or the attempt is refused, so every login spends about the same time
+    // hashing and "does this email exist?" cannot be read from response timing.
     private static readonly string DummyHash = new PasswordHasher<ApplicationUser>().HashPassword(null!, "documind-timing-equaliser-1A");
 
+    /// <summary>
+    /// Counts and limits attempts with single atomic statements, BEFORE the password is checked.
+    /// Identity's own counter (read user, check, AccessFailedAsync) loses optimistic-concurrency races: with parallel logins it
+    /// let far more than five guesses through, returned 500s and lost audit rows. Here each attempt first claims one of the five
+    /// slots (an UPDATE that only succeeds while the account is unlocked and under the limit), so at most five guesses are ever
+    /// evaluated per lock cycle however many requests arrive at once. The attempt that takes the last slot and fails starts the
+    /// lock-out; a success resets the counter.
+    /// </summary>
     public async Task<CredentialCheck> CheckCredentialsAsync(string email, string password, CancellationToken cancellationToken)
     {
         var user = await users.FindByEmailAsync(email);
@@ -29,24 +37,37 @@ public sealed class UserAccountService(
 
         if (user is null || account is null)
         {
+            await DecoyAttemptAsync(cancellationToken);
             BurnPasswordTime(password);
             return new CredentialCheck(CredentialStatus.InvalidCredentials, null);
         }
 
-        if (account.IsLockedOut)
+        var now = clock.UtcNow;
+        var userId = user.Id;
+
+        var claimed = await ClaimableAttempts(userId, now)
+            .ExecuteUpdateAsync(s => s.SetProperty(u => u.AccessFailedCount, u => u.AccessFailedCount + 1), cancellationToken);
+
+        if (claimed == 0)
         {
+            // Already locked, or the five slots are taken by attempts still being checked: refuse WITHOUT evaluating a guess.
+            var started = await StartLockoutAsync(userId, now, cancellationToken);
             BurnPasswordTime(password);
-            return new CredentialCheck(CredentialStatus.LockedOut, account);
+            Detach(user);
+            return new CredentialCheck(CredentialStatus.LockedOut, account with { IsLockedOut = true }, started);
         }
 
-        if (await users.CheckPasswordAsync(user, password))
+        var passwordOk = await users.CheckPasswordAsync(user, password);
+        Detach(user); // never let a stale copy of the user ride along with the audit row's SaveChanges
+
+        if (passwordOk)
         {
-            await users.ResetAccessFailedCountAsync(user);
+            await db.Users.Where(u => u.Id == userId)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.AccessFailedCount, 0), cancellationToken);
             return new CredentialCheck(CredentialStatus.Succeeded, account);
         }
 
-        await users.AccessFailedAsync(user);
-        if (await users.IsLockedOutAsync(user))
+        if (await StartLockoutAsync(userId, now, cancellationToken))
         {
             return new CredentialCheck(CredentialStatus.LockedOut, account with { IsLockedOut = true }, LockoutStarted: true);
         }
@@ -142,6 +163,47 @@ public sealed class UserAccountService(
         var roleId = RoleIds.For(role);
         return db.UserRoles.CountAsync(ur => ur.RoleId == roleId, cancellationToken);
     }
+
+    // --- login attempt accounting ------------------------------------------------------------------------------------
+
+    /// <summary>The user, but only while an attempt may still be claimed: lock-out enabled, not locked, fewer than five used.</summary>
+    private IQueryable<ApplicationUser> ClaimableAttempts(Guid userId, DateTimeOffset now) =>
+        db.Users.Where(u =>
+            u.Id == userId &&
+            u.LockoutEnabled &&
+            (u.LockoutEnd == null || u.LockoutEnd < now) &&
+            u.AccessFailedCount < IdentityPolicy.MaxFailedAccessAttempts);
+
+    /// <summary>Locks the account once all slots are used. True only for the one statement that actually started the lock-out.</summary>
+    private async Task<bool> StartLockoutAsync(Guid userId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        DateTimeOffset? until = now + IdentityPolicy.LockoutDuration;
+
+        var rows = await db.Users
+            .Where(u =>
+                u.Id == userId &&
+                u.AccessFailedCount >= IdentityPolicy.MaxFailedAccessAttempts &&
+                (u.LockoutEnd == null || u.LockoutEnd < now))
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(u => u.LockoutEnd, until).SetProperty(u => u.AccessFailedCount, 0),
+                cancellationToken);
+
+        return rows > 0;
+    }
+
+    /// <summary>The same reads and writes a real attempt does, against nobody, so an unknown email costs what a known one does.</summary>
+    private async Task DecoyAttemptAsync(CancellationToken cancellationToken)
+    {
+        var nobody = Guid.NewGuid();
+        var now = clock.UtcNow;
+
+        _ = await db.UserRoles.CountAsync(ur => ur.UserId == nobody, cancellationToken);
+        _ = await ClaimableAttempts(nobody, now)
+            .ExecuteUpdateAsync(s => s.SetProperty(u => u.AccessFailedCount, u => u.AccessFailedCount + 1), cancellationToken);
+        _ = await StartLockoutAsync(nobody, now, cancellationToken);
+    }
+
+    private void Detach(ApplicationUser user) => db.Entry(user).State = EntityState.Detached;
 
     // --- helpers ------------------------------------------------------------------------------------------------------
 

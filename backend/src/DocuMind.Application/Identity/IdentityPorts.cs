@@ -69,6 +69,9 @@ public interface IAccessTokenService
 public interface IAuthSettings
 {
     TimeSpan RefreshTokenLifetime { get; }
+
+    /// <summary>Absolute limit for one login, however often it is refreshed.</summary>
+    TimeSpan MaxSessionLifetime { get; }
 }
 
 /// <summary>Called for every authenticated request: is this token's security stamp still the user's current one?</summary>
@@ -84,6 +87,10 @@ public static class IdentityErrors
 
     public static readonly Error InvalidRefreshToken =
         Error.Unauthorized("Auth.InvalidRefreshToken", "The session is not valid. Please sign in again.");
+
+    /// <summary>Two refreshes of one token raced and this one lost. The cookie must NOT be cleared: the winner's new cookie is the live one.</summary>
+    public static readonly Error RefreshConflict =
+        Error.Conflict("Auth.RefreshConflict", "The session was refreshed by another request. Please retry.");
 
     public static readonly Error UserNotFound =
         Error.NotFound("User.NotFound", "The user was not found.");

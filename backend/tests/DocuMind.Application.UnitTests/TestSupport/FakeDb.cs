@@ -33,7 +33,18 @@ internal sealed class FakeDb
         Context.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(_ =>
         {
             SaveCalls++;
+            if (SaveFailuresOnce.Count > 0)
+            {
+                return Task.FromException<int>(SaveFailuresOnce.Dequeue());
+            }
+
             return SaveException is null ? Task.FromResult(1) : Task.FromException<int>(SaveException);
+        });
+
+        Context.When(c => c.ClearChangeTracker()).Do(_ =>
+        {
+            ClearTrackerCalls++;
+            OnClearTracker?.Invoke();
         });
 
         Context.BeginTransactionAsync(Arg.Any<IsolationLevel>(), Arg.Any<CancellationToken>()).Returns(call =>
@@ -63,6 +74,17 @@ internal sealed class FakeDb
 
     /// <summary>When set, SaveChangesAsync fails with it (to test conflict and failure paths).</summary>
     public Exception? SaveException { get; set; }
+
+    /// <summary>Failures for the next SaveChangesAsync calls only (then saves succeed): a lost race that a retry can win.</summary>
+    public Queue<Exception> SaveFailuresOnce { get; } = new();
+
+    public int ClearTrackerCalls { get; private set; }
+
+    /// <summary>
+    /// A real ChangeTracker.Clear() drops the handler's in-memory changes and the next query reads what the database holds now
+    /// (including what the competing request committed). Tests set this to replace the lists with that "database truth".
+    /// </summary>
+    public Action? OnClearTracker { get; set; }
 
     public bool TransactionWasCommitted =>
         Transactions.Count > 0 && Transactions.All(t => t.ReceivedCalls().Any(c => c.GetMethodInfo().Name == "CommitAsync"));
