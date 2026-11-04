@@ -182,7 +182,7 @@ public class RefreshCommandHandlerTests
     }
 
     [Fact]
-    public async Task A_locked_out_user_cannot_refresh_and_loses_the_family()
+    public async Task A_locked_out_user_cannot_refresh_but_the_session_is_not_destroyed()
     {
         var (raw, token) = Seed();
         _accounts.FindByIdAsync(_account.Id, Arg.Any<CancellationToken>()).Returns(_account with { IsLockedOut = true });
@@ -190,8 +190,9 @@ public class RefreshCommandHandlerTests
         var result = await Refresh(raw);
 
         result.Error.ShouldBe(IdentityErrors.InvalidRefreshToken);
-        token.IsRevoked.ShouldBeTrue();
+        token.IsRevoked.ShouldBeFalse();
         _tokens.DidNotReceiveWithAnyArgs().Issue(default!);
+        _audit.Entries.ShouldHaveSingleItem().Details.ShouldNotBeNull().ShouldContain("locked_out");
     }
 
     [Fact]

@@ -1,14 +1,13 @@
-using System.Net;
-using Microsoft.AspNetCore.Mvc.Testing;
+using DocuMind.Api.IntegrationTests.Support;
 
 namespace DocuMind.Api.IntegrationTests;
 
-public class HealthEndpointTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public class HealthEndpointTests(NoDatabaseApiFactory factory) : IClassFixture<NoDatabaseApiFactory>
 {
     [Fact]
-    public async Task Health_endpoint_returns_ok_without_authentication()
+    public async Task Health_endpoint_returns_ok_without_authentication_and_without_a_database()
     {
-        using var client = factory.CreateClient();
+        var client = factory.NewClient();
 
         using var response = await client.GetAsync("/health");
 
@@ -17,12 +16,13 @@ public class HealthEndpointTests(WebApplicationFactory<Program> factory) : IClas
     }
 
     [Fact]
-    public async Task Unknown_route_returns_not_found()
+    public async Task An_unknown_route_does_not_reveal_itself_to_a_signed_out_caller()
     {
-        using var client = factory.CreateClient();
+        var client = factory.NewClient();
 
         using var response = await client.GetAsync("/does-not-exist");
 
-        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        // Default-deny: even a route that does not exist asks for authentication, so probing cannot map the API.
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 }

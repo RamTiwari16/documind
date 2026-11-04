@@ -64,10 +64,17 @@ public sealed class RefreshCommandHandler(
         }
 
         var account = await accounts.FindByIdAsync(token.UserId, cancellationToken);
-        if (account is null || account.IsLockedOut)
+        if (account is null)
         {
             await RevokeFamilyAsync(token.FamilyId, now, cancellationToken);
             return await RejectAsync(token.UserId, "user_unavailable", cancellationToken);
+        }
+
+        if (account.IsLockedOut)
+        {
+            // No new tokens while locked out, but the session itself is left alone: otherwise anyone could end a
+            // victim's session just by failing logins for their email.
+            return await RejectAsync(token.UserId, "locked_out", cancellationToken);
         }
 
         var rawRefreshToken = RefreshTokenSecret.NewRaw();

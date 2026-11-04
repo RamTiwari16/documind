@@ -1,0 +1,115 @@
+using System.Security.Cryptography;
+using DocuMind.Api.Http;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DocuMind.Api.IntegrationTests.Support;
+
+/// <summary>
+/// The real API (real middleware, real EF Core, real migrations) against its own SQL Server database. Secrets are random
+/// per run: nothing in the tests is a usable credential anywhere else.
+/// </summary>
+public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
+{
+    private SqlServerTestHost.TestDatabase? _database;
+    private readonly List<Type> _extraEndpointModules = [];
+
+    public string AdminPassword { get; } = TestSecrets.Password();
+
+    public string ManagerPassword { get; } = TestSecrets.Password();
+
+    public string ViewerPassword { get; } = TestSecrets.Password();
+
+    public string JwtSigningKey { get; } = TestSecrets.HexKey();
+
+    public const string AdminEmail = "admin@documind.local";
+    public const string ManagerEmail = "manager@documind.local";
+    public const string ViewerEmail = "viewer@documind.local";
+
+    /// <summary>Overrides applied on top of the defaults below (a test class can tighten a limit, for example).</summary>
+    protected virtual IReadOnlyDictionary<string, string?> ExtraSettings => new Dictionary<string, string?>();
+
+    /// <summary>Test-only endpoint modules mapped next to the real ones.</summary>
+    protected void AddEndpointModule<T>()
+        where T : class, IEndpointModule => _extraEndpointModules.Add(typeof(T));
+
+    /// <summary>False for tests that only need the app to start (no database is created or contacted).</summary>
+    protected virtual bool UseDatabase => true;
+
+    public async Task InitializeAsync()
+    {
+        if (!UseDatabase || !SqlServerTestHost.IsAvailable(out _))
+        {
+            return; // the tests are skipped (or need no database); do not fail the fixture
+        }
+
+        _database = await SqlServerTestHost.CreateDatabaseAsync();
+    }
+
+    async Task IAsyncLifetime.DisposeAsync()
+    {
+        await DisposeAsync();
+        if (_database is not null)
+        {
+            await _database.DropAsync();
+        }
+    }
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+
+        var settings = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Default"] = _database?.ConnectionString ?? "Server=not-used;Database=not-used",
+            ["Database:MigrateOnStartup"] = _database is null ? "false" : "true",
+            ["Jwt:SigningKey"] = JwtSigningKey,
+            ["Seed:AdminPassword"] = _database is null ? null : AdminPassword,
+            ["Seed:ManagerPassword"] = _database is null ? null : ManagerPassword,
+            ["Seed:ViewerPassword"] = _database is null ? null : ViewerPassword,
+            ["RateLimiting:LoginPerMinute"] = "10000",
+            ["RateLimiting:RefreshPerMinute"] = "10000",
+            ["Cors:AllowedOrigins:0"] = "http://localhost:4200",
+        };
+
+        foreach (var (key, value) in ExtraSettings)
+        {
+            settings[key] = value;
+        }
+
+        builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(settings));
+
+        builder.ConfigureTestServices(services =>
+        {
+            foreach (var module in _extraEndpointModules)
+            {
+                services.AddSingleton(typeof(IEndpointModule), module);
+            }
+        });
+    }
+
+    /// <summary>A client that does not manage cookies itself: tests read and send the refresh cookie explicitly.</summary>
+    public ApiClient NewClient() => new(CreateClient(new WebApplicationFactoryClientOptions
+    {
+        HandleCookies = false,
+        AllowAutoRedirect = false,
+        BaseAddress = new Uri("https://localhost"),
+    }));
+}
+
+internal static class TestSecrets
+{
+    /// <summary>Random, and always meets the password policy (12+ chars, upper, lower, digit).</summary>
+    public static string Password() => "Aa1-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+
+    public static string HexKey() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+}
+
+/// <summary>The app with no database: proves it starts and serves /health without touching SQL Server.</summary>
+public sealed class NoDatabaseApiFactory : ApiFactory
+{
+    protected override bool UseDatabase => false;
+}
