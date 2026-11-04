@@ -20,6 +20,9 @@ public sealed class RefreshToken
 
     public DateTimeOffset CreatedAt { get; private set; }
 
+    /// <summary>When the login that started this family happened. Rotation never moves it: it anchors the absolute session cap.</summary>
+    public DateTimeOffset FamilyStartedAt { get; private set; }
+
     public DateTimeOffset ExpiresAt { get; private set; }
 
     public DateTimeOffset? RevokedAt { get; private set; }
@@ -50,20 +53,37 @@ public sealed class RefreshToken
             FamilyId = familyId,
             TokenHash = tokenHash,
             CreatedAt = now,
+            FamilyStartedAt = now,
             ExpiresAt = now + lifetime,
         };
     }
 
     public void Revoke(DateTimeOffset now) => RevokedAt ??= now;
 
-    public RefreshToken Rotate(string newTokenHash, DateTimeOffset now, TimeSpan lifetime)
+    /// <summary>True once the login is older than the absolute limit, however recently it was refreshed.</summary>
+    public bool IsSessionCapReached(DateTimeOffset now, TimeSpan maxSessionLifetime) => now >= FamilyStartedAt + maxSessionLifetime;
+
+    /// <summary>
+    /// Replaces this token. The successor lives <paramref name="lifetime"/>, but never past FamilyStartedAt + the session cap:
+    /// otherwise a stolen token used at least once per lifetime would never expire.
+    /// </summary>
+    public RefreshToken Rotate(string newTokenHash, DateTimeOffset now, TimeSpan lifetime, TimeSpan maxSessionLifetime)
     {
-        if (!IsActive(now))
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxSessionLifetime, TimeSpan.Zero);
+
+        if (!IsActive(now) || IsSessionCapReached(now, maxSessionLifetime))
         {
-            throw new InvalidOperationException("Only an active refresh token can be rotated.");
+            throw new InvalidOperationException("Only an active refresh token inside its session cap can be rotated.");
         }
 
         var successor = Issue(UserId, FamilyId, newTokenHash, now, lifetime);
+        successor.FamilyStartedAt = FamilyStartedAt;
+        var cap = FamilyStartedAt + maxSessionLifetime;
+        if (successor.ExpiresAt > cap)
+        {
+            successor.ExpiresAt = cap;
+        }
+
         Revoke(now);
         ReplacedById = successor.Id;
         return successor;

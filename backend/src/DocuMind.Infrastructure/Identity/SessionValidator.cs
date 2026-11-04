@@ -14,6 +14,7 @@ public sealed class SessionValidator(AppDbContext db) : ISessionValidator
             .Select(u => u.SecurityStamp)
             .FirstOrDefaultAsync(cancellationToken);
 
-        return current is not null && string.Equals(current, securityStamp, StringComparison.Ordinal);
+        // The token carries a fingerprint of the stamp, never the stamp itself.
+        return current is not null && SecurityStampFingerprint.Matches(securityStamp, current);
     }
 }

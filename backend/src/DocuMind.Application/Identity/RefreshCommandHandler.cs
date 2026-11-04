@@ -11,6 +11,8 @@ namespace DocuMind.Application.Identity;
 /// <summary>
 /// Rotating refresh (ADR-002). Every use of a token replaces it. Presenting a token that was already replaced means a
 /// copy exists somewhere it should not, so the whole login (token family) is revoked.
+/// A locked-out user MAY refresh: lock-out exists to stop password guessing, and refresh tokens are 256-bit secrets, so
+/// blocking them would only let anyone end a victim's session by failing logins for their email.
 /// </summary>
 public sealed class RefreshCommandHandler(
     IUserAccountService accounts,
@@ -20,6 +22,8 @@ public sealed class RefreshCommandHandler(
     IAuditTrail audit,
     IClock clock) : ICommandHandler<RefreshCommand, AuthTokens>
 {
+    private const int MaxAttempts = 3;
+
     private static Result<AuthTokens> Fail() => Result.Failure<AuthTokens>(IdentityErrors.InvalidRefreshToken);
 
     public async Task<Result<AuthTokens>> Handle(RefreshCommand command, CancellationToken cancellationToken)
@@ -34,9 +38,11 @@ public sealed class RefreshCommandHandler(
         var token = await db.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == hash, cancellationToken);
         var now = clock.UtcNow;
 
+        // A well-shaped value nobody issued: there is no one to attribute it to, and an anonymous caller must not be able
+        // to grow the audit table with guesses (the request log and the rate limit already cover it).
         if (token is null)
         {
-            return await RejectAsync(null, "unknown", cancellationToken);
+            return Fail();
         }
 
         if (token.IsRevoked)
@@ -46,15 +52,16 @@ public sealed class RefreshCommandHandler(
                 return await RejectAsync(token.UserId, "revoked", cancellationToken);
             }
 
-            await RevokeFamilyAsync(token.FamilyId, now, cancellationToken);
-            audit.Record(new AuditEntry(
-                AuditActions.TokenReuseDetected,
-                AuditOutcome.Denied,
-                token.UserId,
-                "RefreshTokenFamily",
-                token.FamilyId.ToString(),
-                "reason=rotated_token_presented_again;family_revoked=true"));
-            await db.SaveChangesAsync(cancellationToken);
+            await RevokeFamilyAndRecordAsync(
+                token.FamilyId,
+                new AuditEntry(
+                    AuditActions.TokenReuseDetected,
+                    AuditOutcome.Denied,
+                    token.UserId,
+                    "RefreshTokenFamily",
+                    token.FamilyId.ToString(),
+                    "reason=rotated_token_presented_again;family_revoked=true"),
+                cancellationToken);
             return Fail();
         }
 
@@ -63,22 +70,21 @@ public sealed class RefreshCommandHandler(
             return await RejectAsync(token.UserId, "expired", cancellationToken);
         }
 
+        if (token.IsSessionCapReached(now, settings.MaxSessionLifetime))
+        {
+            await RevokeFamilyAndRecordAsync(token.FamilyId, RefreshFailed(token.UserId, "session_expired"), cancellationToken);
+            return Fail();
+        }
+
         var account = await accounts.FindByIdAsync(token.UserId, cancellationToken);
         if (account is null)
         {
-            await RevokeFamilyAsync(token.FamilyId, now, cancellationToken);
-            return await RejectAsync(token.UserId, "user_unavailable", cancellationToken);
-        }
-
-        if (account.IsLockedOut)
-        {
-            // No new tokens while locked out, but the session itself is left alone: otherwise anyone could end a
-            // victim's session just by failing logins for their email.
-            return await RejectAsync(token.UserId, "locked_out", cancellationToken);
+            await RevokeFamilyAndRecordAsync(token.FamilyId, RefreshFailed(token.UserId, "user_unavailable"), cancellationToken);
+            return Fail();
         }
 
         var rawRefreshToken = RefreshTokenSecret.NewRaw();
-        var successor = token.Rotate(RefreshTokenSecret.Hash(rawRefreshToken), now, settings.RefreshTokenLifetime);
+        var successor = token.Rotate(RefreshTokenSecret.Hash(rawRefreshToken), now, settings.RefreshTokenLifetime, settings.MaxSessionLifetime);
         db.RefreshTokens.Add(successor);
         audit.Record(new AuditEntry(AuditActions.TokenRefreshed, AuditOutcome.Success, account.Id, "User", account.Id.ToString()));
 
@@ -88,29 +94,53 @@ public sealed class RefreshCommandHandler(
         }
         catch (DbUpdateConcurrencyException)
         {
-            // A parallel request rotated this token first. Only one rotation may win.
-            return Fail();
+            // A parallel request rotated or revoked this token first. Only one rotation may win. This is NOT "the session
+            // is dead" (the winner's new cookie is the live one), so the endpoint must not clear the cookie.
+            return Result.Failure<AuthTokens>(IdentityErrors.RefreshConflict);
         }
 
         return new AuthTokens(tokens.Issue(account), rawRefreshToken, successor.ExpiresAt, account.ToProfile());
     }
 
-    private async Task<Result<AuthTokens>> RejectAsync(Guid? userId, string reason, CancellationToken cancellationToken)
+    private static AuditEntry RefreshFailed(Guid userId, string reason) =>
+        new(AuditActions.RefreshFailed, AuditOutcome.Failure, userId, "User", userId.ToString(), $"reason={reason}");
+
+    private async Task<Result<AuthTokens>> RejectAsync(Guid userId, string reason, CancellationToken cancellationToken)
     {
-        audit.Record(new AuditEntry(AuditActions.RefreshFailed, AuditOutcome.Failure, userId, "User", userId?.ToString(), $"reason={reason}"));
+        audit.Record(RefreshFailed(userId, reason));
         await db.SaveChangesAsync(cancellationToken);
         return Fail();
     }
 
-    private async Task RevokeFamilyAsync(Guid familyId, DateTimeOffset now, CancellationToken cancellationToken)
+    /// <summary>
+    /// Revokes every active token of the family and records why, in one save. Retries from fresh data when it loses a race
+    /// with a concurrent rotation or logout, so the family really ends.
+    /// </summary>
+    private async Task RevokeFamilyAndRecordAsync(Guid familyId, AuditEntry entry, CancellationToken cancellationToken)
     {
-        var active = await db.RefreshTokens
-            .Where(t => t.FamilyId == familyId && t.RevokedAt == null)
-            .ToListAsync(cancellationToken);
-
-        foreach (var member in active)
+        for (var attempt = 1; ; attempt++)
         {
-            member.Revoke(now);
+            var active = await db.RefreshTokens
+                .Where(t => t.FamilyId == familyId && t.RevokedAt == null)
+                .ToListAsync(cancellationToken);
+
+            var now = clock.UtcNow;
+            foreach (var member in active)
+            {
+                member.Revoke(now);
+            }
+
+            audit.Record(entry);
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < MaxAttempts)
+            {
+                db.ClearChangeTracker();
+            }
         }
     }
 }

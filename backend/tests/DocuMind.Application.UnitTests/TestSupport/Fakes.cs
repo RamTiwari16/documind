@@ -38,11 +38,13 @@ internal sealed class RecordingAuditTrail : IAuditTrail
     public void Record(AuditEntry entry) => Entries.Add(entry);
 }
 
-internal sealed class FixedAuthSettings(TimeSpan lifetime) : IAuthSettings
+internal sealed class FixedAuthSettings(TimeSpan lifetime, TimeSpan maxSession) : IAuthSettings
 {
     public TimeSpan RefreshTokenLifetime { get; } = lifetime;
 
-    public static FixedAuthSettings SevenDays() => new(TimeSpan.FromDays(7));
+    public TimeSpan MaxSessionLifetime { get; } = maxSession;
+
+    public static FixedAuthSettings SevenDays() => new(TimeSpan.FromDays(7), TimeSpan.FromDays(30));
 }
 
 internal static class Accounts

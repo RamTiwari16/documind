@@ -48,12 +48,13 @@ public sealed partial class DatabaseInitializer(
                 await db.Database.CloseConnectionAsync();
                 return;
             }
-            catch (SqlException ex) when (ex.Number == CannotOpenDatabase)
+            catch (Exception ex) when (IsSqlError(ex, CannotOpenDatabase))
             {
-                // The server answers but the database does not exist yet: that is what Migrate is for.
+                // The server answers but the database does not exist yet: that is what Migrate is for. (EF's execution strategy
+                // wraps the SqlException, so the number is looked for through the whole exception chain.)
                 return;
             }
-            catch (SqlException) when (DateTimeOffset.UtcNow < deadline)
+            catch (Exception ex) when (IsSqlError(ex, number: null) && DateTimeOffset.UtcNow < deadline)
             {
                 LogWaitingForSqlServer();
                 await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
@@ -62,6 +63,19 @@ public sealed partial class DatabaseInitializer(
     }
 
     private const int CannotOpenDatabase = 4060;
+
+    private static bool IsSqlError(Exception exception, int? number)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sql && (number is null || sql.Number == number))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Database migrations applied.")]
     private partial void LogMigrationsApplied();

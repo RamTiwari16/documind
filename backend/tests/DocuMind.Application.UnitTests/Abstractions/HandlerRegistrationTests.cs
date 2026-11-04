@@ -85,4 +85,14 @@ public class HandlerRegistrationTests
 
         Should.NotThrow(() => services.AddApplication());
     }
+
+    [Fact]
+    public void The_concrete_handler_class_is_not_a_service_so_nothing_can_inject_it_around_the_guard()
+    {
+        using var provider = BuildProvider();
+        using var scope = provider.CreateScope();
+
+        scope.ServiceProvider.GetService<CreateThingHandler>().ShouldBeNull();
+        scope.ServiceProvider.GetService<GetThingHandler>().ShouldBeNull();
+    }
 }

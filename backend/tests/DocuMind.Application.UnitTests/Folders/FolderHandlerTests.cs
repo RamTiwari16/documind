@@ -213,7 +213,7 @@ public class FolderHandlerTests
     // --- PUT /api/folders/{id}/permissions ----------------------------------------------------------------------------
 
     private Task<Result> SetPermissions(Guid folderId, params GrantRequest[] grants) =>
-        new SetFolderPermissionsCommandHandler(_db.Context, _users, _audit)
+        new SetFolderPermissionsCommandHandler(_db.Context, _users, _audit, _admin)
             .Handle(new SetFolderPermissionsCommand(folderId, grants), CancellationToken.None);
 
     private UserSummary GivenUser(Role role)
@@ -247,6 +247,7 @@ public class FolderHandlerTests
         entry.Action.ShouldBe(AuditActions.FolderPermissionsChanged);
         entry.ResourceType.ShouldBe("Folder");
         entry.ResourceId.ShouldBe(folder.Id.ToString());
+        entry.UserId.ShouldBe(_admin.UserId);
         entry.Details.ShouldNotBeNull().ShouldContain("added=2");
         _db.SaveCalls.ShouldBe(1);
     }

@@ -26,6 +26,18 @@ public sealed class AuthOptions
 
     [Range(1, 30)]
     public int RefreshTokenDays { get; set; } = 7;
+
+    /// <summary>Absolute limit for one login however often it is refreshed (rotation otherwise extends a session for ever).</summary>
+    [Range(1, 365)]
+    public int MaxSessionDays { get; set; } = 30;
+}
+
+public sealed class AuthOptionsValidator : IValidateOptions<AuthOptions>
+{
+    public ValidateOptionsResult Validate(string? name, AuthOptions options) =>
+        options.MaxSessionDays >= options.RefreshTokenDays
+            ? ValidateOptionsResult.Success
+            : ValidateOptionsResult.Fail("Auth:MaxSessionDays must be at least Auth:RefreshTokenDays.");
 }
 
 /// <summary>

@@ -15,7 +15,7 @@ public class AuditHandlerTests
     private readonly FakeClock _clock = FakeClock.At2026();
     private readonly TestCurrentUser _user = TestCurrentUser.As(Role.Admin);
 
-    private AuditTrail Trail(string? correlation = "corr-42") => new(_db.Context, _clock, _user, new FixedCorrelation(correlation));
+    private AuditTrail Trail(string? correlation = "corr-42") => new(_db.Context, _clock, new FixedCorrelation(correlation));
 
     [Fact]
     public void Record_stages_a_row_with_the_time_correlation_id_and_details_but_does_not_save()
@@ -33,15 +33,16 @@ public class AuditHandlerTests
     }
 
     [Fact]
-    public void Record_attributes_the_row_to_the_current_user_when_no_actor_is_given()
+    public void Record_never_guesses_the_actor_from_who_is_signed_in()
     {
-        Trail().Record(new AuditEntry("folder.created", AuditOutcome.Success));
+        // A signed-in Viewer who posts a login for an unknown email must not have that row blamed on them.
+        Trail().Record(new AuditEntry("auth.login_failed", AuditOutcome.Failure));
 
-        _db.AuditLogs.Single().UserId.ShouldBe(_user.UserId);
+        _db.AuditLogs.Single().UserId.ShouldBeNull();
     }
 
     [Fact]
-    public void An_explicit_actor_wins_over_the_current_user()
+    public void The_actor_of_a_row_is_exactly_what_the_entry_says()
     {
         var actor = Guid.NewGuid();
 
@@ -51,15 +52,11 @@ public class AuditHandlerTests
     }
 
     [Fact]
-    public void An_anonymous_caller_without_an_actor_is_recorded_without_a_user()
+    public void A_row_without_a_correlation_id_is_recorded_without_one()
     {
-        var trail = new AuditTrail(_db.Context, _clock, TestCurrentUser.Anonymous(), new FixedCorrelation(null));
+        new AuditTrail(_db.Context, _clock, new FixedCorrelation(null)).Record(new AuditEntry("auth.login_failed", AuditOutcome.Failure));
 
-        trail.Record(new AuditEntry("auth.login_failed", AuditOutcome.Failure));
-
-        var row = _db.AuditLogs.Single();
-        row.UserId.ShouldBeNull();
-        row.CorrelationId.ShouldBeNull();
+        _db.AuditLogs.Single().CorrelationId.ShouldBeNull();
     }
 
     // --- GET /api/admin/audit ---------------------------------------------------------------------------------------

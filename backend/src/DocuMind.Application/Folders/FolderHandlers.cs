@@ -115,10 +115,10 @@ public sealed class CreateFolderCommandHandler(ICurrentUser currentUser, IAppDbC
         }
 
         var folder = created.Value;
-        // Case-insensitive on purpose ("HR" and "hr" are the same folder). EF Core translates ToUpper() to UPPER(), whereas
-        // the StringComparison overloads the analyzers prefer cannot be translated to SQL.
+        // Case-insensitive on purpose ("HR" and "hr" are the same folder). The value is upper-cased INVARIANTLY here, and the
+        // column side is SQL's UPPER() (EF translates ToUpper(), not ToUpperInvariant()), so no culture of the app is involved.
 #pragma warning disable CA1304, CA1311, CA1862
-        var upper = folder.Name.ToUpper();
+        var upper = folder.Name.ToUpperInvariant();
         var nameTaken = await db.Folders.AnyAsync(f => f.Name.ToUpper() == upper, cancellationToken);
 #pragma warning restore CA1304, CA1311, CA1862
         if (nameTaken)
@@ -157,7 +157,7 @@ public sealed class GetFolderPermissionsQueryHandler(IAppDbContext db, IUserDire
     }
 }
 
-public sealed class SetFolderPermissionsCommandHandler(IAppDbContext db, IUserDirectory users, IAuditTrail audit)
+public sealed class SetFolderPermissionsCommandHandler(IAppDbContext db, IUserDirectory users, IAuditTrail audit, ICurrentUser currentUser)
     : ICommandHandler<SetFolderPermissionsCommand>
 {
     public async Task<Result> Handle(SetFolderPermissionsCommand command, CancellationToken cancellationToken)
@@ -220,7 +220,7 @@ public sealed class SetFolderPermissionsCommandHandler(IAppDbContext db, IUserDi
         }
 
         audit.Record(new AuditEntry(
-            AuditActions.FolderPermissionsChanged, AuditOutcome.Success, null, "Folder", command.FolderId.ToString(), changeDetails));
+            AuditActions.FolderPermissionsChanged, AuditOutcome.Success, currentUser.UserId, "Folder", command.FolderId.ToString(), changeDetails));
         await db.SaveChangesAsync(cancellationToken);
 
         return Result.Success();

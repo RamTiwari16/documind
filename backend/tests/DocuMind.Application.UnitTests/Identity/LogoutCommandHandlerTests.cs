@@ -90,4 +90,46 @@ public class LogoutCommandHandlerTests
         second.IsSuccess.ShouldBeTrue();
         token.RevokedAt.ShouldBe(revokedAt);
     }
+
+    [Fact]
+    public async Task A_logout_that_loses_a_race_with_a_refresh_tries_again_so_the_session_really_ends()
+    {
+        var family = Guid.NewGuid();
+        var (raw, _) = Seed(family);
+
+        // What the database holds once a refresh of the same token has committed first: the presented token is rotated away
+        // and its successor is the live one. The retry must find and revoke the successor.
+        var committedOld = RefreshToken.Issue(_userId, family, RefreshTokenSecret.Hash(raw), _clock.UtcNow, Lifetime);
+        var committedSuccessor = committedOld.Rotate(RefreshTokenSecret.Hash("successor"), _clock.UtcNow, Lifetime, TimeSpan.FromDays(30));
+        _db.SaveFailuresOnce.Enqueue(new Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException("a refresh rotated the token"));
+        _db.OnClearTracker = () =>
+        {
+            _db.RefreshTokens.Clear();
+            _db.RefreshTokens.Add(committedOld);
+            _db.RefreshTokens.Add(committedSuccessor);
+        };
+
+        var result = await Logout(raw);
+
+        result.IsSuccess.ShouldBeTrue();
+        committedSuccessor.IsRevoked.ShouldBeTrue();
+        _db.SaveCalls.ShouldBe(2);
+        _db.ClearTrackerCalls.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_logout_that_keeps_losing_the_race_reports_the_failure_instead_of_pretending_success()
+    {
+        var family = Guid.NewGuid();
+        var (raw, _) = Seed(family);
+        _db.SaveException = new Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException("always conflicting");
+        _db.OnClearTracker = () =>
+        {
+            // every retry starts from a database where the session is still live
+            _db.RefreshTokens.Clear();
+            _db.RefreshTokens.Add(RefreshToken.Issue(_userId, family, RefreshTokenSecret.Hash(raw), _clock.UtcNow, Lifetime));
+        };
+
+        await Should.ThrowAsync<Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException>(() => Logout(raw));
+    }
 }
