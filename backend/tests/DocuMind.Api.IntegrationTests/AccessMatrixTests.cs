@@ -104,20 +104,36 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         }
     }
 
+    private static readonly string[] AnonymousByDesign =
+    [
+        "POST /api/auth/login",
+        "POST /api/auth/refresh",
+        "POST /api/auth/logout",
+    ];
+
+    private static string Normalise(string route) =>
+        System.Text.RegularExpressions.Regex.Replace(route.TrimEnd('/'), @"\{(\w+):[^}]+\}", "{$1}")
+            .Replace("{circulars}", "{id}", StringComparison.Ordinal)
+            .Replace("{policies}", "{id}", StringComparison.Ordinal);
+
     [SqlServerFact]
-    public void The_table_covers_every_endpoint_of_the_plan()
+    public void Every_real_route_has_a_row_in_the_table_or_is_on_the_explicit_anonymous_list()
     {
-        var covered = Rows.Select(r => r.Name.Replace("{circulars}", "{id}").Replace("{policies}", "{id}")).ToHashSet();
+        // Enumerates the routes the running app really exposes, so a new endpoint without a row cannot stay green.
+        var routes = factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>()
+            .Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
+            .Where(e => e.RoutePattern.RawText is { } text && (text.StartsWith("/api", StringComparison.Ordinal) || text.StartsWith("/health", StringComparison.Ordinal)))
+            .SelectMany(e =>
+            {
+                var methods = e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods ?? ["GET"];
+                return methods.Select(m => $"{m} {Normalise(e.RoutePattern.RawText!)}");
+            })
+            .ToHashSet();
+        var rows = Rows.Select(r => Normalise(r.Name)).ToHashSet();
 
-        string[] required =
-        [
-            "GET /api/me", "GET /api/folders", "GET /api/folders/{id}", "POST /api/folders",
-            "GET /api/folders/{id}/permissions", "PUT /api/folders/{id}/permissions",
-            "GET /api/admin/users", "POST /api/admin/users", "PUT /api/admin/users/{id}/role",
-            "GET /api/admin/audit", "GET /health",
-        ];
-
-        required.Except(covered).ShouldBeEmpty();
+        routes.Except(rows).Except(AnonymousByDesign).ShouldBeEmpty("an endpoint exists without a row in the access matrix");
+        rows.Except(routes).ShouldBeEmpty("a matrix row names an endpoint that does not exist");
+        AnonymousByDesign.Except(routes).ShouldBeEmpty();
     }
 
     [SqlServerTheory]

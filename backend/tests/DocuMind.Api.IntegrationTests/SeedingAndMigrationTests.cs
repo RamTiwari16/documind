@@ -13,16 +13,6 @@ public sealed class NoSeedApiFactory : ApiFactory
     };
 }
 
-public sealed class WeakSeedApiFactory : ApiFactory
-{
-    public const string WeakPassword = "weakpw";
-
-    protected override IReadOnlyDictionary<string, string?> ExtraSettings => new Dictionary<string, string?>
-    {
-        ["Seed:AdminPassword"] = WeakPassword,
-    };
-}
-
 /// <summary>Acceptance criteria A11 (seeding) and A13 (migrations apply to a real SQL Server; schema matches the model).</summary>
 public class SeedingAndMigrationTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
@@ -118,21 +108,37 @@ public class SeedingAndMigrationTests(ApiFactory factory) : IClassFixture<ApiFac
     }
 
     [SqlServerFact]
-    public async Task Running_the_seeder_again_changes_nothing_and_does_not_reset_a_password()
+    public async Task Running_the_seeder_again_changes_nothing_and_does_not_reset_a_password_someone_changed()
     {
         var client = factory.NewClient();
         var changed = TestSecrets.Password();
-        var admin = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
-        var viewer = await ApiClient.ReadAsync<Application.Identity.UserProfile>(await client.GetAsync("/api/me", await client.TokenForAsync(ApiFactory.ViewerEmail, factory.ViewerPassword)));
-        _ = (admin, viewer, changed);
+        await SetPasswordAsync(ApiFactory.ViewerEmail, changed);
+        try
+        {
+            await factory.Services.GetRequiredService<DatabaseInitializer>().RunAsync(CancellationToken.None);
+            await factory.Services.GetRequiredService<DatabaseInitializer>().RunAsync(CancellationToken.None);
 
-        await factory.Services.GetRequiredService<DatabaseInitializer>().RunAsync(CancellationToken.None);
-        await factory.Services.GetRequiredService<DatabaseInitializer>().RunAsync(CancellationToken.None);
+            (await InDb(db => db.Users.CountAsync())).ShouldBe(3);
+            (await InDb(db => db.Folders.CountAsync())).ShouldBe(2);
+            (await InDb(db => db.FolderPermissions.CountAsync())).ShouldBe(3);
+            // The seeder saw the user exist and left the password alone: the changed one works, the configured one does not.
+            (await client.LoginAsync(ApiFactory.ViewerEmail, changed)).Response.StatusCode.ShouldBe(HttpStatusCode.OK);
+            (await client.LoginAsync(ApiFactory.ViewerEmail, factory.ViewerPassword)).Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+        finally
+        {
+            await SetPasswordAsync(ApiFactory.ViewerEmail, factory.ViewerPassword); // other tests in this class use it
+        }
+    }
 
-        (await InDb(db => db.Users.CountAsync())).ShouldBe(3);
-        (await InDb(db => db.Folders.CountAsync())).ShouldBe(2);
-        (await InDb(db => db.FolderPermissions.CountAsync())).ShouldBe(3);
-        (await client.LoginAsync(ApiFactory.AdminEmail, factory.AdminPassword)).Response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    private async Task SetPasswordAsync(string email, string password)
+    {
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<DocuMind.Infrastructure.Identity.ApplicationUser>>();
+        var user = (await users.FindByEmailAsync(email))!;
+        (await users.RemovePasswordAsync(user)).Succeeded.ShouldBeTrue();
+        (await users.AddPasswordAsync(user, password)).Succeeded.ShouldBeTrue();
+        await users.ResetAccessFailedCountAsync(user);
     }
 
     [SqlServerFact]
@@ -168,22 +174,34 @@ public class SeedingAndMigrationTests(ApiFactory factory) : IClassFixture<ApiFac
     }
 
     [SqlServerFact]
-    public async Task A_seed_password_that_breaks_the_policy_stops_startup_and_is_never_printed()
+    public async Task A_seed_password_that_breaks_the_policy_is_rejected_by_the_seeder_and_never_printed()
     {
-        var weak = new WeakSeedApiFactory();
-        await ((IAsyncLifetime)weak).InitializeAsync();
+        // Tested on the seeder itself (against an empty database) rather than through a failing host start, which the
+        // WebApplicationFactory reports unreliably.
+        var empty = new NoSeedApiFactory();
+        await ((IAsyncLifetime)empty).InitializeAsync();
         try
         {
-            var failure = Should.Throw<Exception>(() => weak.NewClient());
+            using var scope = empty.Services.CreateScope();
+            var provider = scope.ServiceProvider;
+            const string weak = "weakpw";
+            var seeder = new DemoDataSeeder(
+                provider.GetRequiredService<AppDbContext>(),
+                provider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<DocuMind.Infrastructure.Identity.ApplicationUser>>(),
+                provider.GetRequiredService<DocuMind.Application.Abstractions.IClock>(),
+                Microsoft.Extensions.Options.Options.Create(new SeedOptions { AdminPassword = weak }),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<DemoDataSeeder>.Instance);
 
-            var text = failure.ToString();
-            text.ShouldContain("PasswordTooShort");
-            text.ShouldNotContain($"'{WeakSeedApiFactory.WeakPassword}'");
-            text.ShouldNotContain($"\"{WeakSeedApiFactory.WeakPassword}\"");
+            var failure = await Should.ThrowAsync<InvalidOperationException>(() => seeder.SeedAsync(CancellationToken.None));
+
+            failure.Message.ShouldContain("PasswordTooShort");
+            failure.Message.ShouldNotContain($"'{weak}'");
+            failure.Message.ShouldNotContain($"\"{weak}\"");
+            (await provider.GetRequiredService<AppDbContext>().Users.CountAsync()).ShouldBe(0); // nothing half-created
         }
         finally
         {
-            await ((IAsyncLifetime)weak).DisposeAsync();
+            await ((IAsyncLifetime)empty).DisposeAsync();
         }
     }
 }

@@ -61,6 +61,15 @@ internal static class SqlServerTestHost
         return new TestDatabase(name, builder.ConnectionString, server);
     }
 
+    /// <summary>A database name that does NOT exist yet (for testing "create it on first start"), with a way to drop it afterwards.</summary>
+    public static async Task<TestDatabase> ReserveMissingDatabaseAsync()
+    {
+        var server = await ServerConnection.Value;
+        var name = $"DocuMindTest_{Guid.NewGuid():N}";
+        var builder = new SqlConnectionStringBuilder(server) { InitialCatalog = name };
+        return new TestDatabase(name, builder.ConnectionString, server);
+    }
+
     private static async Task<string> ResolveServerConnectionAsync()
     {
         var fromEnvironment = Environment.GetEnvironmentVariable(ConnectionStringVariable);

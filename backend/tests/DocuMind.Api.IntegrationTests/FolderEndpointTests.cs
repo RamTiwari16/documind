@@ -233,6 +233,7 @@ public class FolderEndpointTests(ApiFactory factory) : IClassFixture<ApiFactory>
     [InlineData("""{"grants":[{"userId":"00000000-0000-0000-0000-000000000000","access":"Read"}]}""")]
     [InlineData("""{"grants":[{"userId":"11111111-1111-1111-1111-111111111111","access":"Owner"}]}""")]
     [InlineData("""{"grants":[{"userId":"11111111-1111-1111-1111-111111111111","access":1}]}""")]
+    [InlineData("""{"grants":[{"userId":"11111111-1111-1111-1111-111111111111","access":"Read, Write"}]}""")]
     public async Task A_malformed_permission_request_is_a_400_and_a_missing_list_never_means_remove_everyone(string json)
     {
         var response = await Client.SendAsync(HttpMethod.Put, $"/api/folders/{_world.CircularsId}/permissions", json, _world.Admin.Token);
