@@ -4,7 +4,7 @@ Rule (spec section 2.1): free tools only, open-source or free editions, licence 
 Banned: MediatR v13+, AutoMapper v15+, FluentAssertions v8+, MassTransit v9+ (commercial); PyMuPDF (AGPL); LangChain and
 LlamaIndex (avoided on purpose).
 
-Licences below were read from package metadata on 2026-11-03 (NuGet nuspec, npm `package.json`, Python distribution
+Licences below were read from package metadata on 2026-11-03 (M0) and 2026-11-04 (M1) (NuGet nuspec, npm `package.json`, Python distribution
 metadata, PyPI for Linux-only packages), not from memory. Only **direct** dependencies are listed for .NET and npm; the
 Python table lists every package in `uv.lock`. Add a row in the same commit that adds a dependency.
 
@@ -15,11 +15,21 @@ Python table lists every package in `uv.lock`. Add a row in the same commit that
 | Microsoft.Extensions.DependencyInjection.Abstractions | 10.0.14 | MIT | `IServiceCollection` for handler registration (Application depends on this, not on the ASP.NET Core framework) |
 | Serilog.AspNetCore | 10.0.0 | Apache-2.0 | Structured JSON logging (Api) |
 | Serilog.Formatting.Compact | 3.0.0 | Apache-2.0 | `RenderedCompactJsonFormatter`, used directly in Program.cs |
+| Microsoft.EntityFrameworkCore | 10.0.14 | MIT | `DbSet<T>` in `IAppDbContext` (Application references only this provider-neutral package) |
+| Microsoft.EntityFrameworkCore.SqlServer | 10.0.14 | MIT | SQL Server provider (Infrastructure). Brings Microsoft.Data.SqlClient 6.1.7 (MIT) |
+| Microsoft.EntityFrameworkCore.Design | 10.0.14 | MIT | Design-time only (`dotnet ef migrations`); `PrivateAssets=all`, never flows to consumers |
+| Microsoft.AspNetCore.Identity.EntityFrameworkCore | 10.0.14 | MIT | ASP.NET Core Identity tables and `UserManager` (Infrastructure) |
+| Microsoft.AspNetCore.Authentication.JwtBearer | 10.0.14 | MIT | Bearer token validation (Api) |
+| Microsoft.IdentityModel.JsonWebTokens | 8.19.2 | MIT | Creates the access JWT (Infrastructure); same version family JwtBearer uses |
+| FluentValidation | 12.2.0 | Apache-2.0 | A validator for every command and query (Application) |
+| System.Security.Cryptography.Pkcs | 10.0.14 | MIT | **Security pin**: transitive dependency of the SQL client at 9.0.11, which has GHSA-2fmv-rv2c-59x7 and GHSA-846f-f764-76mx (fixed in 10.0.13). Remove once the parent moves past it |
 | Microsoft.NET.Test.Sdk | 18.11.0 | MIT | Test host |
 | xunit | 2.9.3 | Apache-2.0 | Test framework (v2, see M0 plan) |
 | xunit.runner.visualstudio | 3.1.4 | Apache-2.0 | Test discovery |
 | coverlet.collector | 10.1.0 | MIT | Coverage |
-| NSubstitute | 6.2.0 | BSD-3-Clause | Version pinned; first referenced by a test project in M1 (unused in M0) |
+| NSubstitute | 6.2.0 | BSD-3-Clause | Fakes for ports and the DbContext (Application unit tests) |
+| MockQueryable.NSubstitute | 10.0.13 | MIT (licence file in the package) | Async LINQ over list-backed `DbSet`s, so handlers are tested without a database |
+| Testcontainers.MsSql | 4.16.0 | MIT | SQL Server container for integration tests where LocalDB and `DOCUMIND_TEST_SQLSERVER` are absent (CI) |
 | Shouldly | 4.3.0 | BSD-3-Clause | Assertions (FluentAssertions v8+ is commercial) |
 | NetArchTest.Rules | 1.3.2 | MIT (per GitHub repo; the nuspec has no licence field) | Architecture tests. Last upstream push 2024-07; watch for abandonment |
 | Microsoft.AspNetCore.Mvc.Testing | 10.0.14 | MIT | `WebApplicationFactory` integration tests |
@@ -72,6 +82,10 @@ before switching (tests only, no runtime impact today).
 | Item | Version | Licence / terms |
 |---|---|---|
 | uv | 0.13.7 | MIT OR Apache-2.0 |
+| dotnet-ef (local tool, `backend/.config/dotnet-tools.json`) | 10.0.14 | MIT |
+| gitleaks (CI secret scan, official container image `zricethezav/gitleaks`) | v8.30.1 | MIT (the GitHub Action wrapper is not OSI-licensed, so it is not used) |
+| pip-audit (CI, via `uvx`) | latest | Apache-2.0 |
+| sqlcmd / mssql-tools18 (inside the SQL Server image, for `sqlserver-init`) | 18 | Microsoft EULA, container use only, not redistributed |
 | SQL Server (container) | 2022-CU27 | Developer edition: free for development and test, **not for production** (Microsoft EULA) |
 | RabbitMQ (container) | 4.3.7 | MPL-2.0 |
 | Qdrant (container) | v1.20.0 | Apache-2.0 |

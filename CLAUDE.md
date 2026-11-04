@@ -32,9 +32,11 @@ docs/        spec, plans, ADRs, threat model (M7), review checklist
 
 ```
 backend:     cd backend && dotnet build && dotnet format --verify-no-changes && dotnet test
+             (API integration tests need a real SQL Server: LocalDB on Windows, or DOCUMIND_TEST_SQLSERVER, or Docker. See ADR-005.)
 ai-service:  cd ai-service && uv run ruff check && uv run ruff format --check && uv run mypy app && uv run pytest --cov
 frontend:    cd frontend && npm run lint && npm test && npm run build
 compose:     python scripts/check-compose.py docker-compose.yml   (needs PyYAML: use `uv run python` from ai-service/)
+migrations:  cd backend && dotnet tool restore && dotnet ef migrations add <Name> --project src/DocuMind.Infrastructure --startup-project src/DocuMind.Api --output-dir Persistence/Migrations
 e2e (M4+):   docker compose up -d && npx playwright test
 ```
 
@@ -48,6 +50,10 @@ Integration tests that need Docker are marked/segregated and are not part of the
 - **Docker Desktop is not installed** (as of M0). Compose files and Dockerfiles are validated by CI only.
   Anything needing Testcontainers/Compose cannot run locally until Docker Desktop is installed (needed from M2).
 - `gh` CLI is not installed: merge locally with `git merge --no-ff`.
+- SQL Server **LocalDB** (`(localdb)\MSSQLLocalDB`) is installed and is what the API integration tests use here.
+- Running the API locally needs secrets in user-secrets (never in a file in git):
+  `cd backend/src/DocuMind.Api && dotnet user-secrets set "ConnectionStrings:Default" "..." && dotnet user-secrets set "Jwt:SigningKey" "<64 hex chars>"`
+  and optionally `Seed:AdminPassword`, `Seed:ManagerPassword`, `Seed:ViewerPassword` plus `Database:MigrateOnStartup=true`.
 - In heredocs, backslashes can be collapsed by the shell tool; prefer the Write/Edit tools for files containing `\`.
 
 ## Conventions
@@ -56,10 +62,20 @@ Integration tests that need Docker are marked/segregated and are not part of the
   `backend/Directory.Packages.props`. Handlers implement `ICommandHandler<,>` / `IQueryHandler<,>`; expected failures
   use `Result`, not exceptions. Modules never reach into each other's namespaces in ANY layer; cross-module access
   goes only through `DocuMind.<Layer>.Contracts.<Module>` (enforced by `ModuleBoundaries` architecture tests).
-  The Application project references only Domain and the DI abstractions, never the ASP.NET Core framework.
+  The Application project references only Domain, the DI abstractions, `Microsoft.EntityFrameworkCore` (for `IAppDbContext`)
+  and FluentValidation, never the ASP.NET Core framework, a database provider or Identity.
+  **Every command/query declares who may run it** (`[RequiresRole(...)]` or `[RequiresAuthentication]`; only login, refresh
+  and logout are anonymous) **and has a validator**; a decorator enforces both around every handler and structural tests
+  fail otherwise (ADR-006). New endpoints get a row in `AccessMatrixTests` (401/403/200 for every caller).
+  Audit rows are staged with `IAuditTrail.Record` and saved together with the change. Never put secrets, tokens or clear
+  emails in audit details (mask with `PiiMask.Email`).
+  The API is default-deny (fallback authorization policy): an endpoint is public only with an explicit `AllowAnonymous()`.
 - Python: type hints everywhere, mypy strict, `core/` and `services/` never import concrete adapters (enforced by test).
 - Angular: standalone components, signals, `input()`/`output()`. `ui/` and `shared/` never call HTTP: no `HttpClient`
   (static or dynamic import), `fetch` or `XMLHttpRequest` (enforced by lint; `data-access/` is where HTTP lives).
+- EF Core migrations are generated code (`Persistence/Migrations/.editorconfig` marks them `generated_code`; that file must
+  stay inside `backend/` because the Docker build context is `./backend`). Add a migration for every model change: a test
+  fails on pending model changes.
 - Secrets are EMPTY in the `.env.example` files on purpose; generate values with
   `uv run python -c "import secrets; print(secrets.token_hex(32))"`. Never reintroduce placeholder secrets.
 - The AI service is default-deny: every route except `/health` needs `X-Internal-Api-Key` (middleware, no per-route opt-in).
