@@ -118,7 +118,7 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - **M1, dev databases created before the round-1 fixes must be dropped** (`docker compose down -v`, or drop the DocuMind database / LocalDB test databases): the initial migration was regenerated (new `FamilyStartedAt` column) instead of stacking a second one, because nothing had shipped.
 - **M1, an access token issued just before the 30-day session cap can outlive it by up to 15 minutes** (stateless tokens; ADR-002). Not clamped because the token service does not know the family.
 - **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances. A flood of attempts against one account also delays other attempts on it (each hashes, then queues for a few milliseconds); the per-address rate limit and the lock pre-check bound it, and it is the same per-account denial of service the lock-out itself allows.
-- **M1, login timing residual:** a simultaneous pair differs by about 10 ms (sequential 4 to 8 ms) between an existing account and an unknown or locked one because the paths run 6 / 5 / 3 statements. Accepted (ADR-002); possibly wider over a networked TLS SQL Server (compose), which could not be measured without Docker. Remedies if it matters: equal statement counts or a response floor for failed logins.
+- **M1, login timing residual:** on an idle machine a simultaneous pair differs by about 10 ms (sequential 4 to 8 ms) between an existing account and an unknown or locked one because the paths run 5 or 6 / 5 / 3 statements. Under CPU contention (API and SQL Server on a busy shared host) the gap measured 100 to 250 ms, and `LoginTimingTests` can then fail for real. Accepted for M1 (ADR-002); possibly wider over a networked TLS SQL Server (compose), which could not be measured without Docker. Remedies if it matters: equal statement counts or a response floor for failed logins (a floor leaks again once the host saturates).
 - **M1, `UserAccount.IsLockedOut`** is set in a few places and read nowhere in production code (a leftover of the lock-aware refresh design); remove or use it when the Admin unlock lands (M4).
 - **M1, cosmetic:** a refresh cookie longer than 256 characters gets 400 from the validator, not 401 (no information leaks).
 - **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
@@ -217,3 +217,20 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
   a wrong password never upgrades, an upgrade racing a lock-out never erases the lock); audit ordering is newest first then Id descending so the
   time index serves it (4 ms against 25 s at 11,500 rows, measured by the security reviewer; a paging test with equal timestamps);
   one shared UPDATE for the failure count and the decoy; the unknown-role path detaches its user.
+- M1 round 5: security reviewer **APPROVE** (no BLOCKER or MAJOR; real-server probes: pair timing 79.7 / 72.5 / 73.1 ms for real / unknown / locked, 40 to 200
+  parallel guesses gave exactly 5 answered and no 5xx, hash upgrade changes only the hash column and survives a lock race 25/25, all-or-nothing state across
+  aborted login, refresh, logout, create-user and role change, regression pass clean). Independent reviewer **CHANGES REQUIRED** on one MAJOR: the new abort handler matched only
+  the outermost exception type, so a cancelled `SaveChangesAsync` (EF Core wraps the SqlException in a `DbUpdateException`) and a cancelled query wrapped in an
+  `InvalidOperationException` were still an Error log and a 500, on anonymous refresh and logout among others (reproduced with a real blocked save).
+  Both reviewers also raised: any `DbException` after an abort was demoted to Debug (real faults could hide) and the exception, with a possible clear key value, was
+  logged; the upgrade hash was computed before the turn, so a discarded correct guess against a stale hash finished last (a latency signal); the dummy hash was fixed at the
+  default cost (an operator raising the iteration count would reopen the existence oracle); the 100 ms floor of `Auth:LoginQueueWait` let a flood refuse honest queued logins;
+  a stale `UserManager` write in a role change could still erase a lock; the timing guard fails under CPU saturation and the 10 ms figure is an idle-machine number; a
+  test named after the stale-row scenario did not test it; several doc overclaims.
+  **Fixed for round 6:** `DbCancellation` looks through the wrappers and accepts only cancellations (`OperationCanceledException` or a SqlException with error number 0),
+  the handler logs no exception content, and a test cancels a real save blocked on a table lock in SQL Server (plus unit cases: wrapped cancellation handled, wrapped fault
+  and plain bug not); the upgrade hash is computed after the turn and only for an attempt that was acted on (counting hasher: exactly one hash for a success, none for a
+  discarded attempt); `DummyPasswordHash` is made by the registered hasher (test with a non-default iteration count); queue wait floor 1 s; every counter, lock and hash write
+  replaces the concurrency stamp and a role change that loses the race answers 409 (test: a stale copy can no longer erase a lock); a hasher hook sets the lock DURING the hash
+  (the real stale-row test); a real SQL Server ordering test with equal timestamps; docs say the 10 ms is an idle figure and record the contended-load gap; `Auth:LoginQueueWait`
+  in `appsettings.json` and the README.

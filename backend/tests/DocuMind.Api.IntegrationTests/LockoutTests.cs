@@ -315,6 +315,29 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [SqlServerFact]
+    public async Task A_stale_write_by_another_part_of_the_system_can_no_longer_erase_a_lock()
+    {
+        // UserManager writes the whole user row back. The login's counter and lock updates are single statements that used to
+        // leave the row's concurrency stamp alone, so a stale copy (a role change that loaded the user a moment earlier)
+        // silently erased a lock set in between. They replace the stamp now, so the stale write fails with a concurrency error.
+        var (client, _, email, _, userId) = await NewUserAsync();
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<DocuMind.Infrastructure.Identity.ApplicationUser>>();
+        var stale = await users.FindByIdAsync(userId.ToString());
+        stale.ShouldNotBeNull();
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            await client.LoginAsync(email, "Wrong-Passw0rd-" + attempt); // locks the account behind the stale copy's back
+        }
+
+        var result = await users.UpdateSecurityStampAsync(stale);
+
+        result.Succeeded.ShouldBeFalse();
+        result.Errors.ShouldContain(e => e.Code == "ConcurrencyFailure");
+        (await StateOfAsync(userId)).Locked.ShouldBeTrue();
+    }
+
+    [SqlServerFact]
     public async Task Unknown_emails_are_never_locked_and_never_reveal_themselves()
     {
         var client = factory.NewClient();

@@ -150,6 +150,36 @@ public class AuditEndpointTests(ApiFactory factory) : IClassFixture<ApiFactory>,
         second.Items.Select(r => r.Id).ShouldNotContain(first.Items[0].Id);
     }
 
+    [SqlServerFact]
+    public async Task Entries_with_the_same_time_page_in_a_stable_order_on_SQL_Server()
+    {
+        // Newest first, then Id descending: both descending so the time index can be read backwards (a mixed order sorted the
+        // whole table). Rows written by one request share a timestamp, so the tie-break decides which page they land on.
+        var action = $"tie.{Guid.NewGuid():N}";
+        var moment = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var rows = Enumerable.Range(0, 7)
+            .Select(_ => DocuMind.Domain.Audit.AuditLog.Record(moment, null, action, AuditOutcome.Success, null, null, null, null))
+            .ToList();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DocuMind.Infrastructure.Persistence.AppDbContext>();
+            db.AuditLogs.AddRange(rows);
+            await db.SaveChangesAsync();
+        }
+
+        var seen = new List<Guid>();
+        for (var page = 1; page <= 3; page++)
+        {
+            var result = await ApiClient.ReadAsync<PagedResultOf<AuditLogItem>>(
+                await Client.GetAsync($"/api/admin/audit?action={action}&page={page}&pageSize=3", _world.Admin.Token));
+            seen.AddRange(result.Items.Select(r => r.Id));
+        }
+
+        // No gaps, no repeats, Id descending. SQL Server orders uniqueidentifier by its own byte rules (not .NET's Guid order),
+        // so the expectation uses SqlGuid, which compares the way the database does.
+        seen.ShouldBe(rows.Select(r => new System.Data.SqlTypes.SqlGuid(r.Id)).OrderByDescending(g => g).Select(g => g.Value).ToList());
+    }
+
     [SqlServerTheory]
     [InlineData("page=0")]
     [InlineData("pageSize=500")]

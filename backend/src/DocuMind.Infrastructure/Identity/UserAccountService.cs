@@ -20,24 +20,22 @@ public sealed class UserAccountService(
     IClock clock,
     IPasswordHasher<ApplicationUser> hasher,
     LoginAttemptGate gate,
-    IOptions<AuthOptions> authOptions) : IUserAccountService
+    IOptions<AuthOptions> authOptions,
+    DummyPasswordHash dummyHash) : IUserAccountService
 {
     // How long one attempt waits for its turn behind other attempts on the SAME account before it is refused without acting.
     private TimeSpan GateWait => authOptions.Value.LoginQueueWait;
 
-    // Verified against when the email is unknown or the attempt is refused, so every login spends about the same time
-    // hashing and "does this email exist?" cannot be read from response timing.
-    private static readonly string DummyHash = new PasswordHasher<ApplicationUser>().HashPassword(null!, "documind-timing-equaliser-1A");
-
     /// <summary>
     /// Every attempt spends the same expensive work (one password hash) and a similar amount of database work, then only the
     /// cheap bookkeeping takes turns. The paths are NOT identical (a locked account runs 3 statements and writes nothing, an
-    /// unknown email 5, an open account 6 plus a turn), which leaves a measured residual of about 10 ms for a simultaneous pair
-    /// and a few milliseconds sequentially; that residual is accepted (ADR-002). The order matters for what an observer can learn:
+    /// unknown email 5, an open account 5 with a correct password or 6 with a wrong one, plus its turn), which leaves a measured
+    /// residual of about 10 ms for a simultaneous pair on an idle machine (more under CPU contention) and a few milliseconds
+    /// sequentially; that residual is accepted (ADR-002). The order matters for what an observer can learn:
     /// <list type="number">
     /// <item>A locked account is refused at once, without queueing (a dummy hash is burned so it costs what a real check does).</item>
     /// <item>The password hash is verified OUTSIDE the gate, so simultaneous attempts hash in parallel exactly like attempts on an
-    /// unknown email or a locked account do: a pair of simultaneous requests cannot tell the three cases apart by latency.</item>
+    /// unknown email or a locked account do: the three cases differ only by the accepted residual above, not by a whole hash.</item>
     /// <item>Then the attempt takes its turn on the account (<see cref="LoginAttemptGate"/>, a few milliseconds), RE-READS the lock,
     /// and only if the account is still open acts on the hash result: a success resets the counter, a failure is counted by ONE
     /// atomic statement that becomes the lock-out the moment the count reaches five. If the lock was set meanwhile, the result is
@@ -49,12 +47,16 @@ public sealed class UserAccountService(
     /// errors and a lock-out after about 80 guesses. Claiming a slot BEFORE checking let overlapping correct logins and cancelled
     /// requests lock the real owner; holding the gate DURING the hash made a pair of simultaneous wrong guesses visibly slower
     /// (about 155 ms against 82 ms) than the same pair against an unknown or locked account. Nothing is reserved in advance now, so
-    /// a refused attempt never starts a lock-out and an aborted request leaves nothing behind. Once an attempt has its turn the
-    /// bookkeeping ignores the request's cancellation token on purpose: the guess has been acted on, so it must be counted (or the
-    /// counter reset). An attempt aborted BEFORE its turn is hashed but never counted: nothing was revealed to anybody.
+    /// a refused attempt never starts a lock-out and an aborted request leaves nothing behind. Once the attempt has read the lock
+    /// at its turn, the bookkeeping that follows ignores the request's cancellation token on purpose: the guess has been acted on,
+    /// so it must be counted (or the counter reset). The wait for the turn and that first read DO honour the token: an attempt
+    /// aborted there is hashed but never counted, and nothing was revealed to anybody.
     /// The password is verified with the hasher directly, not with UserManager.CheckPasswordAsync: that method rewrites the whole
     /// tracked user row (and rotates the security stamp) when a hash needs upgrading, and outside the gate that stale row could
-    /// erase a lock set meanwhile. An upgrade is done here instead as a single-column write inside the turn.
+    /// erase a lock set meanwhile. An upgrade is done here instead, AFTER the turn and only for an attempt that was acted on
+    /// (open account, right password: its 200 is visible anyway, so the extra hash reveals nothing), as a conditional
+    /// single-column write. Every write to the counter, the lock or the hash also replaces the ConcurrencyStamp, so a stale
+    /// UserManager write elsewhere (a role change) fails with a concurrency error instead of silently erasing them.
     /// </summary>
     public async Task<CredentialCheck> CheckCredentialsAsync(string email, string password, CancellationToken cancellationToken)
     {
@@ -87,7 +89,6 @@ public sealed class UserAccountService(
         var storedHash = user.PasswordHash;
         var verdict = storedHash is null ? FailWithoutHash(password) : hasher.VerifyHashedPassword(user, storedHash, password);
         var passwordOk = verdict != PasswordVerificationResult.Failed;
-        var upgradedHash = verdict == PasswordVerificationResult.SuccessRehashNeeded ? hasher.HashPassword(user, password) : null;
 
         var locked = false;
         var lockoutStarted = false;
@@ -107,15 +108,11 @@ public sealed class UserAccountService(
             {
                 if (passwordOk)
                 {
+                    var stamp = NewConcurrencyStamp();
                     await db.Users.Where(u => u.Id == userId)
-                        .ExecuteUpdateAsync(s => s.SetProperty(u => u.AccessFailedCount, 0), CancellationToken.None);
-
-                    if (upgradedHash is not null)
-                    {
-                        // Only the hash column, and only if nobody changed the password meanwhile.
-                        await db.Users.Where(u => u.Id == userId && u.PasswordHash == storedHash)
-                            .ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, upgradedHash), CancellationToken.None);
-                    }
+                        .ExecuteUpdateAsync(
+                            s => s.SetProperty(u => u.AccessFailedCount, 0).SetProperty(u => u.ConcurrencyStamp, stamp),
+                            CancellationToken.None);
                 }
                 else
                 {
@@ -133,6 +130,11 @@ public sealed class UserAccountService(
 
         if (passwordOk)
         {
+            if (verdict == PasswordVerificationResult.SuccessRehashNeeded)
+            {
+                await UpgradeHashAsync(user, userId, storedHash!, password);
+            }
+
             return new CredentialCheck(CredentialStatus.Succeeded, account);
         }
 
@@ -207,21 +209,21 @@ public sealed class UserAccountService(
             var removed = await users.RemoveFromRolesAsync(user, current);
             if (!removed.Succeeded)
             {
-                return Result.Failure(Error.Failure("User.RoleChangeFailed", "The role could not be changed."));
+                return Result.Failure(RoleChangeErrors.From(removed, "The role could not be changed."));
             }
         }
 
         var added = await users.AddToRoleAsync(user, RoleNames.ToName(role));
         if (!added.Succeeded)
         {
-            return Result.Failure(Error.Failure("User.RoleChangeFailed", "The role could not be changed."));
+            return Result.Failure(RoleChangeErrors.From(added, "The role could not be changed."));
         }
 
         // New stamp: every access token issued under the old role is rejected from now on.
         var stamped = await users.UpdateSecurityStampAsync(user);
         return stamped.Succeeded
             ? Result.Success()
-            : Result.Failure(Error.Failure("User.RoleChangeFailed", "The sessions could not be ended."));
+            : Result.Failure(RoleChangeErrors.From(stamped, "The sessions could not be ended."));
     }
 
     public Task<int> CountInRoleAsync(Role role, CancellationToken cancellationToken)
@@ -258,15 +260,30 @@ public sealed class UserAccountService(
     {
         const int max = IdentityPolicy.MaxFailedAccessAttempts;
         DateTimeOffset? until = now + IdentityPolicy.LockoutDuration;
+        var stamp = NewConcurrencyStamp();
 
         await db.Users
             .Where(u => u.Id == userId && u.LockoutEnabled)
             .ExecuteUpdateAsync(
                 s => s
                     .SetProperty(u => u.LockoutEnd, u => u.AccessFailedCount + 1 >= max ? until : u.LockoutEnd)
-                    .SetProperty(u => u.AccessFailedCount, u => u.AccessFailedCount + 1 >= max ? 0 : u.AccessFailedCount + 1),
+                    .SetProperty(u => u.AccessFailedCount, u => u.AccessFailedCount + 1 >= max ? 0 : u.AccessFailedCount + 1)
+                    .SetProperty(u => u.ConcurrencyStamp, stamp),
                 cancellationToken);
     }
+
+    /// <summary>A stored hash made with weaker settings than today's is replaced by a fresh one. One column, only if nobody changed the password meanwhile.</summary>
+    private async Task UpgradeHashAsync(ApplicationUser user, Guid userId, string oldHash, string password)
+    {
+        var fresh = hasher.HashPassword(user, password);
+        var stamp = NewConcurrencyStamp();
+        await db.Users.Where(u => u.Id == userId && u.PasswordHash == oldHash)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(u => u.PasswordHash, fresh).SetProperty(u => u.ConcurrencyStamp, stamp),
+                CancellationToken.None);
+    }
+
+    private static string NewConcurrencyStamp() => Guid.NewGuid().ToString();
 
     /// <summary>The same reads and writes a real attempt does, against nobody, so an unknown email costs what a known one does.</summary>
     private async Task DecoyAttemptAsync(CancellationToken cancellationToken)
@@ -329,8 +346,10 @@ public sealed class UserAccountService(
             user.SecurityStamp ?? string.Empty,
             IsLockedOut: user.LockoutEnabled && user.LockoutEnd is { } end && end >= clock.UtcNow);
 
+    // Verified against when the email is unknown or the attempt is refused, so every login spends about the same time hashing
+    // and "does this email exist?" cannot be read from response timing. The dummy is made by the registered hasher (same cost).
     private void BurnPasswordTime(string password) =>
-        hasher.VerifyHashedPassword(null!, DummyHash, password);
+        hasher.VerifyHashedPassword(null!, dummyHash.Value, password);
 
     // A user without a stored hash can never sign in with a password, but still costs one hash so it cannot be told apart.
     private PasswordVerificationResult FailWithoutHash(string password)

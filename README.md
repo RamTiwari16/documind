@@ -45,6 +45,9 @@ For anything beyond a developer machine:
 - Set the real hostname: `AllowedHosts` (the hosts the API answers to) and `Cors__AllowedOrigins__0` (your `https://` origin).
   Both fail closed: with the defaults the API answers 400 to an unknown host and the cookie endpoints answer 403 to a foreign origin.
 - Replace the demo users, or at least their passwords, and never reuse the `.env` secrets elsewhere.
+- Optional: `Auth__LoginQueueWait` (default `00:00:10`, allowed `00:00:01` to `00:01:00`) is how long a login attempt waits for its
+  turn on one account before it is refused without being counted. Only a flood against a single account gets there (ADR-002).
+- If you raise the password hasher's iteration count, existing hashes are upgraded on their owner's next login; nothing else to do.
 
 ## Run the tests
 
