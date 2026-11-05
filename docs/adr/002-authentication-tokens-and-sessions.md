@@ -49,14 +49,17 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    So the fifth failure sets the lock before the sixth attempt can act: **at most five guesses get an answer per lock cycle
    however many requests arrive together** (the others are hashed but their outcome is never used or revealed), a burst of
    parallel *correct* logins is served one by one (all succeed, nobody is locked), and a refused attempt never starts a
-   lock-out. Nothing is reserved in advance, so a request that is cancelled or crashes mid-flight leaves no half-used slot; the
-   bookkeeping once an attempt HAS its turn, and the audit row that records it, ignore the request's cancellation token because
-   the guess has then been acted on and counted. (An attempt aborted before its turn is hashed but never counted: nothing was
-   revealed to anybody, and nothing is left half-done.) An attempt that waits for its turn longer than `Auth:LoginQueueWait`
-   (default 10 seconds, allowed 100 ms to 60 s; a turn is a few milliseconds, so only a flood against one account gets
-   there) is refused without acting and audited as `too_many_queued_attempts`; the client still gets the generic 401 (a
-   different status would reveal that the email exists). A flood is *not* "refused at once": each flooding attempt hashes (CPU) and then queues for a few milliseconds, so
-   the other attempts on that account wait in proportion to the flood. The per-address rate limit and the lock pre-check
+   lock-out. Nothing is reserved in advance, so a request that is cancelled or crashes mid-flight leaves no half-used slot. Once
+   an attempt has read the lock at its turn, the bookkeeping that follows, and the audit row that records it, ignore the request's
+   cancellation token because the guess has then been acted on and counted. (The wait for the turn and that first read still
+   honour it: an attempt aborted there is hashed but never counted; nothing was revealed to anybody and nothing is left
+   half-done.) An attempt that waits for its turn longer than `Auth:LoginQueueWait` (default 10 seconds, allowed 1 s to 60 s;
+   a turn is a few milliseconds, so only a flood against one account gets there, and the floor keeps a burst of honest queued
+   logins from being refused) is refused without acting and audited as `too_many_queued_attempts`; the client still gets the
+   generic 401 (a different status would reveal that the email exists). The setting cannot raise the guess budget: at the
+   smallest value 200 parallel guesses still got exactly five answers. A flood is *not* "refused at once": each flooding
+   attempt hashes (CPU) and then queues for a few milliseconds, so the other attempts on that account wait in proportion to the
+   flood. The per-address rate limit and the lock pre-check
    (locked accounts skip the queue) bound this; it is the same denial of service the lock-out itself allows (see the accepted
    trade-off below).
    History, because the first three designs were wrong and are worth remembering: (1) Identity's read-modify-write counter lost
@@ -70,27 +73,44 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    exceed five by at most the number of instances; the counter and the lock stay atomic in SQL Server.
    Failures never reveal whether an email exists: unknown email, wrong password and locked account return the same 401 (same
    headers, same body) and each spends one password hash. They do NOT do identical database work: a locked account runs 3
-   statements and writes nothing, an unknown email 5 (the last write matches no row), an open account 6 plus its turn. That is
+   statements and writes nothing, an unknown email 5 (the last write matches no row), an open account 5 (right password) or
+   6 (wrong password) plus its turn. That is
    the source of a small, measured, **accepted** residual: sequential medians over 300 interleaved samples were 83.8 ms (real
    account), 79.5 ms (unknown) and 76.0 ms (locked), a spread of about 8 ms (it was about 30 ms before the decoy work); a
    simultaneous pair measured 85 / 78 / 75 ms in a quiet run and 91 / 81 / 79 ms in another (it was 154 to 168 ms against 79 to
    88 ms when the hash ran inside the gate). The extra ~10 ms is the second attempt's few-millisecond turn plus noise.
    An attacker close to the server who sends many pairs could in principle use it, slowly: one real open account yields about
    two such samples per lock cycle, and the per-address rate limit allows ten logins a minute. Over a networked, TLS database
-   (the compose stack) the extra round trips may widen it; that was not measurable here (no Docker). If it matters, the remedies
-   are equal statement counts on all three paths, or a response-time floor for failed logins.
+   (the compose stack) the extra round trips may widen it; that was not measurable here (no Docker). **The ~10 ms is an
+   idle-machine figure.** With the API and SQL Server sharing a CPU-contended host (3 to 8 busy cores of 6) a pair differed by
+   100 to 250 ms between the three cases: every statement is slower and only the existing-account path serialises the pair's two
+   turns, so the gap grows with load. That is accepted for M1 (the deployment isolates the containers, and the attacker would
+   have to be near the server and send many pairs) and recorded as a known gap. If it matters, the remedies are equal
+   statement counts on all three paths, or a response-time floor for failed logins; a floor leaks again once the host is
+   saturated, so it narrows the gap rather than closing it.
    `LoginTimingTests` is the regression guard: it asserts that the spread of the three medians of 10 simultaneous pairs stays
    within max(35% of their median, 40 ms), retries the whole measurement once, and runs alone (an xUnit collection with
    parallelism disabled). It is a relative comparison, so it holds on slow hardware (on a single-core machine the pair
    serialises for all three cases alike). It would catch the held-gate design (+90%) but not a regression of a few tens of
-   milliseconds.
+   milliseconds, and on a CPU-saturated machine it can fail for real (the contended-load gap above showing itself, not noise).
    *Password upgrade:* the password is verified with `IPasswordHasher` directly, not `UserManager.CheckPasswordAsync`, which
    rewrites the whole tracked user row (and rotates the security stamp) when a hash needs upgrading; outside the gate that stale
-   row could erase a lock set meanwhile. An upgrade (a hash made with weaker settings than today's) is written as a single-column
-   update inside the turn, only if the stored hash is unchanged, and never ends a session.
-   *Client aborts:* a browser that cancels a request mid-query makes SqlClient raise a `SqlException`, not an
-   `OperationCanceledException`; `ClientAbortedExceptionHandler` answers such exceptions quietly (label 499, Debug log) but only
-   when the request really was aborted, so they no longer appear as Error logs and 5xx.
+   row could erase a lock set meanwhile. An upgrade (a hash made with weaker settings than today's) is computed and written
+   AFTER the turn, only for an attempt that was acted on (open account, right password: its 200 is visible anyway, whereas
+   computing the new hash earlier would make a discarded correct guess the slowest of a burst and reveal the password), as a
+   single-column update that matches only the old hash; it never ends a session. Every write to the counter, the lock or the
+   hash also replaces the row's `ConcurrencyStamp`, so a stale `UserManager` write elsewhere (a role change that loaded the user
+   a moment earlier) now fails with a concurrency error, answered 409 by the role change, instead of silently erasing a lock.
+   The dummy hash that unknown emails and refused attempts verify against is made by the REGISTERED hasher (once, on first use),
+   so it carries the configured cost: a dummy fixed at the default would leave real accounts about six times slower than unknown
+   emails after an operator raised the iteration count.
+   *Client aborts:* a browser that cancels a request mid-query makes SqlClient raise a `SqlException` with error number 0
+   ("Operation cancelled by user"; every error the server raises has a positive number), which EF Core wraps in a
+   `DbUpdateException` or an `InvalidOperationException`, not an `OperationCanceledException`. `ClientAbortedExceptionHandler`
+   answers such a cancellation quietly (label 499, Debug log with no exception content) but only when the request really was
+   aborted, looking through the wrappers, so it no longer appears as an Error log and a 5xx. Any other database fault (a
+   deadlock, a timeout, an outage) is still an error even if it coincides with an abort. A test cancels a real save that is blocked
+   on a table lock inside SQL Server.
    *Accepted trade-off:* the lock-out is per account, so anyone who knows an email can keep password sign-in locked for it with
    five requests per fifteen minutes (the per-address login limit does NOT prevent this: it allows ten per minute). Existing
    sessions are unaffected, and an Admin unlock / password reset is planned with the M4 admin pages (`PROGRESS.md`). *Break-glass

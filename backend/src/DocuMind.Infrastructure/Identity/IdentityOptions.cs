@@ -40,7 +40,7 @@ public sealed class AuthOptions
 
 public sealed class AuthOptionsValidator : IValidateOptions<AuthOptions>
 {
-    public static readonly TimeSpan MinLoginQueueWait = TimeSpan.FromMilliseconds(100);
+    public static readonly TimeSpan MinLoginQueueWait = TimeSpan.FromSeconds(1);
 
     public static readonly TimeSpan MaxLoginQueueWait = TimeSpan.FromSeconds(60);
 

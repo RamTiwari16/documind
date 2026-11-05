@@ -45,6 +45,7 @@ public static class DependencyInjection
         services.AddSingleton<IAccessTokenService, JwtAccessTokenService>();
 
         services.AddSingleton<LoginAttemptGate>();
+        services.AddSingleton<DummyPasswordHash>();
         services.AddScoped<IUserAccountService, UserAccountService>();
         services.AddScoped<IUserDirectory, UserDirectory>();
         services.AddScoped<ISessionValidator, SessionValidator>();
