@@ -117,7 +117,7 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - **M1, the runtime SQL login is `db_owner`** (it must migrate at start-up). A compromised API could edit or erase audit rows at SQL level. Longer term: separate migration and runtime logins, and an append-only audit table. The password is substituted textually into `init.sql`, so it must not contain a quote (documented in `.env.example`).
 - **M1, dev databases created before the round-1 fixes must be dropped** (`docker compose down -v`, or drop the DocuMind database / LocalDB test databases): the initial migration was regenerated (new `FamilyStartedAt` column) instead of stacking a second one, because nothing had shipped.
 - **M1, an access token issued just before the 30-day session cap can outlive it by up to 15 minutes** (stateless tokens; ADR-002). Not clamped because the token service does not know the family.
-- **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances.
+- **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances. A flood of attempts against one account also delays other attempts on it (each hashes, then queues for a few milliseconds); the per-address rate limit and the lock pre-check bound it, and it is the same per-account denial of service the lock-out itself allows.
 - **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
 - **M1, Actions are tag-pinned, not SHA-pinned** (unchanged deferral).
 - **M1, OpenAPI/Scalar** are not added yet (the Angular client generator needs them in M4).
@@ -181,3 +181,16 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
   that fail against the old design: parallel correct logins, the double-click-after-typos scenario, aborted correct login, aborted wrong
   guess state, lock-out-disabled users; plus gate unit tests and a log check for the duplicate-key race (EF Core's `Update` and
   `Database.Command` error events are silenced because they print the clear key value; the conflict handler logs the SQL error number).
+- M1 round 3: independent reviewer **APPROVE** (MINOR only: the audit saves in the login handler used the request's cancellation token, plan A1
+  overclaimed for huge bursts, a gate timeout had no audit reason of its own, ADR timing numbers slightly optimistic, break-glass SQL needs
+  `QUOTED_IDENTIFIER ON`). Security reviewer **CHANGES REQUIRED** on one MAJOR in my round-2 design: the password hash ran *inside* the
+  per-account gate, so two simultaneous wrong guesses against a real account took about 155-170 ms against about 82-88 ms for the same pair
+  against an unknown or a locked account (an existence and lock-state oracle that also costs the pair two of the five attempts). MINOR: the
+  ADR's "refused at once" was false under a flood (queued attempts delayed the account by up to the 10 s wait).
+  **Fixed for round 4:** the hash now runs outside the gate; the attempt then takes a turn that is only a few milliseconds of SQL, re-reads the
+  lock, and acts on the result only if the account is still open (a result that arrives after the lock is discarded, even a correct one); a
+  locked account is refused before queueing (cheap pre-check, dummy hash burned); a gate timeout is audited as `too_many_queued_attempts` with
+  the same generic 401; the audit saves ignore the cancellation token; ADR-002 (flood wording, history, break-glass `sqlcmd -I`) and plan A1
+  reworded. New tests that fail against the round-2 design: simultaneous-pair latency for real/unknown/locked accounts (168 ms against 88 ms
+  before), a locked account refused while another attempt holds the turn (waited the full 5 s before), plus a login that must wait for its turn,
+  the Busy audit reason and the audit saves with a cancelled token.

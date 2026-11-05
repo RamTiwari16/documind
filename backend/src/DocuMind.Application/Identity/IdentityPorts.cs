@@ -28,6 +28,9 @@ public enum CredentialStatus
     Succeeded,
     InvalidCredentials,
     LockedOut,
+
+    /// <summary>Refused unchecked because too many attempts were queued for this account. The client still sees the generic 401.</summary>
+    Busy,
 }
 
 /// <param name="Account">The user when the email is known (also on failure, for the audit trail); null otherwise.</param>
