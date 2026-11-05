@@ -80,6 +80,23 @@ public class LoginAttemptGateTests
     }
 
     [Fact]
+    public async Task The_number_of_callers_for_an_account_counts_the_holder_and_everyone_waiting()
+    {
+        var gate = new LoginAttemptGate();
+        var account = Guid.NewGuid();
+        gate.Interested(account).ShouldBe(0);
+
+        var holder = await gate.EnterAsync(account, Plenty, CancellationToken.None);
+        var waiting = gate.EnterAsync(account, Plenty, CancellationToken.None);
+
+        gate.Interested(account).ShouldBe(2);
+        gate.Interested(Guid.NewGuid()).ShouldBe(0); // other accounts are not counted
+        holder!.Dispose();
+        using var second = await waiting;
+        gate.Interested(account).ShouldBe(1);
+    }
+
+    [Fact]
     public async Task Releasing_twice_does_not_let_a_second_attempt_in_early_or_corrupt_the_count()
     {
         var gate = new LoginAttemptGate();

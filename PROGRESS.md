@@ -118,6 +118,9 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - **M1, dev databases created before the round-1 fixes must be dropped** (`docker compose down -v`, or drop the DocuMind database / LocalDB test databases): the initial migration was regenerated (new `FamilyStartedAt` column) instead of stacking a second one, because nothing had shipped.
 - **M1, an access token issued just before the 30-day session cap can outlive it by up to 15 minutes** (stateless tokens; ADR-002). Not clamped because the token service does not know the family.
 - **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances. A flood of attempts against one account also delays other attempts on it (each hashes, then queues for a few milliseconds); the per-address rate limit and the lock pre-check bound it, and it is the same per-account denial of service the lock-out itself allows.
+- **M1, login timing residual:** a simultaneous pair differs by about 10 ms (sequential 4 to 8 ms) between an existing account and an unknown or locked one because the paths run 6 / 5 / 3 statements. Accepted (ADR-002); possibly wider over a networked TLS SQL Server (compose), which could not be measured without Docker. Remedies if it matters: equal statement counts or a response floor for failed logins.
+- **M1, `UserAccount.IsLockedOut`** is set in a few places and read nowhere in production code (a leftover of the lock-aware refresh design); remove or use it when the Admin unlock lands (M4).
+- **M1, cosmetic:** a refresh cookie longer than 256 characters gets 400 from the validator, not 401 (no information leaks).
 - **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
 - **M1, Actions are tag-pinned, not SHA-pinned** (unchanged deferral).
 - **M1, OpenAPI/Scalar** are not added yet (the Angular client generator needs them in M4).
@@ -194,3 +197,23 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
   reworded. New tests that fail against the round-2 design: simultaneous-pair latency for real/unknown/locked accounts (168 ms against 88 ms
   before), a locked account refused while another attempt holds the turn (waited the full 5 s before), plus a login that must wait for its turn,
   the Busy audit reason and the audit saves with a cancelled token.
+- M1 round 4: security reviewer **APPROVE** (no BLOCKER or MAJOR; re-ran its own probes against the real server: simultaneous pairs 85 / 78 / 75 ms
+  for real / unknown / locked against 154 / 80 / 78 ms for the previous commit; 40 to 200 parallel guesses gave no 500s, exactly 5 failures
+  counted and a consistent audit; owner never locked by parallel or aborted correct logins; forced gate timeout gave the same 401 and counted
+  nothing; 95 regression checks across JWT, refresh, cookies, RBAC, default-deny, rate limits, headers and logging passed). Independent reviewer
+  **CHANGES REQUIRED** on one MAJOR: the "waited too long for a turn" branch had no test against the real code (a mutation that let a
+  timed-out attempt act anyway left all 61 related tests green). MINOR: no deterministic test for "a result that arrives after the lock is
+  discarded" and a burst assertion looser than the behaviour; the timing test could fail on a loaded machine; docs overclaimed ("cannot be
+  told apart", "same kinds of reads"); aborted requests logged an unhandled `SqlException` and a 500; a password upgrade could write a stale
+  user row; the audit page sorted the whole table (25 s at 11,500 rows, found by the security reviewer); stale comment, missing detach and
+  duplicated UPDATE lambdas.
+  **Fixed for round 5:** `Auth:LoginQueueWait` setting (default 10 s) and an integration test that holds the turn (refused, audited as
+  `too_many_queued_attempts`, counter untouched, nothing issued, owner can still sign in); deterministic test that a correct password
+  arriving after the lock is discarded (gate waiter count, lock set in the database, counter not reset) and the burst test now asserts exactly
+  4 `bad_credentials` / the rest `locked_out`; timing test compares the spread of the three medians against max(35%, 40 ms) with one retry
+  and runs alone; ADR-002 and the code summary now say the paths differ (3 / 5 / 6 statements) with a measured ~10 ms accepted residual and
+  what the test does and does not catch; `ClientAbortedExceptionHandler` (499, Debug log, only when the request was aborted); password
+  verified with `IPasswordHasher` and an upgrade written as a one-column update inside the turn (tests: upgrade works and keeps sessions,
+  a wrong password never upgrades, an upgrade racing a lock-out never erases the lock); audit ordering is newest first then Id descending so the
+  time index serves it (4 ms against 25 s at 11,500 rows, measured by the security reviewer; a paging test with equal timestamps);
+  one shared UPDATE for the failure count and the decoy; the unknown-role path detaches its user.

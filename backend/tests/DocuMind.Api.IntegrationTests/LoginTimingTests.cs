@@ -37,12 +37,8 @@ public class LoginTimingTests(ApiFactory factory, ITestOutputHelper output) : IC
         return sorted[sorted.Count / 2];
     }
 
-    [SqlServerFact]
-    public async Task Two_simultaneous_wrong_guesses_take_as_long_for_a_real_account_as_for_an_unknown_or_a_locked_one()
+    private static async Task<(double Real, double Unknown, double Locked)> MeasureAsync(ApiClient client, string adminToken)
     {
-        var client = factory.NewClient();
-        var admin = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
-
         List<double> real = [];
         List<double> unknown = [];
         List<double> locked = [];
@@ -51,12 +47,12 @@ public class LoginTimingTests(ApiFactory factory, ITestOutputHelper output) : IC
         {
             var measured = round >= WarmUpRounds;
 
-            var open = await client.CreateUserAsync(admin, Role.Viewer, TestSecrets.Password()); // 2 of 5 attempts used, nobody locked
+            var open = await client.CreateUserAsync(adminToken, Role.Viewer, TestSecrets.Password()); // 2 of 5 attempts used, nobody locked
             var realTime = await PairAsync(client, open.Email);
 
             var ghostTime = await PairAsync(client, $"ghost-{Guid.NewGuid():N}@documind.test");
 
-            var closed = await client.CreateUserAsync(admin, Role.Viewer, TestSecrets.Password());
+            var closed = await client.CreateUserAsync(adminToken, Role.Viewer, TestSecrets.Password());
             for (var i = 0; i < 5; i++)
             {
                 await client.LoginAsync(closed.Email, $"Wrong-Passw0rd-lock-{i}");
@@ -72,10 +68,40 @@ public class LoginTimingTests(ApiFactory factory, ITestOutputHelper output) : IC
             }
         }
 
-        var baseline = Median(unknown);
-        output.WriteLine($"simultaneous pair, median of {MeasuredRounds}: real {Median(real):F0} ms, unknown {baseline:F0} ms, locked {Median(locked):F0} ms");
-        var tolerance = 0.35 * baseline; // the held-gate design measured about +90% here; honest noise is a few percent
-        Math.Abs(Median(real) - baseline).ShouldBeLessThan(tolerance, $"real {Median(real):F0} ms, unknown {baseline:F0} ms");
-        Math.Abs(Median(locked) - baseline).ShouldBeLessThan(tolerance, $"locked {Median(locked):F0} ms, unknown {baseline:F0} ms");
+        return (Median(real), Median(unknown), Median(locked));
+    }
+
+    // The three medians must stay within max(35% of their own median, 40 ms) of each other. The design that held the gate during
+    // the hash measured +90% (about 80 ms); honest noise and the accepted residual are about 10 ms. The floor keeps a fast
+    // machine from failing on a handful of milliseconds, the percentage keeps a slow one from failing on proportional noise.
+    private static (bool Within, double Spread, double Tolerance) Compare((double Real, double Unknown, double Locked) m)
+    {
+        double[] all = [m.Real, m.Unknown, m.Locked];
+        var spread = all.Max() - all.Min();
+        var tolerance = Math.Max(0.35 * Median([.. all]), 40);
+        return (spread <= tolerance, spread, tolerance);
+    }
+
+    [SqlServerFact]
+    public async Task Two_simultaneous_wrong_guesses_take_as_long_for_a_real_account_as_for_an_unknown_or_a_locked_one()
+    {
+        var client = factory.NewClient();
+        var admin = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
+
+        // One retry of the whole measurement: a single noisy minute (a CI neighbour, a GC pause) must not delete the guard, but a
+        // real regression is there in both attempts.
+        (bool Within, double Spread, double Tolerance) verdict = default;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            var m = await MeasureAsync(client, admin);
+            verdict = Compare(m);
+            output.WriteLine($"attempt {attempt}, simultaneous pair, median of {MeasuredRounds}: real {m.Real:F0} ms, unknown {m.Unknown:F0} ms, locked {m.Locked:F0} ms (spread {verdict.Spread:F0} ms, allowed {verdict.Tolerance:F0} ms)");
+            if (verdict.Within)
+            {
+                return;
+            }
+        }
+
+        verdict.Within.ShouldBeTrue($"the three cases are told apart by latency: spread {verdict.Spread:F0} ms, allowed {verdict.Tolerance:F0} ms (twice)");
     }
 }

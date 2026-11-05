@@ -30,14 +30,36 @@ public sealed class AuthOptions
     /// <summary>Absolute limit for one login however often it is refreshed (rotation otherwise extends a session for ever).</summary>
     [Range(1, 365)]
     public int MaxSessionDays { get; set; } = 30;
+
+    /// <summary>
+    /// How long a login attempt waits for its turn on one account (a turn is a few milliseconds of SQL) before it is refused
+    /// without acting. Only a flood against a single account can reach it; the default is deliberately generous.
+    /// </summary>
+    public TimeSpan LoginQueueWait { get; set; } = TimeSpan.FromSeconds(10);
 }
 
 public sealed class AuthOptionsValidator : IValidateOptions<AuthOptions>
 {
-    public ValidateOptionsResult Validate(string? name, AuthOptions options) =>
-        options.MaxSessionDays >= options.RefreshTokenDays
-            ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail("Auth:MaxSessionDays must be at least Auth:RefreshTokenDays.");
+    public static readonly TimeSpan MinLoginQueueWait = TimeSpan.FromMilliseconds(100);
+
+    public static readonly TimeSpan MaxLoginQueueWait = TimeSpan.FromSeconds(60);
+
+    public ValidateOptionsResult Validate(string? name, AuthOptions options)
+    {
+        var failures = new List<string>();
+
+        if (options.MaxSessionDays < options.RefreshTokenDays)
+        {
+            failures.Add("Auth:MaxSessionDays must be at least Auth:RefreshTokenDays.");
+        }
+
+        if (options.LoginQueueWait < MinLoginQueueWait || options.LoginQueueWait > MaxLoginQueueWait)
+        {
+            failures.Add($"Auth:LoginQueueWait must be between {MinLoginQueueWait} and {MaxLoginQueueWait}.");
+        }
+
+        return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
+    }
 }
 
 /// <summary>

@@ -39,6 +39,15 @@ public sealed class LoginAttemptGate
         }
     }
 
+    /// <summary>Callers currently waiting for, or holding, this account's turn (zero when nobody is). Lets a test wait for a queue to form.</summary>
+    public int Interested(Guid accountId)
+    {
+        lock (_sync)
+        {
+            return _entries.TryGetValue(accountId, out var entry) ? entry.Interested : 0;
+        }
+    }
+
     /// <summary>Waits for this account's turn. Null when the wait ran out (the caller refuses the attempt without acting on it).</summary>
     public async Task<IDisposable?> EnterAsync(Guid accountId, TimeSpan maxWait, CancellationToken cancellationToken)
     {
