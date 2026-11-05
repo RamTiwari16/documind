@@ -44,6 +44,7 @@ public static class ApiComposition
             };
         });
 
+        services.AddExceptionHandler<ClientAbortedExceptionHandler>();
         services.AddExceptionHandler<ConflictExceptionHandler>();
 
         services.AddBearerAuthentication();

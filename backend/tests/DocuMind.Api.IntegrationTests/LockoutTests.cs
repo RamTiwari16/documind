@@ -252,6 +252,18 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
         (await attempt1).Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
+    /// <summary>Waits until a login attempt has passed the pre-check and the hash and is queued for the account's turn.</summary>
+    private static async Task WaitUntilQueuedAsync(DocuMind.Infrastructure.Identity.LoginAttemptGate gate, Guid userId, Task<LoginResult> login)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (gate.Interested(userId) < 2)
+        {
+            login.IsCompleted.ShouldBeFalse("the login finished instead of waiting for its turn");
+            (DateTime.UtcNow < deadline).ShouldBeTrue("the login never reached the queue");
+            await Task.Delay(10);
+        }
+    }
+
     [SqlServerFact]
     public async Task An_attempt_on_an_open_account_acts_on_its_result_only_when_it_has_its_turn()
     {
@@ -261,11 +273,45 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
         held.ShouldNotBeNull();
 
         var login = client.LoginAsync(email, password);
-        var early = await Task.WhenAny(login, Task.Delay(TimeSpan.FromMilliseconds(800)));
+        await WaitUntilQueuedAsync(gate, userId, login); // hashed and waiting: it may not act until it has the turn
 
-        early.ShouldNotBe(login, "the login may only count (here: reset the counter and sign in) once it has the turn");
+        login.IsCompleted.ShouldBeFalse();
         held.Dispose();
         (await login).Response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [SqlServerFact]
+    public async Task A_correct_password_that_arrives_after_the_lock_was_set_is_discarded_and_changes_nothing()
+    {
+        // The core of the lock-out: the attempt checked the password while the account was open, but by the time it has its turn
+        // the lock exists. Its result must be thrown away (no sign-in, no counter reset), even though the password was right.
+        var (client, _, email, password, userId) = await NewUserAsync();
+        for (var i = 0; i < 2; i++)
+        {
+            await client.LoginAsync(email, $"Wrong-Passw0rd-{i}");
+        }
+
+        var gate = factory.Services.GetRequiredService<DocuMind.Infrastructure.Identity.LoginAttemptGate>();
+        var held = await gate.EnterAsync(userId, TimeSpan.FromSeconds(1), CancellationToken.None);
+        held.ShouldNotBeNull();
+        var login = client.LoginAsync(email, password);
+        await WaitUntilQueuedAsync(gate, userId, login);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var end = DateTimeOffset.UtcNow.AddMinutes(15);
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().Users.Where(u => u.Id == userId)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.LockoutEnd, end)); // another request tipped the account into lock-out
+        }
+
+        held.Dispose();
+        var result = await login;
+
+        result.Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        result.RefreshCookie.ShouldBeNull();
+        var (failed, locked) = await StateOfAsync(userId);
+        failed.ShouldBe(2); // not reset by the discarded success
+        locked.ShouldBeTrue();
     }
 
     [SqlServerFact]

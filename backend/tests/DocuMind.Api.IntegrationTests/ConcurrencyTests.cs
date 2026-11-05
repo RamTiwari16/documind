@@ -45,9 +45,13 @@ public class ConcurrencyTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
             await Client.GetAsync($"/api/admin/audit?userId={user.Id}&action=auth.&pageSize=200", _world.Admin.Token))).Items;
         rows.Count(r => r.Action == "auth.login_failed").ShouldBe(attempts + 1); // before: most were lost to the 500s
         rows.Count(r => r.Action == "auth.account_locked").ShouldBe(1);
-        // The five slots are claimed BEFORE the password is checked, so no more than five guesses were ever evaluated.
-        rows.Count(r => r.Action == "auth.login_failed" && r.Details!.Contains("reason=bad_credentials", StringComparison.Ordinal))
-            .ShouldBeLessThanOrEqualTo(5);
+        // Exactly five guesses got an answer: four plain failures and the fifth, which is reported as the lock-out it started.
+        // Every other attempt (and the final correct one) was refused as locked, whatever its password hash said.
+        int Reasoned(string reason) =>
+            rows.Count(r => r.Action == "auth.login_failed" && r.Details!.Contains($"reason={reason}", StringComparison.Ordinal));
+        Reasoned("bad_credentials").ShouldBe(4);
+        Reasoned("locked_out").ShouldBe(attempts + 1 - 4);
+        Reasoned("too_many_queued_attempts").ShouldBe(0);
     }
 
     [SqlServerFact]

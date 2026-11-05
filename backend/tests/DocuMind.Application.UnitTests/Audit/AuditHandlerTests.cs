@@ -85,6 +85,21 @@ public class AuditHandlerTests
     }
 
     [Fact]
+    public async Task Entries_with_the_same_time_page_in_a_stable_order_without_gaps_or_repeats()
+    {
+        // The order is newest first, then Id descending (both descending so SQL Server can read the time index backwards).
+        // Rows written in one request share a timestamp, so the tie-break decides which page they land on.
+        var rows = Enumerable.Range(0, 7).Select(_ => Add("same.moment", minutesAgo: 10)).ToList();
+
+        var first = await List(new ListAuditLogsQuery(Page: 1, PageSize: 3));
+        var second = await List(new ListAuditLogsQuery(Page: 2, PageSize: 3));
+        var third = await List(new ListAuditLogsQuery(Page: 3, PageSize: 3));
+
+        var seen = first.Value.Items.Concat(second.Value.Items).Concat(third.Value.Items).Select(i => i.Id).ToList();
+        seen.ShouldBe(rows.Select(r => r.Id).OrderByDescending(id => id).ToList());
+    }
+
+    [Fact]
     public async Task Filtering_by_user_returns_only_that_users_entries()
     {
         var me = Guid.NewGuid();
