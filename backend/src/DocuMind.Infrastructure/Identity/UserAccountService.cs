@@ -27,14 +27,25 @@ public sealed class UserAccountService(
     private static readonly string DummyHash = new PasswordHasher<ApplicationUser>().HashPassword(null!, "documind-timing-equaliser-1A");
 
     /// <summary>
-    /// Password checks for one account run ONE AT A TIME (<see cref="LoginAttemptGate"/>), and each failure is counted with a single
-    /// atomic statement that turns into the lock-out the moment the count reaches five. So the fifth failure sets the lock before the
-    /// sixth guess can start: at most five guesses are ever evaluated per cycle however many requests arrive together.
+    /// Every attempt spends the same expensive work (one password hash) and the same shape of database work, then only the cheap
+    /// bookkeeping takes turns. The order matters for what an observer can learn:
+    /// <list type="number">
+    /// <item>A locked account is refused at once, without queueing (a dummy hash is burned so it costs what a real check does).</item>
+    /// <item>The password hash is verified OUTSIDE the gate, so simultaneous attempts hash in parallel exactly like attempts on an
+    /// unknown email or a locked account do: a pair of simultaneous requests cannot tell the three cases apart by latency.</item>
+    /// <item>Then the attempt takes its turn on the account (<see cref="LoginAttemptGate"/>, a few milliseconds), RE-READS the lock,
+    /// and only if the account is still open acts on the hash result: a success resets the counter, a failure is counted by ONE
+    /// atomic statement that becomes the lock-out the moment the count reaches five. If the lock was set meanwhile, the result is
+    /// discarded and the attempt is refused as locked even when the password was right.</item>
+    /// </list>
+    /// So the fifth failure sets the lock before the sixth attempt can act: at most five guesses ever get an answer per lock cycle
+    /// however many requests arrive together (the others hash but their outcome is never used or revealed).
     /// Identity's own counter (read user, check, AccessFailedAsync) lost its concurrency races: 30 parallel guesses gave 24 server
-    /// errors and a lock-out after about 80 guesses. An earlier version of this method claimed a slot BEFORE checking, which let
-    /// overlapping correct logins and cancelled requests lock the real owner; nothing is reserved in advance now, so a refused
-    /// attempt never starts a lock-out and an aborted request leaves nothing behind. Bookkeeping after the check ignores the
-    /// request's cancellation token on purpose: the guess has been evaluated, so it must be counted (or the counter reset).
+    /// errors and a lock-out after about 80 guesses. Claiming a slot BEFORE checking let overlapping correct logins and cancelled
+    /// requests lock the real owner; holding the gate DURING the hash made a pair of simultaneous wrong guesses visibly slower
+    /// (about 155 ms against 82 ms) than the same pair against an unknown or locked account. Nothing is reserved in advance now, so
+    /// a refused attempt never starts a lock-out and an aborted request leaves nothing behind. Bookkeeping after the check ignores
+    /// the request's cancellation token on purpose: the guess has been evaluated, so it must be counted (or the counter reset).
     /// </summary>
     public async Task<CredentialCheck> CheckCredentialsAsync(string email, string password, CancellationToken cancellationToken)
     {
@@ -49,8 +60,19 @@ public sealed class UserAccountService(
         }
 
         var userId = user.Id;
+
+        // Cheap first look: a locked account is refused without queueing behind anybody and without a real check.
+        if (await IsLockedAsync(userId, clock.UtcNow, cancellationToken))
+        {
+            Detach(user);
+            BurnPasswordTime(password);
+            return new CredentialCheck(CredentialStatus.LockedOut, account with { IsLockedOut = true });
+        }
+
+        // The expensive part runs outside the gate, in parallel with other attempts (see the summary above).
+        var passwordOk = await users.CheckPasswordAsync(user, password);
+
         var locked = false;
-        var passwordOk = false;
         var lockoutStarted = false;
 
         using (var turn = await gate.EnterAsync(userId, GateWait, cancellationToken))
@@ -58,16 +80,14 @@ public sealed class UserAccountService(
             if (turn is null)
             {
                 Detach(user);
-                return new CredentialCheck(CredentialStatus.InvalidCredentials, account); // too many queued attempts: refused unchecked
+                return new CredentialCheck(CredentialStatus.Busy, account); // waited too long for a turn: refused, result unused
             }
 
             var now = clock.UtcNow;
-            locked = await IsLockedAsync(userId, now, cancellationToken);
+            locked = await IsLockedAsync(userId, now, cancellationToken); // may have been set while this attempt was hashing
 
             if (!locked)
             {
-                passwordOk = await users.CheckPasswordAsync(user, password);
-
                 if (passwordOk)
                 {
                     await db.Users.Where(u => u.Id == userId)
@@ -84,8 +104,7 @@ public sealed class UserAccountService(
 
         if (locked)
         {
-            BurnPasswordTime(password); // outside the gate: refused attempts must not queue behind each other
-            return new CredentialCheck(CredentialStatus.LockedOut, account with { IsLockedOut = true });
+            return new CredentialCheck(CredentialStatus.LockedOut, account with { IsLockedOut = true }); // result discarded
         }
 
         if (passwordOk)

@@ -231,6 +231,44 @@ public class LockoutTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [SqlServerFact]
+    public async Task A_locked_account_is_refused_at_once_even_while_another_attempt_holds_its_turn()
+    {
+        // Refused attempts must not queue behind each other: a flood against a locked account would otherwise delay every
+        // other attempt on it (up to the wait limit) without ever being able to succeed.
+        var (client, _, email, password, userId) = await NewUserAsync();
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            await client.LoginAsync(email, "Wrong-Passw0rd-" + attempt);
+        }
+
+        var gate = factory.Services.GetRequiredService<DocuMind.Infrastructure.Identity.LoginAttemptGate>();
+        using var held = await gate.EnterAsync(userId, TimeSpan.FromSeconds(1), CancellationToken.None);
+        held.ShouldNotBeNull();
+
+        var attempt1 = client.LoginAsync(email, password);
+        var finished = await Task.WhenAny(attempt1, Task.Delay(TimeSpan.FromSeconds(5)));
+
+        finished.ShouldBe(attempt1, "a locked account must be refused without waiting for the turn");
+        (await attempt1).Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [SqlServerFact]
+    public async Task An_attempt_on_an_open_account_acts_on_its_result_only_when_it_has_its_turn()
+    {
+        var (client, _, email, password, userId) = await NewUserAsync();
+        var gate = factory.Services.GetRequiredService<DocuMind.Infrastructure.Identity.LoginAttemptGate>();
+        var held = await gate.EnterAsync(userId, TimeSpan.FromSeconds(1), CancellationToken.None);
+        held.ShouldNotBeNull();
+
+        var login = client.LoginAsync(email, password);
+        var early = await Task.WhenAny(login, Task.Delay(TimeSpan.FromMilliseconds(800)));
+
+        early.ShouldNotBe(login, "the login may only count (here: reset the counter and sign in) once it has the turn");
+        held.Dispose();
+        (await login).Response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [SqlServerFact]
     public async Task Unknown_emails_are_never_locked_and_never_reveal_themselves()
     {
         var client = factory.NewClient();

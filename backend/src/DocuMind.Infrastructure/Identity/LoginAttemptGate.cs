@@ -1,11 +1,14 @@
 namespace DocuMind.Infrastructure.Identity;
 
 /// <summary>
-/// Lets only ONE password check per account run at a time (within this process). That is what makes the lock-out exact:
-/// guesses for an account are evaluated one after another, each failure is counted before the next guess is looked at, and the
-/// fifth failure sets the lock before the sixth guess can start. A burst of 40 parallel guesses therefore evaluates five and
-/// refuses the rest unchecked, while a burst of parallel CORRECT logins is simply served one by one, each succeeding and
-/// resetting the counter. Nothing is reserved in advance, so a cancelled or crashed request leaves no half-used state.
+/// Lets only ONE login attempt per account at a time (within this process) do the cheap bookkeeping: re-read the lock, then reset
+/// the counter or count the failure. The expensive password hash is NOT done inside the gate (it would make simultaneous attempts on
+/// an existing account measurably slower than on an unknown or locked one). What makes the lock-out exact is that attempts take
+/// turns acting on the result: each failure is counted before the next attempt looks at the lock, and the fifth failure sets the
+/// lock before the sixth attempt can act. A burst of 40 parallel guesses therefore gets five answers and the rest are discarded as
+/// locked, while a burst of parallel CORRECT logins is simply served one by one, each succeeding and resetting the counter.
+/// Nothing is reserved in advance, so a cancelled or crashed request leaves no half-used state. A turn lasts a few milliseconds,
+/// so even a flood drains quickly; an attempt that waits longer than its limit is refused (and audited as such) without acting.
 /// Different accounts never wait for each other.
 /// Scope: one API process. With several instances each could evaluate one guess at the same time, so the budget can exceed
 /// five by at most the number of instances (the counter and the lock themselves stay atomic in SQL Server).
@@ -36,7 +39,7 @@ public sealed class LoginAttemptGate
         }
     }
 
-    /// <summary>Waits for this account's turn. Null when the wait ran out (the caller refuses the attempt unchecked).</summary>
+    /// <summary>Waits for this account's turn. Null when the wait ran out (the caller refuses the attempt without acting on it).</summary>
     public async Task<IDisposable?> EnterAsync(Guid accountId, TimeSpan maxWait, CancellationToken cancellationToken)
     {
         Entry entry;

@@ -158,10 +158,45 @@ public class LoginCommandHandlerTests
         _db.SaveCalls.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task An_attempt_refused_for_waiting_too_long_gets_the_same_error_but_its_own_audit_reason()
+    {
+        var account = Accounts.Make(Role.Viewer, Email);
+        GivenCredentials(new CredentialCheck(CredentialStatus.Busy, account));
+
+        var result = await Login();
+
+        result.Error.ShouldBe(IdentityErrors.InvalidCredentials); // the client cannot tell it from a wrong password
+        _db.RefreshTokens.ShouldBeEmpty();
+        _tokens.DidNotReceiveWithAnyArgs().Issue(default!);
+        var entry = _audit.Entries.ShouldHaveSingleItem(); // and it never starts a lock-out
+        entry.Action.ShouldBe(AuditActions.LoginFailed);
+        entry.Details.ShouldNotBeNull().ShouldContain("too_many_queued_attempts");
+    }
+
+    [Theory]
+    [InlineData(CredentialStatus.Succeeded)]
+    [InlineData(CredentialStatus.InvalidCredentials)]
+    [InlineData(CredentialStatus.LockedOut)]
+    public async Task The_audit_row_is_saved_even_when_the_request_was_cancelled_after_the_attempt_was_counted(CredentialStatus status)
+    {
+        // The credentials check has already counted the attempt (failure, lock-out or counter reset) by the time the audit row is
+        // saved, so a client that goes away at that moment must not make the count and the audit trail disagree.
+        GivenCredentials(new CredentialCheck(status, Accounts.Make(Role.Viewer, Email), LockoutStarted: status == CredentialStatus.LockedOut));
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Sut().Handle(new LoginCommand(Email, Password), cancelled.Token);
+
+        await _db.Context.Received(1).SaveChangesAsync(CancellationToken.None);
+        _audit.Entries.ShouldNotBeEmpty();
+    }
+
     [Theory]
     [InlineData(CredentialStatus.InvalidCredentials, false)]
     [InlineData(CredentialStatus.InvalidCredentials, true)]
     [InlineData(CredentialStatus.LockedOut, false)]
+    [InlineData(CredentialStatus.Busy, true)]
     public async Task Audit_rows_never_contain_the_password_or_the_clear_email(CredentialStatus status, bool known)
     {
         var account = known ? Accounts.Make(Role.Viewer, Email) : null;

@@ -21,7 +21,7 @@ public sealed class LoginCommandHandler(
 
         if (check.Status != CredentialStatus.Succeeded || check.Account is not { } account)
         {
-            await RecordFailureAsync(command.Email, check, cancellationToken);
+            await RecordFailureAsync(command.Email, check);
             return Result.Failure<AuthTokens>(IdentityErrors.InvalidCredentials);
         }
 
@@ -36,14 +36,22 @@ public sealed class LoginCommandHandler(
 
         audit.Record(new AuditEntry(
             AuditActions.LoginSucceeded, AuditOutcome.Success, account.Id, "User", account.Id.ToString()));
-        await db.SaveChangesAsync(cancellationToken);
+
+        // The credentials check has already counted this attempt (counter reset), so the audit row must not be lost if the client
+        // goes away now: this save ignores the request's cancellation token.
+        await db.SaveChangesAsync(CancellationToken.None);
 
         return new AuthTokens(tokens.Issue(account), rawRefreshToken, refreshToken.ExpiresAt, account.ToProfile());
     }
 
-    private async Task RecordFailureAsync(string email, CredentialCheck check, CancellationToken cancellationToken)
+    private async Task RecordFailureAsync(string email, CredentialCheck check)
     {
-        var reason = check.Status == CredentialStatus.LockedOut ? "locked_out" : "bad_credentials";
+        var reason = check.Status switch
+        {
+            CredentialStatus.LockedOut => "locked_out",
+            CredentialStatus.Busy => "too_many_queued_attempts", // never shown to the client: the response is the same generic 401
+            _ => "bad_credentials",
+        };
         var userId = check.Account?.Id;
 
         audit.Record(new AuditEntry(
@@ -60,6 +68,8 @@ public sealed class LoginCommandHandler(
                 AuditActions.AccountLocked, AuditOutcome.Denied, userId, "User", userId?.ToString(), "reason=too_many_failed_attempts"));
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        // The failure (and a lock-out it started) is already counted in the database: its audit row must not be lost to a cancelled
+        // request, so this save ignores the cancellation token.
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 }
