@@ -47,7 +47,9 @@ For anything beyond a developer machine:
 - Replace the demo users, or at least their passwords, and never reuse the `.env` secrets elsewhere.
 - Optional: `Auth__LoginQueueWait` (default `00:00:10`, allowed `00:00:01` to `00:01:00`) is how long a login attempt waits for its
   turn on one account before it is refused without being counted. Only a flood against a single account gets there (ADR-002).
-- If you raise the password hasher's iteration count, existing hashes are upgraded on their owner's next login; nothing else to do.
+- The password hasher's iteration count is not a setting (raising it is a code change, ADR-002). After one, each account's hash is upgraded
+  on its owner's next login; until an account has signed in, it verifies faster than the new-cost dummy hash, so a request for an
+  existing, not-yet-upgraded email can be told apart from an unknown one for a while.
 
 ## Run the tests
 

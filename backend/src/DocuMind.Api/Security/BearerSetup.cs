@@ -72,10 +72,13 @@ internal static class BearerSetup
                     var principal = context.Principal;
                     var validator = context.HttpContext.RequestServices.GetRequiredService<ISessionValidator>();
 
+                    // CancellationToken.None on purpose: this is one primary-key read. Cancelling it when the client goes away
+                    // made the exception surface INSIDE the JwtBearer handler, which logs it at Error before any exception handler
+                    // can call it a client abort, so any signed-in user could write Error lines at will by closing connections.
                     var stillValid =
                         Guid.TryParse(principal?.FindFirstValue("sub"), out var userId) &&
                         principal?.FindFirstValue(JwtAccessTokenService.SecurityStampClaim) is { Length: > 0 } stamp &&
-                        await validator.IsCurrentAsync(userId, stamp, context.HttpContext.RequestAborted);
+                        await validator.IsCurrentAsync(userId, stamp, CancellationToken.None);
 
                     if (!stillValid)
                     {

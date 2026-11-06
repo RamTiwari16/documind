@@ -71,50 +71,70 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    fail against those designs.
    *Scope:* the gate is per API process. With several instances each could act on one result at a time, so the budget can
    exceed five by at most the number of instances; the counter and the lock stay atomic in SQL Server.
-   Failures never reveal whether an email exists: unknown email, wrong password and locked account return the same 401 (same
-   headers, same body) and each spends one password hash. They do NOT do identical database work: a locked account runs 3
-   statements and writes nothing, an unknown email 5 (the last write matches no row), an open account 5 (right password) or
-   6 (wrong password) plus its turn. That is
-   the source of a small, measured, **accepted** residual: sequential medians over 300 interleaved samples were 83.8 ms (real
-   account), 79.5 ms (unknown) and 76.0 ms (locked), a spread of about 8 ms (it was about 30 ms before the decoy work); a
-   simultaneous pair measured 85 / 78 / 75 ms in a quiet run and 91 / 81 / 79 ms in another (it was 154 to 168 ms against 79 to
-   88 ms when the hash ran inside the gate). The extra ~10 ms is the second attempt's few-millisecond turn plus noise.
-   An attacker close to the server who sends many pairs could in principle use it, slowly: one real open account yields about
-   two such samples per lock cycle, and the per-address rate limit allows ten logins a minute. Over a networked, TLS database
-   (the compose stack) the extra round trips may widen it; that was not measurable here (no Docker). **The ~10 ms is an
-   idle-machine figure.** With the API and SQL Server sharing a CPU-contended host (3 to 8 busy cores of 6) a pair differed by
-   100 to 250 ms between the three cases: every statement is slower and only the existing-account path serialises the pair's two
-   turns, so the gap grows with load. That is accepted for M1 (the deployment isolates the containers, and the attacker would
-   have to be near the server and send many pairs) and recorded as a known gap. If it matters, the remedies are equal
-   statement counts on all three paths, or a response-time floor for failed logins; a floor leaks again once the host is
+   **Timing.** Failures never reveal whether an email exists: unknown email, wrong password and locked account return the same
+   401 (same headers, same body) and each spends one password hash. They do NOT do identical database work: a locked account
+   runs 3 statements and writes nothing, an unknown email 5 (the last write matches no row), an open account 5 (right password)
+   or 6 (wrong password) plus its turn. That is the source of a small, measured, **accepted** residual. On a quiet machine,
+   sequential medians over 300 interleaved samples were 83.8 ms (real account), 79.5 ms (unknown) and 76.0 ms (locked), a
+   spread of about 8 ms (it was about 30 ms before the decoy work); a simultaneous pair measured 85 / 78 / 75 ms and 91 / 81 / 79
+   ms in two quiet runs, and a spread of 13 to 16 ms in the guard test on a development machine (it was 154 to 168 ms against 79
+   to 88 ms when the hash ran inside the gate). The extra is the second attempt's few-millisecond turn plus noise. An attacker
+   close to the server who sends many pairs could in principle use it, slowly: one real open account yields about two such
+   samples per lock cycle, and the per-address rate limit allows ten logins a minute. Over a networked, TLS database (the compose
+   stack) the extra round trips may widen it; that was not measurable here (no Docker).
+   **These are idle-machine figures.** With the API and SQL Server sharing a CPU-contended host (3 to 8 busy cores of 6) a pair
+   differed by 100 to 250 ms between the three cases: every statement is slower and only the existing-account path serialises
+   the pair's two turns, so the gap grows with load. That is accepted for M1 (the deployment isolates the containers, and the
+   attacker would have to be near the server and send many pairs) and recorded as a known gap. If it matters, the remedies are
+   equal statement counts on all three paths, or a response-time floor for failed logins; a floor leaks again once the host is
    saturated, so it narrows the gap rather than closing it.
    `LoginTimingTests` is the regression guard: it asserts that the spread of the three medians of 10 simultaneous pairs stays
    within max(35% of their median, 40 ms), retries the whole measurement once, and runs alone (an xUnit collection with
    parallelism disabled). It is a relative comparison, so it holds on slow hardware (on a single-core machine the pair
    serialises for all three cases alike). It would catch the held-gate design (+90%) but not a regression of a few tens of
-   milliseconds, and on a CPU-saturated machine it can fail for real (the contended-load gap above showing itself, not noise).
-   *Password upgrade:* the password is verified with `IPasswordHasher` directly, not `UserManager.CheckPasswordAsync`, which
-   rewrites the whole tracked user row (and rotates the security stamp) when a hash needs upgrading; outside the gate that stale
-   row could erase a lock set meanwhile. An upgrade (a hash made with weaker settings than today's) is computed and written
-   AFTER the turn, only for an attempt that was acted on (open account, right password: its 200 is visible anyway, whereas
-   computing the new hash earlier would make a discarded correct guess the slowest of a burst and reveal the password), as a
-   single-column update that matches only the old hash; it never ends a session. Every write to the counter, the lock or the
-   hash also replaces the row's `ConcurrencyStamp`, so a stale `UserManager` write elsewhere (a role change that loaded the user
-   a moment earlier) now fails with a concurrency error, answered 409 by the role change, instead of silently erasing a lock.
-   The dummy hash that unknown emails and refused attempts verify against is made by the REGISTERED hasher (once, on first use),
-   so it carries the configured cost: a dummy fixed at the default would leave real accounts about six times slower than unknown
-   emails after an operator raised the iteration count.
-   *Client aborts:* a browser that cancels a request mid-query makes SqlClient raise a `SqlException` with error number 0
-   ("Operation cancelled by user"; every error the server raises has a positive number), which EF Core wraps in a
-   `DbUpdateException` or an `InvalidOperationException`, not an `OperationCanceledException`. `ClientAbortedExceptionHandler`
-   answers such a cancellation quietly (label 499, Debug log with no exception content) but only when the request really was
-   aborted, looking through the wrappers, so it no longer appears as an Error log and a 5xx. Any other database fault (a
-   deadlock, a timeout, an outage) is still an error even if it coincides with an abort. A test cancels a real save that is blocked
-   on a table lock inside SQL Server.
-   *Accepted trade-off:* the lock-out is per account, so anyone who knows an email can keep password sign-in locked for it with
-   five requests per fifteen minutes (the per-address login limit does NOT prevent this: it allows ten per minute). Existing
-   sessions are unaffected, and an Admin unlock / password reset is planned with the M4 admin pages (`PROGRESS.md`). *Break-glass
-   until then:* an operator clears a lock with one statement,
+   milliseconds. It is on the edge on a normal development machine (spreads of 13 to 16 ms against 40 allowed, one first attempt
+   that needed its retry) and on a CPU-saturated machine it can fail for real (the contended-load gap above showing itself, not
+   noise): a failure means "re-run on a quiet machine", and a repeated failure there is a regression.
+
+   **Password upgrade and concurrency stamps.** The password is verified with `IPasswordHasher` directly, not
+   `UserManager.CheckPasswordAsync`, which rewrites the whole tracked user row (and rotates the security stamp) when a hash needs
+   upgrading; outside the gate that stale row could erase a lock set meanwhile. An upgrade (a hash made with weaker settings than
+   today's) is computed and written AFTER the turn, only for an attempt that was acted on (open account, right password: its 200
+   is visible anyway, whereas computing the new hash earlier would make a discarded correct guess the slowest of a burst and
+   reveal the password). It writes the hash and the concurrency stamp only, conditional on the stored hash being unchanged, and
+   never the security stamp, so no session ends. Every write to the counter, the lock or the hash also replaces the row's
+   `ConcurrencyStamp`, so a stale `UserManager` write elsewhere (a role change that loaded the user a moment earlier) fails with
+   a concurrency error, which the role change answers with 409, instead of silently erasing a lock. (The role change runs in a
+   Serializable transaction, so in production a concurrent writer normally blocks or becomes a deadlock victim, also a 409; the
+   stamp is the second layer.) A test per write (failure count, success reset, upgrade) proves a stale copy is refused.
+   The dummy hash that unknown emails and refused attempts verify against is made by the REGISTERED hasher, once, when the host
+   starts (a failure stops the host rather than breaking later logins), so it carries the configured cost. The iteration count
+   is not an operator setting (nothing configures `PasswordHasherOptions`); raising it is a code change, after which each
+   account's stored hash is upgraded on its owner's next login. Until then such an account verifies faster than the new-cost
+   dummy (measured at 300,000 iterations: 88 ms for a real account still on 100,000, 206 ms for an unknown email), a window
+   rather than a permanent gap (a dummy fixed at the default would have left every real account six times slower or faster).
+
+   **Client aborts.** A browser that cancels a request mid-query makes SqlClient report the cancelled command in a few shapes,
+   found by probing real aborts: a `SqlException` whose errors are all client-side cancellation errors (number 0, class below 20:
+   "Operation cancelled by user") or error 3980 ("the batch is aborted ..."), which the SERVER raises (so it is not true that every
+   server error has a positive number); a bare `InvalidOperationException("Operation cancelled by user.")`; or an
+   `OperationCanceledException`. EF Core wraps these in a `DbUpdateException` or an `InvalidOperationException`.
+   `ClientAbortedExceptionHandler` answers such a cancellation quietly (label 499, Debug log with no exception content) but only
+   when the request really was aborted, looking through the wrappers (`DbCancellation`). Any other fault stays an error even if it
+   coincides with an abort: a killed session (596, class 21), a timeout, an unreachable server and a lock timeout (1222) are not
+   cancellations, and a deadlock becomes a 409 with a Warning through `ConflictExceptionHandler`. Two more places used to turn an
+   abort into an Error log and are fixed: the JwtBearer handler (the session check on every authenticated request ignores the
+   client's cancellation, one primary-key read, so a signed-in user can no longer write Error lines by closing connections) and EF
+   Core's own "An error occurred using a transaction" line (its category is silenced like `Update` and `Command`; a real failure
+   still surfaces as the exception). Tests cancel a real save, a real transaction and a real authenticated read blocked on a table
+   lock inside SQL Server, and a real SQL Server fault (error 1222) that coincides with an abort stays a 500 with an Error.
+   One residual race: if a cancel lands just before a real fault of another kind, the error list is only the cancellation and the
+   fault is reported as one; an attacker cannot cause the fault.
+
+   **Accepted trade-off and break-glass.** The lock-out is per account, so anyone who knows an email can keep password sign-in
+   locked for it with five requests per fifteen minutes (the per-address login limit does NOT prevent this: it allows ten per
+   minute). Existing sessions are unaffected, and an Admin unlock / password reset is planned with the M4 admin pages
+   (`PROGRESS.md`). *Break-glass until then:* an operator clears a lock with one statement,
    `UPDATE AspNetUsers SET LockoutEnd = NULL, AccessFailedCount = 0 WHERE NormalizedEmail = '<EMAIL IN UPPER CASE>'`.
    The table has a filtered unique index, so run it with `SET QUOTED_IDENTIFIER ON` (`sqlcmd -I`); without it SQL Server
    refuses the update.

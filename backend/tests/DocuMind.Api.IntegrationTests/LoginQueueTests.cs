@@ -103,6 +103,7 @@ public sealed class CountingPasswordHasher : IPasswordHasher<ApplicationUser>
 {
     private readonly PasswordHasher<ApplicationUser> _inner = new();
     private Action? _duringNextVerify;
+    private Action? _duringNextHash;
     private int _hashCalls;
 
     /// <summary>How many times a NEW hash was made (verifications are not counted).</summary>
@@ -111,8 +112,12 @@ public sealed class CountingPasswordHasher : IPasswordHasher<ApplicationUser>
     /// <summary>Runs once, inside the next verification (that is: while the attempt is hashing, before it asks for its turn).</summary>
     public void RunDuringNextVerify(Action action) => Volatile.Write(ref _duringNextVerify, action);
 
+    /// <summary>Runs once, inside the next NEW hash (for a login that upgrades a stale hash: after the turn, before the upgrade is written).</summary>
+    public void RunDuringNextHash(Action action) => Volatile.Write(ref _duringNextHash, action);
+
     public string HashPassword(ApplicationUser user, string password)
     {
+        Interlocked.Exchange(ref _duringNextHash, null)?.Invoke();
         Interlocked.Increment(ref _hashCalls);
         return _inner.HashPassword(user, password);
     }
@@ -166,9 +171,7 @@ public class PasswordUpgradeTests(CountingHasherApiFactory factory) : IClassFixt
         var admin = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
         var password = TestSecrets.Password();
         var user = await client.CreateUserAsync(admin, Role.Viewer, password);
-        // The shared dummy hash is made on first use; do that now so it is not counted as a hash made by a test attempt.
-        await client.LoginAsync($"warm-up-{Guid.NewGuid():N}@documind.test", "Wrong-Passw0rd-0");
-        return (client, user, password);
+        return (client, user, password); // (the shared dummy hash was made when the host started, so no test attempt pays or counts it)
     }
 
     private static async Task WaitUntilQueuedAsync(LoginAttemptGate gate, Guid userId, Task<LoginResult> login)
@@ -205,6 +208,14 @@ public class PasswordUpgradeTests(CountingHasherApiFactory factory) : IClassFixt
         (await client.GetAsync("/api/me", session.AccessToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await client.LoginAsync(user.Email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK); // and the new hash works
         (factory.Hasher.HashCalls - hashesBefore).ShouldBe(1); // a current hash is not upgraded again
+    }
+
+    [SqlServerFact]
+    public void The_dummy_hash_is_made_when_the_host_starts_not_inside_a_request()
+    {
+        factory.NewClient(); // starts the host
+
+        factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<DummyPasswordHashWarmUp>().ShouldHaveSingleItem();
     }
 
     [SqlServerFact]
@@ -284,6 +295,70 @@ public class PasswordUpgradeTests(CountingHasherApiFactory factory) : IClassFixt
     }
 }
 
+/// <summary>
+/// "Every write to the counter, the lock or the hash replaces the ConcurrencyStamp": a stale UserManager write (a role change that
+/// loaded the user a moment earlier) must fail after each of them. The failure-count write is covered in LockoutTests; these are the
+/// other two, each isolated so that removing the stamp from just that write is caught.
+/// </summary>
+public class StaleWriteTests(CountingHasherApiFactory factory) : IClassFixture<CountingHasherApiFactory>
+{
+    private static string WeakHash(string password) =>
+        new PasswordHasher<ApplicationUser>(Options.Create(new PasswordHasherOptions { IterationCount = 10_000 })).HashPassword(null!, password);
+
+    private async Task<(ApiClient Client, UserProfile User, string Password)> NewUserAsync()
+    {
+        var client = factory.NewClient();
+        var admin = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
+        var password = TestSecrets.Password();
+        return (client, await client.CreateUserAsync(admin, Role.Viewer, password), password);
+    }
+
+    private static async Task ShouldBeRefusedAsync(UserManager<ApplicationUser> users, ApplicationUser stale)
+    {
+        var result = await users.UpdateSecurityStampAsync(stale);
+
+        result.Succeeded.ShouldBeFalse();
+        result.Errors.ShouldContain(e => e.Code == "ConcurrencyFailure");
+    }
+
+    [SqlServerFact]
+    public async Task A_stale_write_is_refused_after_a_successful_login_reset_the_counter()
+    {
+        var (client, user, password) = await NewUserAsync();
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        ApplicationUser? stale = null;
+        factory.Hasher.RunDuringNextVerify(() => stale = users.FindByIdAsync(user.Id.ToString()).GetAwaiter().GetResult()); // read while the login hashes
+
+        (await client.LoginAsync(user.Email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK); // current hash: the reset is the only write
+
+        await ShouldBeRefusedAsync(users, stale.ShouldNotBeNull());
+    }
+
+    [SqlServerFact]
+    public async Task A_stale_write_is_refused_after_a_login_upgraded_the_hash()
+    {
+        var (client, user, password) = await NewUserAsync();
+        using (var weakScope = factory.Services.CreateScope())
+        {
+            var weak = WeakHash(password);
+            await weakScope.ServiceProvider.GetRequiredService<AppDbContext>().Users.Where(u => u.Id == user.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, weak));
+        }
+
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        ApplicationUser? stale = null;
+        // The new hash is made AFTER the counter reset and BEFORE the upgrade is written: a copy read now has the reset's stamp
+        // and goes stale only through the upgrade's own write.
+        factory.Hasher.RunDuringNextHash(() => stale = users.FindByIdAsync(user.Id.ToString()).GetAwaiter().GetResult());
+
+        (await client.LoginAsync(user.Email, password)).Response.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        await ShouldBeRefusedAsync(users, stale.ShouldNotBeNull());
+    }
+}
+
 /// <summary>The timing equaliser must cost what a real check costs, whatever the hasher is configured to cost.</summary>
 public class DummyPasswordHashTests
 {
@@ -307,5 +382,45 @@ public class DummyPasswordHashTests
 
         IterationsIn(dummy.Value).ShouldBe((uint)configured);
         dummy.Value.ShouldBeSameAs(dummy.Value); // made once, not on every login
+    }
+
+    [Fact]
+    public async Task It_is_made_when_the_host_starts_so_no_request_pays_for_it()
+    {
+        var hasher = new CountingPasswordHasher();
+        var services = new ServiceCollection();
+        services.AddSingleton<IPasswordHasher<ApplicationUser>>(hasher);
+        using var provider = services.BuildServiceProvider();
+        var dummy = new DummyPasswordHash(provider.GetRequiredService<IServiceScopeFactory>());
+
+        await new DummyPasswordHashWarmUp(dummy).StartAsync(CancellationToken.None);
+        _ = dummy.Value;
+        _ = dummy.Value;
+
+        hasher.HashCalls.ShouldBe(1); // made by the warm-up, never again
+    }
+
+    private sealed class FlakyHasher : IPasswordHasher<ApplicationUser>
+    {
+        private int _calls;
+
+        public string HashPassword(ApplicationUser user, string password) =>
+            Interlocked.Increment(ref _calls) == 1 ? throw new InvalidOperationException("the first attempt fails") : "a-hash";
+
+        public PasswordVerificationResult VerifyHashedPassword(ApplicationUser user, string hashedPassword, string providedPassword) =>
+            PasswordVerificationResult.Failed;
+    }
+
+    [Fact]
+    public void A_failure_to_make_it_is_not_remembered_for_ever()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IPasswordHasher<ApplicationUser>>(new FlakyHasher());
+        using var provider = services.BuildServiceProvider();
+        var dummy = new DummyPasswordHash(provider.GetRequiredService<IServiceScopeFactory>());
+
+        Should.Throw<InvalidOperationException>(() => dummy.Value);
+
+        dummy.Value.ShouldBe("a-hash"); // the next use tries again instead of replaying the first failure
     }
 }
