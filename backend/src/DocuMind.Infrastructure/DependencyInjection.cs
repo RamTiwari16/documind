@@ -46,6 +46,7 @@ public static class DependencyInjection
 
         services.AddSingleton<LoginAttemptGate>();
         services.AddSingleton<DummyPasswordHash>();
+        services.AddHostedService<DummyPasswordHashWarmUp>();
         services.AddScoped<IUserAccountService, UserAccountService>();
         services.AddScoped<IUserDirectory, UserDirectory>();
         services.AddScoped<ISessionValidator, SessionValidator>();

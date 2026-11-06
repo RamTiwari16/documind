@@ -42,7 +42,8 @@ public sealed class UserAccountService(
     /// discarded and the attempt is refused as locked even when the password was right.</item>
     /// </list>
     /// So the fifth failure sets the lock before the sixth attempt can act: at most five guesses ever get an answer per lock cycle
-    /// however many requests arrive together (the others hash but their outcome is never used or revealed).
+    /// in this API process however many requests arrive together (with several instances: five per instance, ADR-002), and the
+    /// others hash but their outcome is never used or revealed.
     /// Identity's own counter (read user, check, AccessFailedAsync) lost its concurrency races: 30 parallel guesses gave 24 server
     /// errors and a lock-out after about 80 guesses. Claiming a slot BEFORE checking let overlapping correct logins and cancelled
     /// requests lock the real owner; holding the gate DURING the hash made a pair of simultaneous wrong guesses visibly slower
@@ -54,8 +55,8 @@ public sealed class UserAccountService(
     /// The password is verified with the hasher directly, not with UserManager.CheckPasswordAsync: that method rewrites the whole
     /// tracked user row (and rotates the security stamp) when a hash needs upgrading, and outside the gate that stale row could
     /// erase a lock set meanwhile. An upgrade is done here instead, AFTER the turn and only for an attempt that was acted on
-    /// (open account, right password: its 200 is visible anyway, so the extra hash reveals nothing), as a conditional
-    /// single-column write. Every write to the counter, the lock or the hash also replaces the ConcurrencyStamp, so a stale
+    /// (open account, right password: its 200 is visible anyway, so the extra hash reveals nothing), as a conditional write of
+    /// the hash and the concurrency stamp only (never the security stamp, so no session ends). Every write to the counter, the lock or the hash also replaces the ConcurrencyStamp, so a stale
     /// UserManager write elsewhere (a role change) fails with a concurrency error instead of silently erasing them.
     /// </summary>
     public async Task<CredentialCheck> CheckCredentialsAsync(string email, string password, CancellationToken cancellationToken)
@@ -272,7 +273,7 @@ public sealed class UserAccountService(
                 cancellationToken);
     }
 
-    /// <summary>A stored hash made with weaker settings than today's is replaced by a fresh one. One column, only if nobody changed the password meanwhile.</summary>
+    /// <summary>A stored hash made with weaker settings than today's is replaced by a fresh one: the hash and the concurrency stamp, only if nobody changed the password meanwhile.</summary>
     private async Task UpgradeHashAsync(ApplicationUser user, Guid userId, string oldHash, string password)
     {
         var fresh = hasher.HashPassword(user, password);

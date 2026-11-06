@@ -119,6 +119,8 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - **M1, an access token issued just before the 30-day session cap can outlive it by up to 15 minutes** (stateless tokens; ADR-002). Not clamped because the token service does not know the family.
 - **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances. A flood of attempts against one account also delays other attempts on it (each hashes, then queues for a few milliseconds); the per-address rate limit and the lock pre-check bound it, and it is the same per-account denial of service the lock-out itself allows.
 - **M1, login timing residual:** on an idle machine a simultaneous pair differs by about 10 ms (sequential 4 to 8 ms) between an existing account and an unknown or locked one because the paths run 5 or 6 / 5 / 3 statements. Under CPU contention (API and SQL Server on a busy shared host) the gap measured 100 to 250 ms, and `LoginTimingTests` can then fail for real. Accepted for M1 (ADR-002); possibly wider over a networked TLS SQL Server (compose), which could not be measured without Docker. Remedies if it matters: equal statement counts or a response floor for failed logins (a floor leaks again once the host saturates).
+- **M1, hash-cost window:** the iteration count is not an operator setting. After a code change that raises it, an account not yet upgraded (it upgrades on its owner's next login) verifies faster than the new-cost dummy hash (measured 88 ms against 206 ms at 300,000 iterations), so such an email can be told apart from an unknown one until then. Accepted (ADR-002).
+- **M1, unverified on a real server:** everything ran on LocalDB over named pipes on one machine; 14 to 17 of about 2,400 aborted admin reads finished only after about 25 s in one mixed run (probably LocalDB stalling under CPU saturation, not reproduced on fresh instances). Re-check against a TCP SQL Server (compose) with real browser aborts and nginx in front.
 - **M1, `UserAccount.IsLockedOut`** is set in a few places and read nowhere in production code (a leftover of the lock-aware refresh design); remove or use it when the Admin unlock lands (M4).
 - **M1, cosmetic:** a refresh cookie longer than 256 characters gets 400 from the validator, not 401 (no information leaks).
 - **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
@@ -234,3 +236,19 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
   replaces the concurrency stamp and a role change that loses the race answers 409 (test: a stale copy can no longer erase a lock); a hasher hook sets the lock DURING the hash
   (the real stale-row test); a real SQL Server ordering test with equal timestamps; docs say the 10 ms is an idle figure and record the contended-load gap; `Auth:LoginQueueWait`
   in `appsettings.json` and the README.
+- M1 round 6: security reviewer **CHANGES REQUIRED** (no BLOCKER; re-probed on real Kestrel and SQL Server: guess budget exactly 5 answered under 40 to 200 parallel guesses, a
+  discarded correct guess against a stale hash no longer visible by latency (+46 ms before, 0 now), upgrade writes only the hash and the concurrency stamp, the stamp bump adds no
+  denial of service, state all-or-nothing under thousands of aborts, 62 regression checks pass) with one MAJOR: aborts still ended as Error logs or 500s in three ways: the
+  JwtBearer handler logged a cancelled session check at Error (about 16% of aborted authenticated reads, about 40 Error lines per second from one signed-in user), EF Core's
+  transaction category logged "An error occurred using a transaction" (aborted admin transactions), and `DbCancellation` missed two shapes (a server-raised error 3980 and a bare
+  `InvalidOperationException("Operation cancelled by user.")`, 49 aborted requests ended as 500). MINOR: after a hash-cost increase an account not yet upgraded verifies faster than
+  the new-cost dummy; the first unknown-email request paid for the dummy. Independent reviewer **CHANGES REQUIRED** with no production bug and one MAJOR: the tests for "a real database
+  fault stays an error" used a fake exception, so the `SqlException` branch had no negative test (mutating it to "any SqlException" kept all tests green); MINOR: the 409 mapping of
+  a lost role-change race and the stamp on the success reset and the upgrade were untested, "one column" wording, "server errors are positive" claim false, plan A1 and the summary
+  overclaims, README, timing guard on the edge.
+  **Fixed for round 7:** the session check ignores the client's cancellation; the EF transaction category is silenced like `Update` and `Command`; `DbCancellation` accepts exactly the
+  observed cancellation shapes (client-side number 0 below class 20, server error 3980, the bare InvalidOperationException) and rejects deadlocks, timeouts, kills, outages and lone severe
+  errors (unit tests build real `SqlException` objects, plus real SQL Server tests: a blocked save, a blocked transaction and a blocked authenticated read are cancelled quietly, a real
+  lock timeout 1222 coinciding with an abort stays a 500 with an Error); a role change that really loses a race (an EF interceptor changes the stamp inside the transaction) answers 409
+  and audits nothing; a stale-write test per write (failure count, success reset, upgrade); the dummy hash is made when the host starts and a failure is not cached; the docs name the idle
+  versus contended timing, the hash-cost window, the abort shapes and the per-process scope.
