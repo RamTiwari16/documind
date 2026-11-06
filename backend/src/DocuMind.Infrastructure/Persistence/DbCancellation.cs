@@ -7,10 +7,14 @@ namespace DocuMind.Infrastructure.Persistence;
 /// all found by probing real aborts: an <see cref="OperationCanceledException"/>; a <see cref="SqlException"/> whose errors are
 /// all client-side cancellation errors (number 0, class below 20: "A severe error occurred on the current command ... Operation
 /// cancelled by user") or error 3980 that the SERVER raises when the batch is aborted by the client's attention signal; and a
-/// bare <see cref="InvalidOperationException"/> with SqlClient's "Operation cancelled by user" text, thrown from some read paths.
+/// bare <see cref="InvalidOperationException"/> whose whole message is SqlClient's "Operation cancelled by user", thrown from some
+/// read paths (an exact match, so text that merely mentions it does not count; SqlClient's messages are localised, so on another
+/// UI culture this one shape is not recognised and falls back to an ordinary error log, which is the safe direction).
 /// EF Core wraps these in a DbUpdateException or an InvalidOperationException ("likely due to a transient failure"), so the chain
 /// is searched. A deadlock, a timeout, an unreachable server, a killed session (error 596, class 21) or an outage is none of these
 /// and stays an error. The caller must also know the request really was aborted; that is what makes the text and number checks safe.
+/// Known soft spots (ADR-002): a client-side number-0 error of another kind (an authentication failure, say) that coincides with an
+/// abort would be filed as a cancellation and logged at Debug, and a cancel that lands just before a real fault can mask it.
 /// </summary>
 public static class DbCancellation
 {
@@ -35,7 +39,7 @@ public static class DbCancellation
                 return true;
             }
 
-            if (current is InvalidOperationException && current.Message.Contains(SqlClientCancelText, StringComparison.Ordinal))
+            if (current is InvalidOperationException && current.Message.TrimEnd('.') == SqlClientCancelText)
             {
                 return true;
             }

@@ -113,6 +113,14 @@ public class DbCancellationTests
     }
 
     [Fact]
+    public void Text_that_merely_mentions_the_cancellation_message_is_not_a_cancellation()
+    {
+        // The bare-exception shape is matched on the WHOLE message, so unrelated text that happens to contain it does not count.
+        DbCancellation.IsClientCancellation(new InvalidOperationException("The user wrote: Operation cancelled by user, please retry")).ShouldBeFalse();
+        DbCancellation.IsClientCancellation(new InvalidOperationException("Operation cancelled by user is what the report says")).ShouldBeFalse();
+    }
+
+    [Fact]
     public void Plain_exceptions_that_are_not_cancellations_are_not_cancellations()
     {
         DbCancellation.IsClientCancellation(new InvalidOperationException("a real bug")).ShouldBeFalse();

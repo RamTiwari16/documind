@@ -4,6 +4,7 @@ using DocuMind.Application.Identity;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
 using DocuMind.Infrastructure.Identity;
+using DocuMind.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -72,13 +73,25 @@ internal static class BearerSetup
                     var principal = context.Principal;
                     var validator = context.HttpContext.RequestServices.GetRequiredService<ISessionValidator>();
 
-                    // CancellationToken.None on purpose: this is one primary-key read. Cancelling it when the client goes away
-                    // made the exception surface INSIDE the JwtBearer handler, which logs it at Error before any exception handler
-                    // can call it a client abort, so any signed-in user could write Error lines at will by closing connections.
-                    var stillValid =
-                        Guid.TryParse(principal?.FindFirstValue("sub"), out var userId) &&
-                        principal?.FindFirstValue(JwtAccessTokenService.SecurityStampClaim) is { Length: > 0 } stamp &&
-                        await validator.IsCurrentAsync(userId, stamp, CancellationToken.None);
+                    // The read stays cancellable, so a client that goes away frees its database connection at once (an abandoned
+                    // check that cannot be cancelled keeps its pooled connection until the read finishes, and during a database stall
+                    // a burst of abandoned requests drains the pool). But the cancellation must not escape this event: an exception
+                    // inside the JwtBearer handler is logged by JwtBearer at Error before any exception handler can call it a client
+                    // abort, so any signed-in user could write Error lines at will by closing connections. It is caught here, and
+                    // only when the request really was aborted and the exception really is a cancellation; nobody reads the answer.
+                    bool stillValid;
+                    try
+                    {
+                        stillValid =
+                            Guid.TryParse(principal?.FindFirstValue("sub"), out var userId) &&
+                            principal?.FindFirstValue(JwtAccessTokenService.SecurityStampClaim) is { Length: > 0 } stamp &&
+                            await validator.IsCurrentAsync(userId, stamp, context.HttpContext.RequestAborted);
+                    }
+                    catch (Exception exception) when (context.HttpContext.RequestAborted.IsCancellationRequested
+                                                      && DbCancellation.IsClientCancellation(exception))
+                    {
+                        stillValid = false;
+                    }
 
                     if (!stillValid)
                     {

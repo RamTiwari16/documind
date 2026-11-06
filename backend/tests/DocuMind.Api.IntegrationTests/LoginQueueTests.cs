@@ -211,14 +211,6 @@ public class PasswordUpgradeTests(CountingHasherApiFactory factory) : IClassFixt
     }
 
     [SqlServerFact]
-    public void The_dummy_hash_is_made_when_the_host_starts_not_inside_a_request()
-    {
-        factory.NewClient(); // starts the host
-
-        factory.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<DummyPasswordHashWarmUp>().ShouldHaveSingleItem();
-    }
-
-    [SqlServerFact]
     public async Task A_wrong_password_never_upgrades_the_hash()
     {
         var (client, user, password) = await NewUserAsync();
@@ -359,6 +351,25 @@ public class StaleWriteTests(CountingHasherApiFactory factory) : IClassFixture<C
     }
 }
 
+/// <summary>
+/// The dummy hash is made when the host starts, not by the first request that needs it. Its own class (so its own host): in a
+/// shared host an earlier test could already have made the hash lazily and this test would pass without proving anything.
+/// </summary>
+public class DummyHashStartupTests(CountingHasherApiFactory factory) : IClassFixture<CountingHasherApiFactory>
+{
+    [SqlServerFact]
+    public async Task The_first_unknown_email_login_after_start_up_makes_no_hash_of_its_own()
+    {
+        var client = factory.NewClient(); // starts the host: the warm-up has made the dummy hash, the seeder has made its own
+        var before = factory.Hasher.HashCalls;
+
+        var response = await client.LoginAsync($"ghost-{Guid.NewGuid():N}@documind.test", "Wrong-Passw0rd-1");
+
+        response.Response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        factory.Hasher.HashCalls.ShouldBe(before, "the request had to make the dummy hash itself: the start-up warm-up did not");
+    }
+}
+
 /// <summary>The timing equaliser must cost what a real check costs, whatever the hasher is configured to cost.</summary>
 public class DummyPasswordHashTests
 {
@@ -394,10 +405,11 @@ public class DummyPasswordHashTests
         var dummy = new DummyPasswordHash(provider.GetRequiredService<IServiceScopeFactory>());
 
         await new DummyPasswordHashWarmUp(dummy).StartAsync(CancellationToken.None);
-        _ = dummy.Value;
-        _ = dummy.Value;
 
-        hasher.HashCalls.ShouldBe(1); // made by the warm-up, never again
+        hasher.HashCalls.ShouldBe(1); // made BY THE WARM-UP itself: nobody has asked for the value yet
+        _ = dummy.Value;
+        _ = dummy.Value;
+        hasher.HashCalls.ShouldBe(1); // and never again
     }
 
     private sealed class FlakyHasher : IPasswordHasher<ApplicationUser>

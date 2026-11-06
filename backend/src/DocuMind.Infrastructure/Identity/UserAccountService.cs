@@ -30,7 +30,7 @@ public sealed class UserAccountService(
     /// Every attempt spends the same expensive work (one password hash) and a similar amount of database work, then only the
     /// cheap bookkeeping takes turns. The paths are NOT identical (a locked account runs 3 statements and writes nothing, an
     /// unknown email 5, an open account 5 with a correct password or 6 with a wrong one, plus its turn), which leaves a measured
-    /// residual of about 10 ms for a simultaneous pair on an idle machine (more under CPU contention) and a few milliseconds
+    /// residual of about 10 to 16 ms for a simultaneous pair on an idle machine (more under CPU contention) and a few milliseconds
     /// sequentially; that residual is accepted (ADR-002). The order matters for what an observer can learn:
     /// <list type="number">
     /// <item>A locked account is refused at once, without queueing (a dummy hash is burned so it costs what a real check does).</item>

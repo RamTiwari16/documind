@@ -47,7 +47,8 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    count reaches five (all right-hand sides read the old row, so count and lock cannot disagree). If the lock was set while the
    attempt was hashing, its result is discarded and it is refused as locked, even when the password was right.
    So the fifth failure sets the lock before the sixth attempt can act: **at most five guesses get an answer per lock cycle
-   however many requests arrive together** (the others are hashed but their outcome is never used or revealed), a burst of
+   in one API process (five per instance when several run, see Scope below), however many requests arrive together** (the
+   others are hashed but their outcome is never used or revealed), a burst of
    parallel *correct* logins is served one by one (all succeed, nobody is locked), and a refused attempt never starts a
    lock-out. Nothing is reserved in advance, so a request that is cancelled or crashes mid-flight leaves no half-used slot. Once
    an attempt has read the lock at its turn, the bookkeeping that follows, and the audit row that records it, ignore the request's
@@ -77,7 +78,7 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    or 6 (wrong password) plus its turn. That is the source of a small, measured, **accepted** residual. On a quiet machine,
    sequential medians over 300 interleaved samples were 83.8 ms (real account), 79.5 ms (unknown) and 76.0 ms (locked), a
    spread of about 8 ms (it was about 30 ms before the decoy work); a simultaneous pair measured 85 / 78 / 75 ms and 91 / 81 / 79
-   ms in two quiet runs, and a spread of 13 to 16 ms in the guard test on a development machine (it was 154 to 168 ms against 79
+   ms in two quiet runs, and a spread of 13 to 16 ms in the guard test on a development machine (about 10 to 16 ms in all; it was 154 to 168 ms against 79
    to 88 ms when the hash ran inside the gate). The extra is the second attempt's few-millisecond turn plus noise. An attacker
    close to the server who sends many pairs could in principle use it, slowly: one real open account yields about two such
    samples per lock cycle, and the per-address rate limit allows ten logins a minute. Over a networked, TLS database (the compose
@@ -92,7 +93,7 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    within max(35% of their median, 40 ms), retries the whole measurement once, and runs alone (an xUnit collection with
    parallelism disabled). It is a relative comparison, so it holds on slow hardware (on a single-core machine the pair
    serialises for all three cases alike). It would catch the held-gate design (+90%) but not a regression of a few tens of
-   milliseconds. It is on the edge on a normal development machine (spreads of 13 to 16 ms against 40 allowed, one first attempt
+   milliseconds. Its margin on a normal development machine is moderate (spreads of 13 to 16 ms against 40 allowed, one first attempt
    that needed its retry) and on a CPU-saturated machine it can fail for real (the contended-load gap above showing itself, not
    noise): a failure means "re-run on a quiet machine", and a repeated failure there is a regression.
 
@@ -122,14 +123,27 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    `ClientAbortedExceptionHandler` answers such a cancellation quietly (label 499, Debug log with no exception content) but only
    when the request really was aborted, looking through the wrappers (`DbCancellation`). Any other fault stays an error even if it
    coincides with an abort: a killed session (596, class 21), a timeout, an unreachable server and a lock timeout (1222) are not
-   cancellations, and a deadlock becomes a 409 with a Warning through `ConflictExceptionHandler`. Two more places used to turn an
-   abort into an Error log and are fixed: the JwtBearer handler (the session check on every authenticated request ignores the
-   client's cancellation, one primary-key read, so a signed-in user can no longer write Error lines by closing connections) and EF
-   Core's own "An error occurred using a transaction" line (its category is silenced like `Update` and `Command`; a real failure
-   still surfaces as the exception). Tests cancel a real save, a real transaction and a real authenticated read blocked on a table
-   lock inside SQL Server, and a real SQL Server fault (error 1222) that coincides with an abort stays a 500 with an Error.
-   One residual race: if a cancel lands just before a real fault of another kind, the error list is only the cancellation and the
-   fault is reported as one; an attacker cannot cause the fault.
+   cancellations, and a deadlock becomes a 409 with a Warning through `ConflictExceptionHandler` (when the victim was a read
+   query EF Core's own Query category may add an Error line; only an Admin race can trigger that). Two more places used to turn an
+   abort into an Error log and are fixed: the JwtBearer handler and EF Core's own "An error occurred using a transaction" line
+   (its category is silenced like `Update` and `Command`; a real failure still surfaces as the exception and is logged where it is
+   handled). The session check on every authenticated request is a database read of the user's row inside the JwtBearer
+   handler, and an exception escaping that handler is logged by JwtBearer at Error before any exception handler can classify
+   it. The read stays cancellable (a client that goes away frees its pooled connection at once: an abandoned check that cannot
+   be cancelled keeps the connection until the row is free, so during a database stall a burst of abandoned requests drains the
+   pool and other users' requests fail, measured 201 of 300 as 500), and the cancellation is caught INSIDE the event, only when the
+   request really was aborted and the exception really is a cancellation; the log then records the aborted request as a 401, not
+   a 499. Tests cancel a real save, a real transaction and a real authenticated read blocked inside SQL Server, prove that
+   abandoned checks stuck on one user's row do not starve another user's requests (a pool of 6), and prove that a real SQL Server
+   fault (error 1222) raised after the client had gone stays a 500 with an Error.
+   Soft spots, accepted: a cancel that lands just before a real fault of another kind leaves an error list that is only the
+   cancellation, so the fault is reported as one (an attacker cannot cause the fault); a client-side number-0 error of another kind
+   (an authentication failure, say) that coincides with an abort would be filed as a cancellation and logged at Debug; and SqlClient's
+   messages are localised, so on a non-English UI culture the bare-exception shape (matched on its whole English text) is not
+   recognised and falls back to an ordinary Error log, which is the safe direction. Aborted heavy ADMIN list reads
+   (`/api/admin/users`, `/api/admin/audit`) sometimes ran about 25 s on LocalDB because SQL Server queued them for a memory grant
+   and did not interrupt the wait; this is pre-existing, admin-only and was not seen for ordinary reads. It is recorded as a known
+   gap to re-check on a TCP SQL Server (`PROGRESS.md`).
 
    **Accepted trade-off and break-glass.** The lock-out is per account, so anyone who knows an email can keep password sign-in
    locked for it with five requests per fifteen minutes (the per-address login limit does NOT prevent this: it allows ten per
