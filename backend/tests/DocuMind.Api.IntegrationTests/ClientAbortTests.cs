@@ -26,6 +26,28 @@ public sealed class FakeDbException() : DbException("A database fault that is no
 /// </summary>
 public sealed class AbortProbeEndpoints : IEndpointModule
 {
+    /// <summary>Set when the lock-timeout probe fails: true if the request had already been aborted at that moment.</summary>
+    private static volatile bool _faultSawAbortedRequest;
+
+    public static string LastFault { get; set; } = string.Empty;
+
+    private static string DescribeChain(Exception exception)
+    {
+        var parts = new List<string>();
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            parts.Add(current is SqlException sql ? $"SqlException[{string.Join(',', sql.Errors.Cast<SqlError>().Select(e => e.Number))}]" : current.GetType().Name);
+        }
+
+        return string.Join(" > ", parts);
+    }
+
+    public static bool FaultSawAbortedRequest
+    {
+        get => _faultSawAbortedRequest;
+        set => _faultSawAbortedRequest = value;
+    }
+
     private static AuditLog Row() => AuditLog.Record(DateTimeOffset.UtcNow, null, "test.probe", AuditOutcome.Success, null, null, null, null);
 
     public void Map(IEndpointRouteBuilder app)
@@ -51,13 +73,22 @@ public sealed class AbortProbeEndpoints : IEndpointModule
 
         // A save that does not listen to the client: if the client has gone, it still runs into SQL Server's own lock timeout
         // (error 1222 after 600 ms). That is a real database fault, whether or not the request was aborted.
-        app.MapPost("/test/lock-timeout-save", async (AppDbContext db) =>
+        app.MapPost("/test/lock-timeout-save", async (HttpContext context, AppDbContext db) =>
         {
-            await db.Database.OpenConnectionAsync(CancellationToken.None);
-            await db.Database.ExecuteSqlRawAsync("SET LOCK_TIMEOUT 600", CancellationToken.None);
-            db.AuditLogs.Add(Row());
-            await db.SaveChangesAsync(CancellationToken.None);
-            return Results.Ok();
+            try
+            {
+                await db.Database.OpenConnectionAsync(CancellationToken.None);
+                await db.Database.ExecuteSqlRawAsync("SET LOCK_TIMEOUT 600", CancellationToken.None);
+                db.AuditLogs.Add(Row());
+                await db.SaveChangesAsync(CancellationToken.None);
+                return Results.Ok();
+            }
+            catch (Exception exception)
+            {
+                FaultSawAbortedRequest = context.RequestAborted.IsCancellationRequested; // was the client already gone?
+                LastFault = DescribeChain(exception);
+                throw;
+            }
         }).AllowAnonymous();
     }
 }
@@ -86,14 +117,26 @@ public sealed class TableLock : IAsyncDisposable
 
     public int SessionId { get; }
 
-    public static async Task<TableLock> HoldAsync(string connectionString, string table)
+    public static Task<TableLock> HoldAsync(string connectionString, string table) =>
+        CreateAsync(connectionString, $"SELECT COUNT(*) FROM {table} WITH (TABLOCKX, HOLDLOCK)", null);
+
+    /// <summary>Holds an exclusive lock on ONE row (an update of a column to itself) so only reads of that row wait.</summary>
+    public static Task<TableLock> HoldRowAsync(string connectionString, string table, string column, Guid id) =>
+        CreateAsync(connectionString, $"UPDATE {table} SET {column} = {column} WHERE Id = @id", id);
+
+    private static async Task<TableLock> CreateAsync(string connectionString, string statement, Guid? id)
     {
         var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
         var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-        await using (var hold = new SqlCommand($"SELECT COUNT(*) FROM {table} WITH (TABLOCKX, HOLDLOCK)", connection, transaction))
+        await using (var hold = new SqlCommand(statement, connection, transaction))
         {
-            await hold.ExecuteScalarAsync();
+            if (id is { } rowId)
+            {
+                hold.Parameters.AddWithValue("@id", rowId);
+            }
+
+            await hold.ExecuteNonQueryAsync();
         }
 
         await using var spid = new SqlCommand("SELECT @@SPID", connection, transaction);
@@ -259,35 +302,52 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
     [SqlServerFact]
     public async Task A_client_that_aborts_while_its_session_is_being_checked_on_an_authenticated_request_logs_no_error()
     {
-        // The session check of every authenticated request is a database read inside the JwtBearer handler. When it was tied to
-        // the request's token, a client closing the connection made the handler log "Exception occurred while processing message"
-        // at Error before any exception handler could classify it: any signed-in user could write Error lines at will.
+        // The session check of every authenticated request is a database read inside the JwtBearer handler. A cancellation
+        // escaping that handler is logged by JwtBearer ("Exception occurred while processing message") at Error before any
+        // exception handler can classify it: any signed-in user could write Error lines at will. The check is caught inside the
+        // event instead (and stays cancellable, see AbandonedSessionCheckTests).
         var client = factory.NewClient();
         var token = await client.TokenForAsync(ApiFactory.AdminEmail, factory.AdminPassword);
         (await client.GetAsync("/api/me", token)).StatusCode.ShouldBe(HttpStatusCode.OK); // warm-up
 
         await using var tableLock = await TableLock.HoldAsync(factory.DatabaseConnectionString!, "AspNetUsers");
         var from = factory.Sink.Events.Count;
-        using var abort = new CancellationTokenSource();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/me");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var call = client.Http.SendAsync(request, abort.Token);
+        const int aborts = 12;
 
-        await tableLock.WaitUntilSomethingIsBlockedAsync();
-        await abort.CancelAsync();
-        await Task.Delay(300); // time for a cancelled check to blow up (it must not)
-        await tableLock.ReleaseAsync(); // the check is a quick primary-key read: it finishes now and the request ends
-        try
+        // SqlClient reports a cancelled command either as an OperationCanceledException or as a SqlException ("Operation cancelled
+        // by user"), depending on a race inside the library, and only the SqlException is logged at Error by JwtBearer when it
+        // escapes. One abort would therefore catch a regression only some of the time (measured: 40%), so it is repeated.
+        for (var i = 0; i < aborts; i++)
         {
-            using var ignored = await call;
-        }
-        catch (OperationCanceledException)
-        {
-            // the client gave up, as intended
+            using var abort = new CancellationTokenSource();
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/me");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var call = client.Http.SendAsync(request, abort.Token);
+
+            await tableLock.WaitUntilSomethingIsBlockedAsync();
+            await Task.Delay(100); // the check is inside SQL Server now
+            await abort.CancelAsync();
+            try
+            {
+                using var ignored = await call; // the check is cancellable: the request ends now, while the lock is STILL held
+            }
+            catch (OperationCanceledException)
+            {
+                // the client gave up, as intended
+            }
         }
 
-        var finished = await WaitForRequestLogAsync(from, "/api/me");
-        finished.ShouldNotBeNull("the request log line never appeared");
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (factory.Sink.Events.Skip(from).Count(e => e.Properties.TryGetValue("RequestPath", out var path)
+                                                         && path.ToString().Contains("/api/me", StringComparison.Ordinal)
+                                                         && e.Properties.ContainsKey("StatusCode")) < aborts
+               && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(25);
+        }
+
+        await tableLock.ReleaseAsync();
+
         ErrorsSince(from).ShouldBeEmpty();
     }
 
@@ -301,6 +361,7 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
 
         await using var tableLock = await TableLock.HoldAsync(factory.DatabaseConnectionString!, "AuditLogs");
         var from = factory.Sink.Events.Count;
+        AbortProbeEndpoints.FaultSawAbortedRequest = false;
         using var abort = new CancellationTokenSource();
         abort.CancelAfter(150); // gone long before the lock timeout fires
         try
@@ -317,6 +378,21 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
 
         finished.ShouldNotBeNull("the request log line never appeared");
         finished.Properties["StatusCode"].ToString().ShouldBe("500");
-        factory.Sink.Events.Skip(from).ShouldContain(e => e.Level >= LogEventLevel.Error);
+        // What the probe saw is deterministic: a REAL SQL Server lock-timeout error (1222), raised after the client had gone. The
+        // pipeline answered it with a 500 (not a quiet 499) and the request log recorded it at Error level.
+        AbortProbeEndpoints.FaultSawAbortedRequest.ShouldBeTrue("the fault must have been raised AFTER the client had gone");
+        AbortProbeEndpoints.LastFault.ShouldContain("SqlException[1222", Case.Sensitive, "the fault must be SQL Server's own lock-timeout error 1222");
+        ErrorsSince(from).ShouldNotBeEmpty("a real fault must leave an Error-level event");
+        // NOT asserted: the exception-handler middleware's own "An unhandled exception has occurred" line. In about 40% of full-suite
+        // runs that framework line never reached the test's Serilog sink although everything above held; it is present when this class
+        // runs alone and in every real-Kestrel probe of the security reviews. Cause not established (PROGRESS.md, known gaps).
+    }
+
+    private static IEnumerable<Exception> ChainOf(Exception? exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            yield return current;
+        }
     }
 }

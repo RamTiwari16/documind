@@ -33,6 +33,11 @@ installed.
    "does not start". Serilog's request logging is wired to the host's own logger so tests that capture logs do not see each
    other's events.
 
+Note on lock behaviour: a database created by EF Core's own `MigrateOnStartup` (the SQL Server provider issues
+`READ_COMMITTED_SNAPSHOT ON`) behaves differently from the throw-away test databases and from the compose database (a plain
+`CREATE DATABASE`, snapshot isolation off): with snapshot isolation on, readers do not wait for writers' row locks. The tests that
+hold a lock from a second connection (client-abort tests) rely on it being off, which is how the test databases are created.
+
 ## Consequences
 
 - A change that breaks a migration, an index or a concurrency rule fails here, not in production.
