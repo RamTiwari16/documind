@@ -28,7 +28,14 @@ jobs:
       - run: dotnet restore
       - run: dotnet build --no-restore -c Release
       - run: dotnet format --verify-no-changes --no-restore
-      - run: dotnet test --no-build -c Release --collect:"XPlat Code Coverage" --results-directory ./TestResults
+      - name: Known-vulnerable NuGet packages (direct and transitive)
+        run: |
+          dotnet list package --vulnerable --include-transitive 2>&1 | tee vulnerable.txt
+          if grep -q "has the following vulnerable packages" vulnerable.txt; then echo "vulnerable packages found"; exit 1; fi
+      - name: Tests (the integration tests start a real SQL Server with Testcontainers; a missing one FAILS the run)
+        env:
+          DOCUMIND_REQUIRE_SQLSERVER: "1"
+        run: dotnet test --no-build -c Release --collect:"XPlat Code Coverage" --results-directory ./TestResults
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -50,6 +57,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: ai-service/uv.lock
       - run: uv sync --frozen
+      - name: Known-vulnerable Python packages
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --format requirements-txt > requirements.audit.txt
+          uvx pip-audit==2.10.1 -r requirements.audit.txt --no-deps --disable-pip
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy app
@@ -70,9 +81,24 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - name: Known-vulnerable npm packages (high and critical fail the build; moderate dev-tooling advisories are tracked in PROGRESS.md)
+        run: npm audit --audit-level=high
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  # Secrets must never be committed (spec 2). Scans the full history of the branch.
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The gitleaks CLI is MIT. The GitHub Action wrapper is not (organisations need a licence key), so run the official
+      # container image, pinned by tag, instead.
+      - name: gitleaks (full history, findings redacted)
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 detect --source /repo --redact --no-banner --exit-code 1
 
   # The Compose file and Dockerfiles cannot be exercised on every dev machine (Docker Desktop is optional locally),
   # so CI is their gate: validate, build every image, start the stack and smoke-test the security properties.
@@ -90,6 +116,11 @@ jobs:
           RABBITMQ_DEFAULT_PASS=$(openssl rand -hex 16)
           INTERNAL_API_KEY=$(openssl rand -hex 32)
           QDRANT_API_KEY=$(openssl rand -hex 32)
+          MSSQL_APP_PASSWORD=Aa1!$(openssl rand -hex 12)
+          JWT_SIGNING_KEY=$(openssl rand -hex 32)
+          SEED_ADMIN_PASSWORD=Aa1-$(openssl rand -hex 12)
+          SEED_MANAGER_PASSWORD=Aa1-$(openssl rand -hex 12)
+          SEED_VIEWER_PASSWORD=Aa1-$(openssl rand -hex 12)
           EOF
           cp ai-service/.env.example ai-service/.env
       - name: Compose must refuse to start with the empty example secrets
@@ -98,7 +129,7 @@ jobs:
           cp docker-compose.yml empty/ && cp .env.example empty/.env && cp ai-service/.env.example empty/ai-service/.env
           if out="$(cd empty && docker compose config --quiet 2>&1)"; then echo "compose accepted empty secrets"; exit 1; fi
           # refused because of an empty secret (compose reports one of them), not because of some other error
-          echo "$out" | grep -qE "MSSQL_SA_PASSWORD|RABBITMQ_DEFAULT_PASS|INTERNAL_API_KEY|QDRANT_API_KEY"
+          echo "$out" | grep -qE "MSSQL_SA_PASSWORD|MSSQL_APP_PASSWORD|JWT_SIGNING_KEY|SEED_[A-Z]+_PASSWORD|RABBITMQ_DEFAULT_PASS|INTERNAL_API_KEY|QDRANT_API_KEY"
       - name: Validate the Compose file (with and without the Ollama profile)
         run: |
           docker compose config --quiet
@@ -117,13 +148,14 @@ jobs:
           retry() { curl -fsS --retry 20 --retry-delay 3 --retry-all-errors "$@"; }
           retry http://127.0.0.1:5080/health
           retry -o /dev/null http://127.0.0.1:4200/
-          # nginx must proxy /api to the .NET API (404 comes from the API, a 502 would mean the proxy is broken)
+          # nginx must proxy /api to the .NET API. The API is default-deny, so even an unknown route answers 401 to an
+          # anonymous caller: a 401 proves the API answered (a 502/504 means the proxy is broken, a 404 would come from nginx).
           for _ in $(seq 1 20); do
             code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4200/api/does-not-exist)"
-            test "$code" = 404 && break
+            test "$code" = 401 && break
             sleep 3
           done
-          test "$code" = 404
+          test "$code" = 401
           # Qdrant must reject calls without its API key
           code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6333/collections)"
           test "$code" = 401 -o "$code" = 403
@@ -138,6 +170,35 @@ jobs:
           else:
               raise SystemExit("unauthenticated request was accepted")
           PY
+      - name: Auth smoke test (real SQL Server, real migrations, through nginx)
+        run: |
+          set -eu
+          set -a; . ./.env; set +a
+          base=http://127.0.0.1:4200
+          # nothing is open by default
+          test "$(curl -s -o /dev/null -w '%{http_code}' $base/api/me)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' $base/api/folders)" = 401
+          # wrong password
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST $base/api/auth/login -H 'Content-Type: application/json' -d '{"email":"admin@documind.local","password":"wrong"}')" = 401
+          login() { curl -sS -D "$2.headers" -X POST $base/api/auth/login -H 'Content-Type: application/json' -d "{\"email\":\"$1@documind.local\",\"password\":\"$3\"}" -o "$2.body" -w '%{http_code}'; }
+          test "$(login admin admin "$SEED_ADMIN_PASSWORD")" = 200
+          test "$(login viewer viewer "$SEED_VIEWER_PASSWORD")" = 200
+          # the refresh token is an HttpOnly + Secure + SameSite=Strict cookie and NOT in the body
+          grep -i '^set-cookie: documind_refresh=' admin.headers | grep -qi 'httponly'
+          grep -i '^set-cookie: documind_refresh=' admin.headers | grep -qi 'secure'
+          grep -i '^set-cookie: documind_refresh=' admin.headers | grep -qi 'samesite=strict'
+          ! grep -qi 'refresh' admin.body
+          admin_token="$(jq -r .accessToken admin.body)"; viewer_token="$(jq -r .accessToken viewer.body)"
+          # RBAC end to end: the Admin may list users and read the audit log, the Viewer may not
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $admin_token" $base/api/admin/users)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $admin_token" $base/api/admin/audit)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $viewer_token" $base/api/admin/users)" = 403
+          # the Viewer sees only the folders it was granted
+          test "$(curl -s -H "Authorization: Bearer $viewer_token" $base/api/folders | jq -r '[.[].name] | join(",")')" = "Public Circulars"
+          # the API sets its own security headers (it is also published directly on 127.0.0.1:5080)
+          curl -sSI http://127.0.0.1:5080/health | grep -qi '^x-content-type-options: nosniff'
+          # the API is not reachable as sa and the database login is least-privilege
+          docker compose exec -T sqlserver /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DocuMind -h -1 -W             -Q "SET NOCOUNT ON; EXECUTE AS LOGIN='documind_app'; SELECT IS_SRVROLEMEMBER('sysadmin');" | grep -qx 0
       - name: Show logs on failure
         if: failure()
         run: docker compose logs --no-color --tail 200

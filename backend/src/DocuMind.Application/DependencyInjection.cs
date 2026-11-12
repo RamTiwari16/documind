@@ -1,34 +1,53 @@
 using System.Reflection;
 using DocuMind.Application.Abstractions.Messaging;
+using DocuMind.Application.Abstractions.Pipeline;
+using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DocuMind.Application;
 
 public static class DependencyInjection
 {
-    private static readonly Type[] HandlerInterfaces =
-    [
-        typeof(ICommandHandler<>),
-        typeof(ICommandHandler<,>),
-        typeof(IQueryHandler<,>),
-    ];
+    // Handler interface -> the decorator that adds authorization and validation in front of it.
+    private static readonly Dictionary<Type, Type> Guards = new()
+    {
+        [typeof(ICommandHandler<>)] = typeof(GuardedCommandHandler<>),
+        [typeof(ICommandHandler<,>)] = typeof(GuardedCommandHandler<,>),
+        [typeof(IQueryHandler<,>)] = typeof(GuardedQueryHandler<,>),
+    };
 
     public static IServiceCollection AddApplication(this IServiceCollection services) =>
         services.AddHandlersFromAssembly(typeof(DependencyInjection).Assembly);
 
+    /// <summary>
+    /// Registers every handler behind its interface, wrapped in the authorization + validation decorator, and every
+    /// FluentValidation validator. Callers must also register <c>ICurrentUser</c>.
+    /// </summary>
     public static IServiceCollection AddHandlersFromAssembly(this IServiceCollection services, Assembly assembly)
     {
-        var handlerTypes = assembly.GetTypes()
-            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false });
+        var concreteTypes = assembly.GetTypes()
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
+            .ToArray();
 
-        foreach (var handlerType in handlerTypes)
+        foreach (var type in concreteTypes)
         {
-            var serviceTypes = handlerType.GetInterfaces()
-                .Where(i => i.IsGenericType && HandlerInterfaces.Contains(i.GetGenericTypeDefinition()));
+            var handlerInterfaces = type.GetInterfaces()
+                .Where(i => i.IsGenericType && Guards.ContainsKey(i.GetGenericTypeDefinition()))
+                .ToArray();
 
-            foreach (var serviceType in serviceTypes)
+            foreach (var serviceType in handlerInterfaces)
             {
-                services.AddScoped(serviceType, handlerType);
+                var concrete = type;
+                var guard = Guards[serviceType.GetGenericTypeDefinition()].MakeGenericType(serviceType.GetGenericArguments());
+                // The concrete handler is built here and is NOT registered as a service, so nothing can inject it and skip the guard.
+                services.AddScoped(serviceType, provider =>
+                    ActivatorUtilities.CreateInstance(provider, guard, ActivatorUtilities.CreateInstance(provider, concrete)));
+            }
+
+            foreach (var validatorInterface in type.GetInterfaces()
+                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IValidator<>)))
+            {
+                services.AddScoped(validatorInterface, type);
             }
         }
 

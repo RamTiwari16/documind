@@ -1,5 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
+  <PropertyGroup>
+    <!-- `dotnet user-secrets` store for local development: ConnectionStrings:Default, Jwt:SigningKey, Seed:* passwords. -->
+    <UserSecretsId>afa20c11-1afc-414f-8766-13184eaf767f</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DocuMind.Api.IntegrationTests" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\DocuMind.Application\DocuMind.Application.csproj" />
     <ProjectReference Include="..\DocuMind.Infrastructure\DocuMind.Infrastructure.csproj" />
@@ -8,6 +17,12 @@
   <ItemGroup>
     <PackageReference Include="Serilog.AspNetCore" />
     <PackageReference Include="Serilog.Formatting.Compact" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <!-- Design-time only: `dotnet ef` needs the startup project to reference it. Never flows to consumers. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
   </ItemGroup>
 
 </Project>

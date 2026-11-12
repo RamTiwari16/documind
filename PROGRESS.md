@@ -8,7 +8,7 @@ Wait for "go" before starting the next milestone.
 | # | Milestone | Status | Notes |
 |---|---|---|---|
 | M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
-| M1 | Identity and RBAC | todo | |
+| M1 | Identity and RBAC | **in review** (branch `m1-identity-rbac`) | `docs/plan/M1.md`, ADR-002..006 |
 | M2 | Documents and ingestion | todo | needs Docker Desktop on the dev machine |
 | M3 | Ask with RAG | todo | |
 | M4 | Angular app | todo | |
@@ -22,7 +22,7 @@ Wait for "go" before starting the next milestone.
 |---|---|---|---|
 | 1 | System prompting | M3 | [ ] |
 | 2 | RAG | M2 (ingestion), M3 | [ ] |
-| 3 | RBAC | M1 | [ ] |
+| 3 | RBAC | M1 | [x] |
 | 4 | User context | M5 | [ ] |
 | 5 | Memory management | M5 | [ ] |
 | 6 | Conversation history | M3, M5 | [ ] |
@@ -32,16 +32,16 @@ Wait for "go" before starting the next milestone.
 | 10 | Intent classification | M5 | [ ] |
 | 11 | Context management | M3 (basic), M5 (full) | [ ] |
 | 12 | Response formatting | M4 (rendering), M5 | [ ] |
-| 13 | Authentication | M1 (API), M4 (UI) | [ ] |
-| 14 | Authorization | M1 (API), M4 (UI) | [ ] |
+| 13 | Authentication | M1 (API), M4 (UI) | API [x] · UI [ ] |
+| 14 | Authorization | M1 (API), M4 (UI) | API [x] (the internal key and context token for tools are M6) · UI [ ] |
 | 15 | PII protection | M5 | [ ] |
 | 16 | Prompt injection protection | M2 (ingestion scan), M3 | [ ] |
 | 17 | Fallback handling | M3 | [ ] |
 | 18 | Model routing | M6 | [ ] |
-| 19 | Audit logging | M1 (auth events), M3, M6 | [ ] |
+| 19 | Audit logging | M1 (auth events), M3, M6 | auth + permission events [x] · chat/tool events, retention [ ] |
 | 20 | LLM evaluation | M7 | [ ] |
 
-M0 is scaffolding only, so no component is ticked yet.
+M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14, plus the auth and permission part of 19.
 
 ## Decisions and deviations
 
@@ -64,7 +64,7 @@ M0 is scaffolding only, so no component is ticked yet.
 - Compose: seven networks, one per pair that must talk (`edge`, `data`, `messaging`, `ai`, `llm`, `search`, `ingest`), so
   the AI service is reachable only from the API and its own backends (Qdrant, Ollama); Qdrant requires an API key with
   CORS and telemetry off; our containers drop all capabilities and set `no-new-privileges`; the frontend runs as non-root
-  nginx on 8080; every host port binds to 127.0.0.1. `scripts/check-compose.py` asserts all of this (23 invariants) and
+  nginx on 8080; every host port binds to 127.0.0.1. `scripts/check-compose.py` asserts all of this (32 invariants since M1) and
   CI runs it against `docker compose config`; it was mutation-tested here (extra network, 0.0.0.0 port, missing key).
 - Ollama stays published on `127.0.0.1:11434` because spec 4.1 lists it as a dev port; it is profile-only and has no
   document data.
@@ -76,26 +76,60 @@ M0 is scaffolding only, so no component is ticked yet.
   packages have code. .NET coverage measured in M0: Domain 94.1% lines, Application 100% (target 80%). No .NET/Angular
   coverage gate yet: add thresholds when real code arrives.
 
-## Carried into M1 (from the M0 security review; none can be fixed before the code exists)
+- **M1 (details in ADR-002..006):** HS256 access JWT (15 min) whose `sstamp` claim is checked against the user's security stamp
+  on every request, so role changes and ended sessions apply at once; rotating refresh token (hashed, family, `rowversion`) in an
+  HttpOnly/Secure/SameSite=Strict cookie with an Origin check; lock-out stops new tokens but never ends a live session; Admin has
+  implicit access to all folders, effective write needs Manager + a Write grant, an unreadable folder is a 404 (no existence oracle);
+  every handler is wrapped in an authorization + validation decorator and structural tests enforce it; audit rows are staged and saved
+  with the change; integration tests use a real SQL Server (LocalDB here, Testcontainers in CI), never an in-memory stand-in.
+- M1 additions to the spec's endpoint list (needed by the M4 admin screens, fully tested): `GET /api/folders/{id}` and
+  `GET /api/folders/{id}/permissions`. `GET /api/admin/audit` ships in M1 (spec 4.7) with filters and paging.
+- M1 deviations from the plan text: `FolderPermission` is named `FolderGrant` in code (analyzer CA1711 reserves the suffix); the table is
+  still `FolderPermissions`. `AuditLogs` has a `Details` column (not in spec 4.6) for masked event details; the chat columns
+  (Intent, Model, TemplateVersion, tokens, ...) arrive with M3. Application now references `Microsoft.EntityFrameworkCore` and
+  FluentValidation (the architecture test's allowlist says exactly that). A locked-out user cannot refresh but the refresh family is
+  kept (plan A2 said "cannot refresh", unchanged; revoking the family on lock-out would let anyone end a victim's session).
 
-- Database: create a **least-privilege login** (rights on the DocuMind database only) via an init step. The API must not
-  connect as `sa`. Use a hex-only generated password and trust the SQL Server certificate explicitly instead of
-  `TrustServerCertificate=True`.
-- JWT signing key and seed-user passwords: refuse to start if the key is under 32 bytes or looks like a placeholder; add
-  `${VAR:?}` guards in compose when they are introduced (they were removed from M0 compose rather than defaulted to empty).
-- .NET API: `ForwardedHeaders` trusting only the Docker network, restricted `AllowedHosts`, security headers on the API
-  itself (it is published on 127.0.0.1:5080 without nginx), `Cache-Control: no-store` on auth responses.
-- TLS termination ADR before the first `Secure` cookie (spec 7 requires HTTPS; nginx currently listens on plain HTTP).
-- Python logging: add a masking filter before M3 (nothing logs secrets today; there is no redaction safety net yet).
-- Add `permissions-policy` and the other API response headers together with the API security-headers work above.
-- CI: add gitleaks (secret scan), `npm audit` and `pip-audit` steps in M1, before seed passwords exist. (They do not need
-  Docker, so they are not blocked by the missing local Docker Desktop.)
-- M2: add `qdrant_api_key: SecretStr = Field(min_length=32)` to the AI service `Settings` when the Qdrant adapter lands
-  (compose only enforces non-empty for the Qdrant key, the RabbitMQ password and the SQL Server password).
-- Split the AI worker's settings from the API's: the worker currently needs `INTERNAL_API_KEY` only because both share
-  one `Settings` class. Do it in M2 when the worker config diverges.
+## M0 security carry-over: what M1 did with each item
+
+| Item | Status |
+|---|---|
+| Least-privilege SQL login (not `sa`) | **Done**: `sqlserver-init` + `docker/sqlserver/init.sql` (verified on a real SQL Server engine: `db_owner` of DocuMind only, not sysadmin, idempotent); `check-compose.py` enforces it. The compose stack itself is unrun (no Docker). |
+| Trust the SQL Server certificate explicitly instead of `TrustServerCertificate=True` | **Deferred to M2**: needs a running container to produce and mount a certificate. Today: `Encrypt=True;TrustServerCertificate=True` on the isolated `data` network (api + init job only). |
+| JWT key and seed-password guards, `${VAR:?}` in compose | **Done**: the API refuses to start on a missing, short (< 32 bytes), placeholder or low-entropy key; compose refuses to start without any new secret; seeding rejects policy-breaking passwords without printing them. |
+| `ForwardedHeaders` trusting only the Docker network, restricted `AllowedHosts` | **Done**: forwarded headers trusted only from the frontend's fixed address (`/32`, pinned `edge` subnet); `AllowedHosts` lists named hosts. |
+| Security headers on the API, `no-store` on auth responses, Permissions-Policy | **Done** (all `/api` responses are `no-store`). |
+| TLS termination ADR | **Done**: ADR-004. |
+| Per-route request size limits | **Done**: 64 KB default for `/api` in the API and in nginx (`/api/` and the chat route), overridable per endpoint through request-size metadata; M2 adds an nginx location for the upload with its own 21 MB limit. |
+| Python log masking filter | **Deferred to M3** as the item itself says ("before M3"): no Python code logs secrets today. |
+| gitleaks, `npm audit`, `pip-audit` in CI (+ `dotnet list package --vulnerable`) | **Done** (CI only; `npm audit` and `pip-audit` were run locally and pass at the configured thresholds; gitleaks could not be run locally). 19 *moderate* npm advisories remain in dev tooling (typescript-eslint chain); the CI gate is `high`. |
+| M2: `qdrant_api_key` in `Settings`, split worker settings, `files-data` ownership | Unchanged, still M2. |
 
 ## Known gaps / follow-ups
+
+- **M1, expired refresh-token rows are never purged** (they only accumulate). Add a periodic cleanup when a background-job host exists (M2).
+- **M1, no refresh grace window:** two tabs refreshing at once look like token reuse and sign the user out (ADR-002). The Angular client (M4) must refresh through a single flight.
+- **M1, one query per authenticated request** for the security-stamp check; revisit with caching if M3 streaming makes it hot.
+- **M1, audit retention setting** (component 19) is not built yet; it arrives with the rest of audit in M3. Until then anonymous callers can still add `auth.login_failed` rows at the login rate limit (10 per address per minute); refreshes with unissued tokens write nothing. Authorization denials (403) are not audited and the request log carries no user id, so a denial is only visible as a status code in the log.
+- **M1, no password change / reset, no deactivate, no unlock, no revoke-all-sessions.** The only lever an Admin has after a credential theft is a role change (which rotates the stamp and ends sessions). Seed and Admin-set passwords are permanent, and the `Seed__*Password` values stay in the API container's environment. Schedule: Admin reset-password / unlock / deactivate / revoke-sessions use cases with the M4 admin pages, before M7. Related accepted trade-off: lock-out is per account (ADR-002), so someone who knows an email can keep password sign-in locked for it; existing sessions are unaffected.
+- **M1, a leftover Write grant revives on re-promotion** (ADR-003). Reason it is not fixed: the Identity module must not touch Folders tables; the effect is Admin-only and visible in the permission list.
+- **M1, rate limiting depends on a correct client address** (ADR-004): behind a TLS terminator nginx needs `real_ip` configured, or all clients share one bucket (one abuser could lock everyone out of login). Documented as an operational requirement; not verifiable without a deployment topology.
+- **M1, the runtime SQL login is `db_owner`** (it must migrate at start-up). A compromised API could edit or erase audit rows at SQL level. Longer term: separate migration and runtime logins, and an append-only audit table. The password is substituted textually into `init.sql`, so it must not contain a quote (documented in `.env.example`).
+- **M1, dev databases created before the round-1 fixes must be dropped** (`docker compose down -v`, or drop the DocuMind database / LocalDB test databases): the initial migration was regenerated (new `FamilyStartedAt` column) instead of stacking a second one, because nothing had shipped.
+- **M1, an access token issued just before the 30-day session cap can outlive it by up to 15 minutes** (stateless tokens; ADR-002). Not clamped because the token service does not know the family.
+- **M1, the login gate is per API process** (ADR-002): with several instances the guess budget can exceed five by at most the number of instances. A flood of attempts against one account also delays other attempts on it (each hashes, then queues for a few milliseconds); the per-address rate limit and the lock pre-check bound it, and it is the same per-account denial of service the lock-out itself allows.
+- **M1, login timing residual:** on an idle machine a simultaneous pair differs by about 10 to 16 ms (sequential 4 to 8 ms) between an existing account and an unknown or locked one because the paths run 5 or 6 / 5 / 3 statements. Under CPU contention (API and SQL Server on a busy shared host) the gap measured 100 to 250 ms, and `LoginTimingTests` can then fail for real. Accepted for M1 (ADR-002); possibly wider over a networked TLS SQL Server (compose), which could not be measured without Docker. Remedies if it matters: equal statement counts or a response floor for failed logins (a floor leaks again once the host saturates).
+- **M1, a sustained flood of aborted authenticated reads can still drain the connection pool** (round-8 security review): with about 800 aborted reads per second (60 workers) against one locked user row, on a database with read-committed snapshot off (the compose default), the pool of 100 filled and other users got 500 after the 15 s pool timeout on LocalDB; it recovered at once when the lock was released. A burst of 300 abandoned reads is handled (other users 300 of 300 OK, 0 Error events, in 7 of 7 runs). Not a regression (the previous commit was worse), cause of the slow cancel processing not established (probably single-scheduler LocalDB). It needs a signed-in client and a stalled row, and only login and refresh are rate limited: put a limit or concurrency cap for authenticated endpoints in the M7 threat model and re-check on a TCP SQL Server.
+- **M1, aborted heavy admin reads can stall:** on LocalDB aborted `/api/admin/users` and `/api/admin/audit` list reads sometimes ran about 25 s (SQL Server queued them for a memory grant and did not interrupt the wait) and in one run drained the pool (97 5xx). Pre-existing, admin-only, not seen for ordinary reads. Not caused by M1's changes; the user list also loads the whole `AspNetUsers` row (including the hash) to map profile fields, a narrower projection would shrink the grant. Re-check on a TCP SQL Server; consider a lower command timeout and a narrower projection.
+- **M1, test-code follow-ups (round-9 NITs, none blocking):** `ErrorsSince` and the wait-for-request-log helper are duplicated across `SessionCheckFaultTests`, `ClientAbortTests` and `LogIsolationTests` (move them to a shared `Support` helper); `LogIsolationTests` disposes its second factory without `try/finally`; the drain loop in `AbandonedSessionCheckTests` awaits without a bound (reached only after its 3 s assertion passed); `ErrorsSince(...).ShouldNotBeEmpty()` in `SessionCheckFaultTests` adds nothing beyond the 500 assertion (any 500 already writes an Error request-log line); the properties "an aborted request ends as 401", "a cancellation not from the client stays a fault" and "a fault after the client left stays a 500" are each pinned by exactly one test. With `preserveStaticLogger: true` a stray static `Log.*` call in `src` would be silent (none exists): consider an architecture test that bans the static `Serilog.Log` API. One login returned 500 about 4 s after the database came back from OFFLINE in a security probe (probably a stale pooled connection; not reproduced in two retries on either build).
+- **M1, hash-cost window:** the iteration count is not an operator setting. After a code change that raises it, an account not yet upgraded (it upgrades on its owner's next login) verifies faster than the new-cost dummy hash (measured 88 ms against 206 ms at 300,000 iterations), so such an email can be told apart from an unknown one until then. Accepted (ADR-002).
+- **M1, unverified on a real server:** everything ran on LocalDB over named pipes on one machine; 14 to 17 of about 2,400 aborted admin reads finished only after about 25 s in one mixed run (probably LocalDB stalling under CPU saturation, not reproduced on fresh instances). Re-check against a TCP SQL Server (compose) with real browser aborts and nginx in front.
+- **M1, `UserAccount.IsLockedOut`** is set in a few places and read nowhere in production code (a leftover of the lock-aware refresh design); remove or use it when the Admin unlock lands (M4).
+- **M1, cosmetic:** a refresh cookie longer than 256 characters gets 400 from the validator, not 401 (no information leaks).
+- **M1, cosmetic:** an anonymous POST with `Content-Type: text/plain` gets 401 instead of 415 (default-deny answers first); `POST /api/admin/users` returns a `Location` for a GET-by-id route that does not exist.
+- **M1, Actions are tag-pinned, not SHA-pinned** (unchanged deferral).
+- **M1, OpenAPI/Scalar** are not added yet (the Angular client generator needs them in M4).
+- **M1, unverified here (no Docker):** the `sqlserver-init` service, the pinned `edge` subnet, the compose `depends_on: service_completed_successfully`, Testcontainers, the gitleaks image and the new CI smoke test. The SQL script and every shell step were run or syntax-checked locally; CI is the first real run.
 
 - **Docker Desktop is not installed.** `docker-compose.yml` and the four Dockerfiles have never been run here. The
   backend `dotnet publish` step and the Python `uv sync` / `npm ci` steps were replayed outside Docker and pass; CI's
@@ -123,3 +157,161 @@ M0 is scaffolding only, so no component is ticked yet.
   succeeds without the root `.editorconfig`, the API-key middleware survived about 45 raw-socket bypass probes against a
   real uvicorn process, and every round-1 item was FIXED or DEFERRED with a record. Their remaining MINOR/NIT items were
   then applied (listed in the commit message); that last small commit was verified by me but not re-reviewed.
+
+- M1 round 1: reviewer **CHANGES REQUIRED** (2 BLOCKER, 1 MAJOR, several MINOR): the CI smoke test expected a 404 from an unknown route but
+  default-deny answers 401 (CI would have failed deterministically); the start-up guard tests failed in about half of the full runs
+  (a `WebApplicationFactory` race when a host fails fast; ADR-005 overclaimed the earlier lock); the refresh endpoint deleted the cookie
+  on every failure, contradicting ADR-002; parallel logins broke the lock-out. Security reviewer: **CHANGES REQUIRED**, no
+  authentication bypass, forgery, privilege escalation or folder-existence oracle found, but three MAJORs: parallel logins bypassed the
+  5-try limit (36 of 40 requests returned 500, at least 80 guesses evaluated, audit rows lost), the locked-out/refresh behaviour let anyone
+  keep an account (even the only Admin) signed out, and the per-address rate limit collapses to one bucket behind a TLS terminator
+  (plus IPv6 /64 bypass). MINOR: account-enumeration timing (about 30 ms), `JsonStringEnumConverter` accepting `"Viewer, Manager"` (= Admin),
+  unique-violation/deadlock races ending as 500, forgeable text in audit rows, anonymous audit growth, sliding refresh expiry with no cap,
+  raw security stamp in the JWT, test gaps (no concurrency, log, forwarded-header, audit-rollback or route-enumeration test).
+  **Fixed in round 2:** atomic attempt claiming before the password check; refresh allowed while locked, cookie cleared only for dead
+  tokens, `Auth.RefreshConflict` 409 for the race loser; decoy work equalising timing (medians within a few milliseconds, about 4 ms residual); strict enum converter;
+  one 409 handler for races plus retries in logout/revocation; masked email domain whitelist, no audit for unissued tokens, actor never
+  guessed; absolute 30-day session cap (migration regenerated); stamp fingerprint in the JWT; nginx body caps, `$http_host`, `real_ip`
+  guidance; IPv6 /64 rate-limit keys; start-up tests moved to validators and a generic host (and the 4060 branch fixed); route-enumeration
+  test; seeder, forwarded-header, log-capture, audit-atomicity and concurrency tests; vacuous compose check fixed; gitleaks config; pip-audit
+  pinned. Recorded, not fixed (with reasons above): stale-grant revival, no password reset/deactivate (M4), `db_owner` runtime login,
+  cosmetic 415/Location, SHA-pinned Actions.
+- M1 round 2: security reviewer **APPROVE** (all three round-1 MAJORs fixed or honestly recorded; probes re-run against the new code:
+  40 parallel wrong logins gave 40x 401 and no 500, at most five guesses evaluated, locked-out refresh 200, logout-vs-refresh 25/25 clean,
+  timing gap about 4 ms, enum bypass closed, session cap verified at the boundary). Independent reviewer **CHANGES REQUIRED** on one MAJOR in
+  my round-1 fix: claiming one of five attempt slots *before* checking the password let overlapping correct logins (6 of 6 rounds with two
+  parallel logins after four typos; 35 of 40 in a burst) and cancelled requests (29 of 48 trials left the count at 5 with no lock) lock the
+  real owner. Both reviewers' other findings (duplicate-key race logging the clear email through EF Core's Error-level event, the dead
+  documentation claims about the per-address limit, a stale browse-localhost caution, the migration replacement, plan A9 wording) are
+  addressed below.
+  **Fixed for round 3:** the claim-first design was replaced (it could not be patched safely): password checks for one account now take
+  turns (`LoginAttemptGate`), a failure is one atomic `UPDATE` that becomes the lock-out at five, nothing is reserved in advance. Tests
+  that fail against the old design: parallel correct logins, the double-click-after-typos scenario, aborted correct login, aborted wrong
+  guess state, lock-out-disabled users; plus gate unit tests and a log check for the duplicate-key race (EF Core's `Update` and
+  `Database.Command` error events are silenced because they print the clear key value; the conflict handler logs the SQL error number).
+- M1 round 3: independent reviewer **APPROVE** (MINOR only: the audit saves in the login handler used the request's cancellation token, plan A1
+  overclaimed for huge bursts, a gate timeout had no audit reason of its own, ADR timing numbers slightly optimistic, break-glass SQL needs
+  `QUOTED_IDENTIFIER ON`). Security reviewer **CHANGES REQUIRED** on one MAJOR in my round-2 design: the password hash ran *inside* the
+  per-account gate, so two simultaneous wrong guesses against a real account took about 155-170 ms against about 82-88 ms for the same pair
+  against an unknown or a locked account (an existence and lock-state oracle that also costs the pair two of the five attempts). MINOR: the
+  ADR's "refused at once" was false under a flood (queued attempts delayed the account by up to the 10 s wait).
+  **Fixed for round 4:** the hash now runs outside the gate; the attempt then takes a turn that is only a few milliseconds of SQL, re-reads the
+  lock, and acts on the result only if the account is still open (a result that arrives after the lock is discarded, even a correct one); a
+  locked account is refused before queueing (cheap pre-check, dummy hash burned); a gate timeout is audited as `too_many_queued_attempts` with
+  the same generic 401; the audit saves ignore the cancellation token; ADR-002 (flood wording, history, break-glass `sqlcmd -I`) and plan A1
+  reworded. New tests that fail against the round-2 design: simultaneous-pair latency for real/unknown/locked accounts (168 ms against 88 ms
+  before), a locked account refused while another attempt holds the turn (waited the full 5 s before), plus a login that must wait for its turn,
+  the Busy audit reason and the audit saves with a cancelled token.
+- M1 round 4: security reviewer **APPROVE** (no BLOCKER or MAJOR; re-ran its own probes against the real server: simultaneous pairs 85 / 78 / 75 ms
+  for real / unknown / locked against 154 / 80 / 78 ms for the previous commit; 40 to 200 parallel guesses gave no 500s, exactly 5 failures
+  counted and a consistent audit; owner never locked by parallel or aborted correct logins; forced gate timeout gave the same 401 and counted
+  nothing; 95 regression checks across JWT, refresh, cookies, RBAC, default-deny, rate limits, headers and logging passed). Independent reviewer
+  **CHANGES REQUIRED** on one MAJOR: the "waited too long for a turn" branch had no test against the real code (a mutation that let a
+  timed-out attempt act anyway left all 61 related tests green). MINOR: no deterministic test for "a result that arrives after the lock is
+  discarded" and a burst assertion looser than the behaviour; the timing test could fail on a loaded machine; docs overclaimed ("cannot be
+  told apart", "same kinds of reads"); aborted requests logged an unhandled `SqlException` and a 500; a password upgrade could write a stale
+  user row; the audit page sorted the whole table (25 s at 11,500 rows, found by the security reviewer); stale comment, missing detach and
+  duplicated UPDATE lambdas.
+  **Fixed for round 5:** `Auth:LoginQueueWait` setting (default 10 s) and an integration test that holds the turn (refused, audited as
+  `too_many_queued_attempts`, counter untouched, nothing issued, owner can still sign in); deterministic test that a correct password
+  arriving after the lock is discarded (gate waiter count, lock set in the database, counter not reset) and the burst test now asserts exactly
+  4 `bad_credentials` / the rest `locked_out`; timing test compares the spread of the three medians against max(35%, 40 ms) with one retry
+  and runs alone; ADR-002 and the code summary now say the paths differ (3 / 5 / 6 statements) with a measured ~10 ms accepted residual and
+  what the test does and does not catch; `ClientAbortedExceptionHandler` (499, Debug log, only when the request was aborted); password
+  verified with `IPasswordHasher` and an upgrade written as a one-column update inside the turn (tests: upgrade works and keeps sessions,
+  a wrong password never upgrades, an upgrade racing a lock-out never erases the lock); audit ordering is newest first then Id descending so the
+  time index serves it (4 ms against 25 s at 11,500 rows, measured by the security reviewer; a paging test with equal timestamps);
+  one shared UPDATE for the failure count and the decoy; the unknown-role path detaches its user.
+- M1 round 5: security reviewer **APPROVE** (no BLOCKER or MAJOR; real-server probes: pair timing 79.7 / 72.5 / 73.1 ms for real / unknown / locked, 40 to 200
+  parallel guesses gave exactly 5 answered and no 5xx, hash upgrade changes only the hash column and survives a lock race 25/25, all-or-nothing state across
+  aborted login, refresh, logout, create-user and role change, regression pass clean). Independent reviewer **CHANGES REQUIRED** on one MAJOR: the new abort handler matched only
+  the outermost exception type, so a cancelled `SaveChangesAsync` (EF Core wraps the SqlException in a `DbUpdateException`) and a cancelled query wrapped in an
+  `InvalidOperationException` were still an Error log and a 500, on anonymous refresh and logout among others (reproduced with a real blocked save).
+  Both reviewers also raised: any `DbException` after an abort was demoted to Debug (real faults could hide) and the exception, with a possible clear key value, was
+  logged; the upgrade hash was computed before the turn, so a discarded correct guess against a stale hash finished last (a latency signal); the dummy hash was fixed at the
+  default cost (an operator raising the iteration count would reopen the existence oracle); the 100 ms floor of `Auth:LoginQueueWait` let a flood refuse honest queued logins;
+  a stale `UserManager` write in a role change could still erase a lock; the timing guard fails under CPU saturation and the 10 ms figure is an idle-machine number; a
+  test named after the stale-row scenario did not test it; several doc overclaims.
+  **Fixed for round 6:** `DbCancellation` looks through the wrappers and accepts only cancellations (`OperationCanceledException` or a SqlException with error number 0),
+  the handler logs no exception content, and a test cancels a real save blocked on a table lock in SQL Server (plus unit cases: wrapped cancellation handled, wrapped fault
+  and plain bug not); the upgrade hash is computed after the turn and only for an attempt that was acted on (counting hasher: exactly one hash for a success, none for a
+  discarded attempt); `DummyPasswordHash` is made by the registered hasher (test with a non-default iteration count); queue wait floor 1 s; every counter, lock and hash write
+  replaces the concurrency stamp and a role change that loses the race answers 409 (test: a stale copy can no longer erase a lock); a hasher hook sets the lock DURING the hash
+  (the real stale-row test); a real SQL Server ordering test with equal timestamps; docs say the 10 ms is an idle figure and record the contended-load gap; `Auth:LoginQueueWait`
+  in `appsettings.json` and the README.
+- M1 round 6: security reviewer **CHANGES REQUIRED** (no BLOCKER; re-probed on real Kestrel and SQL Server: guess budget exactly 5 answered under 40 to 200 parallel guesses, a
+  discarded correct guess against a stale hash no longer visible by latency (+46 ms before, 0 now), upgrade writes only the hash and the concurrency stamp, the stamp bump adds no
+  denial of service, state all-or-nothing under thousands of aborts, 62 regression checks pass) with one MAJOR: aborts still ended as Error logs or 500s in three ways: the
+  JwtBearer handler logged a cancelled session check at Error (about 16% of aborted authenticated reads, about 40 Error lines per second from one signed-in user), EF Core's
+  transaction category logged "An error occurred using a transaction" (aborted admin transactions), and `DbCancellation` missed two shapes (a server-raised error 3980 and a bare
+  `InvalidOperationException("Operation cancelled by user.")`, 49 aborted requests ended as 500). MINOR: after a hash-cost increase an account not yet upgraded verifies faster than
+  the new-cost dummy; the first unknown-email request paid for the dummy. Independent reviewer **CHANGES REQUIRED** with no production bug and one MAJOR: the tests for "a real database
+  fault stays an error" used a fake exception, so the `SqlException` branch had no negative test (mutating it to "any SqlException" kept all tests green); MINOR: the 409 mapping of
+  a lost role-change race and the stamp on the success reset and the upgrade were untested, "one column" wording, "server errors are positive" claim false, plan A1 and the summary
+  overclaims, README, timing guard on the edge.
+  **Fixed for round 7:** the session check ignores the client's cancellation; the EF transaction category is silenced like `Update` and `Command`; `DbCancellation` accepts exactly the
+  observed cancellation shapes (client-side number 0 below class 20, server error 3980, the bare InvalidOperationException) and rejects deadlocks, timeouts, kills, outages and lone severe
+  errors (unit tests build real `SqlException` objects, plus real SQL Server tests: a blocked save, a blocked transaction and a blocked authenticated read are cancelled quietly, a real
+  lock timeout 1222 coinciding with an abort stays a 500 with an Error); a role change that really loses a race (an EF interceptor changes the stamp inside the transaction) answers 409
+  and audits nothing; a stale-write test per write (failure count, success reset, upgrade); the dummy hash is made when the host starts and a failure is not cached; the docs name the idle
+  versus contended timing, the hash-cost window, the abort shapes and the per-process scope.
+- M1 round 7: security reviewer **APPROVE** (no BLOCKER or MAJOR; about 50,000 aborted requests against HEAD gave 0 Error events and 0 5xx where the previous commit gave 78 to 171
+  Error lines and 0.6 to 1.4 5xx per 1,000; state all-or-nothing in every abort run; silencing the EF transaction category hid nothing (every connection loss, begin, save and commit
+  failure still surfaced as a logged exception or a 409 Warning); a failing hasher stops the host in under a second and a slow one only delays start; 63 of 64 regression checks pass, the
+  one failure a false positive on the masked-email domain; guess budget, correct-login bursts, JWT forgery, refresh rotation, cookies, RBAC, rate limits and PII scan clean).
+  MINOR-1: the session check I had made uncancellable pins pooled connections when a user's row is locked (measured: 201 of 300 other-user requests 500, 1,005 Error lines; the
+  cancellable check left them at a 7 ms median). MINOR-2: aborted heavy admin list reads sometimes ran about 25 s on LocalDB (memory-grant waits that ignore the cancel). NITs: broader
+  `DbCancellation` than needed, the ADR deadlock claim, EF-created databases have read-committed snapshot (RCSI) on, the host-start test checked less than its name. Independent reviewer
+  **CHANGES REQUIRED**, no production bug, one MAJOR: the warm-up tests could not fail (a no-op `StartAsync` kept all tests green). MINOR: the 1222 test only asserted "500 plus some
+  Error", the `DummyPasswordHash` summary still implied an operator setting, the bold ADR sentence lacked "per API process", three different idle timing figures, the "on the edge"
+  wording, A1's duplicated clause, the `DbCancellation` soft spots undocumented.
+  **Fixed for round 8:** the session check is cancellable again and the cancellation is caught inside the bearer event (a test locks one user's row, abandons 15 requests against a pool of
+  6 and requires another user's request to succeed within 3 s, with no Error events); the warm-up tests assert the hash was made by the warm-up itself and that the first
+  unknown-email login after start-up makes none of its own (own class and host); the 1222 test asserts SQL Server error 1222 in the logged chain and that the client had already gone;
+  the bare-exception shape is matched on its whole message; the warm-up class has its own file; one timing figure (about 10 to 16 ms idle); ADR-002 states "per API process", the
+  deadlock Error line, the soft spots and the admin heavy-read stall; ADR-005 notes the snapshot-isolation difference.
+  Two findings from my own mutation checks while fixing this: (1) with the catch in the bearer event disabled, the dedicated abort test still passed about 60% of the time
+  when run alongside another test: SqlClient reports a cancelled command either as an `OperationCanceledException` or as a `SqlException` depending on a race inside the library, and
+  only the `SqlException` is logged at Error by JwtBearer. The test now repeats the abort 12 times (16 of 16 detections, alone and alongside the pool test; SUPERSEDED: round 8 could not reproduce this in the full suite, see round 8), and the pool test also
+  asserts that no Error was logged. (2) The real-fault test could not assert the exception handler's own Error line (an unexplained gap at the time; SUPERSEDED, the cause was found in round 8), so it asserts what is deterministic:
+  the probe saw a real `SqlException[1222]` after the client had gone, the pipeline answered 500 (a quiet 499 fails it, mutation-checked) and an Error-level event was recorded.
+- M1 round 8 (final narrow check of `11321d9`; both reviewers were resumed after an API usage-limit interruption): security reviewer **APPROVE** (no BLOCKER or MAJOR). Real Kestrel
+  host on LocalDB, `2b18bc9` against `11321d9`: with a held row lock and 300 abandoned reads the pool drained on `2b18bc9` (277 5xx, 1,328 Error lines, 15 s pool timeouts) and other users were
+  untouched on `11321d9` in 7 of 7 runs (300 of 300 OK, 0 Error events, 0 5xx; every abandoned request ended as a quiet 401); about 17,000 authenticated requests with random aborts gave
+  0 Error events and 0 5xx; real faults stayed loud (500 for a missing table, a killed session and an offline database, 409 for a deadlock) and an aborted request never ran its endpoint;
+  abort handling on login, refresh, logout, user creation, folders and role change gave 0 Error events with consistent state; 40, 100 and 200 parallel wrong guesses always gave exactly four
+  bad-credential answers plus the one that starts the lock-out. MINOR-1: no test pinned the catch in the bearer event (a catch that swallows everything, or one that marks the request signed in,
+  passed all 314 tests). MINOR-2: a sustained flood still drains the pool (known gap above). NITs: the ADR should say the row-lock case needs read-committed snapshot off; one unreproduced
+  lag; 4% to 6% of aborted authenticated reads are logged as 401 (documented). Independent reviewer **CHANGES REQUIRED**, no production bug; the round-7 fixes were verified by mutation (warm-up
+  no-op: 2 of 4 filtered tests red; any `SqlException` as a cancellation: the 1222 test and 8 `DbCancellation` cases red; message matched by `Contains`: 1 red). One MAJOR: the tests that guard the
+  bearer catch could pass with the catch removed (it removed: the pool test failed 6 of 8 runs, the abort test 2 of 8, and the full suite passed 314 of 314 in 3 of 4 runs). Cause, which also
+  explains the earlier "unexplained" missing log line and supersedes my statements above that it was "not the static logger" and "16 of 16": `UseSerilog` was called without
+  `preserveStaticLogger`, so each test host assigned its logger to Serilog's process-wide static logger and closed it on dispose; loggers the framework created meanwhile (JwtBearer's per
+  request, the exception-handler middleware's at start-up) wrote to a logger without that host's sinks (the handler line was missing in 2 of 4 full runs, present in 8 of 8 with
+  `preserveStaticLogger: true`; with the catch removed both tests then failed in 4 of 4 full runs). A real process has one host, so production was never affected. MINORs: an unbounded
+  `await` (a regression hung a test for 6 minutes), dead `ChainOf`, `LastFault` not reset, the guess budget worded two ways ("five per instance" against "exceed five by at most the number of
+  instances"). NITs: "snapshot isolation" against read-committed snapshot, "about 10 ms". The machine's .NET 10 SDK had meanwhile disappeared (only SDK 11 left, so `global.json` could not be
+  resolved); SDK 10.0.404 was installed side by side with winget on the user's instruction.
+  **Fixed for round 9:** `preserveStaticLogger: true` in `Program.cs`; `LogIsolationTests` (a second host is started and disposed, then JwtBearer's Error line must still reach this host's log;
+  fails 2 of 2 with the setting reverted); the 1222 test asserts the exception handler's own line again; `SessionCheckFaultTests` (a session check the test controls: a database fault before
+  or after the client has gone, and a cancellation that did not come from the client, must each be a 500 with an Error, plus a valid-and-ended-session control; a catch that swallows everything
+  turns 4 red (3 of the 4 `SessionCheckFaultTests` and `LogIsolationTests`), a catch that no longer requires an abort turns 1 red); the abort test requires every aborted request to end as 401 (a catch that marks it signed in turns it red, 2 of 2);
+  with the catch removed the abort test and the pool test failed 3 of 3 runs; the waits in the abort tests are bounded (10 s and 5 s); dead `ChainOf` removed and `LastFault` reset; the guess
+  budget is worded once everywhere ("can exceed five by at most the number of instances": ADR-002, `M1.md`, `UserAccountService`); ADR-005 says read-committed snapshot (RCSI) and records the
+  logger setting; ADR-002 says the row-lock case needs RCSI off and documents the sustained-flood limit and the two new test groups; the "unexplained" gap is removed and the sustained-flood
+  gap added. Tests: .NET 599 = Domain 97 + Architecture 15 + Application 168 + Integration 319 (was 594); the integration suite passed 319 of 319 in five consecutive full runs; build 0 warnings;
+  `dotnet format` clean. Not re-verified here: anything on a TCP SQL Server or Docker. Leftover from the round-8 reviews: 6 orphan `DocuMindTest_*` LocalDB databases (not dropped).
+- M1 round 9 (final narrow check of `d8a5636`): independent reviewer **APPROVE** and security reviewer **APPROVE**, no BLOCKER, MAJOR or MINOR from either. Independent: clean `git archive` copy,
+  the repo's own SDK pin (10.0.404), build 0 warnings, `dotnet format` clean, 97 + 15 + 168 + 319 = 599 tests, the integration suite green in 6 of 6 full runs (3 idle, 3 under load); ten
+  mutations of its own, each against the FULL suite, all caught (`preserveStaticLogger: false` 3 of 3, `LogIsolationTests` and the 1222 test red; catch removed 3 of 3, abort and pool tests
+  red; catch swallows everything 4 red; catch marks the request signed in, abort test red; catch without the `RequestAborted` condition 1 red; any `SqlException` as a cancellation 10 red;
+  uncancellable check 3 red; catch matching only `OperationCanceledException`, catch matching any exception, validator ignoring the token: each red); the new and changed classes ran 10
+  times alone and 12 times alongside a full suite, all green; no leaked databases or locks; the Serilog.Extensions.Hosting 10.0.0 source confirms the cause (with `preserveStaticLogger:
+  false` the logger is assigned to the static one, the factory takes whatever is static when a framework logger is created, and disposal calls `Log.CloseAndFlush`). Security: the
+  production delta is `Program.cs` plus one comment and nothing test-only is in the published assemblies; real Kestrel hosts of `11321d9` and `d8a5636` wrote identical console output (24
+  JSON lines, 13 of 13 request lines with a CorrelationId, appsettings overrides still applied), forced faults (missing table, database offline) gave the same 500s and the same Error lines
+  on both, a secret and PII scan found 0 leaks; nine catch mutants all go red (swallow-everything and signed-in also against the whole suite: 315 and 318 of 319); 40, 100 and 200
+  parallel wrong guesses gave exactly four bad-credential answers plus the lock-starter, no 5xx. Doc NITs fixed after approval (no code changed): "3 of 4" now "4 red", the RCSI
+  wording here and the "row-lock form" qualification in ADR-002. Code NITs are listed under known gaps. Not verified: a TCP SQL Server, Docker, nginx, real browser aborts, a
+  non-English SqlClient culture, graceful-shutdown flush, the `Database.Transaction: Fatal` override on a transaction-level fault, the sustained-flood numbers (not re-run).
+  Final numbers: build 0 warnings, `dotnet format` clean, .NET 599 (Domain 97, Architecture 15, Application 168, Integration 319), line coverage Domain 90.8% and Application 97.0%.
