@@ -1,8 +1,10 @@
 using System.Data;
 using DocuMind.Domain.Audit;
 using DocuMind.Domain.Contracts.Identity;
+using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
+using DocuMind.Domain.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -42,6 +44,10 @@ public interface IAppDbContext
     DbSet<FolderGrant> FolderPermissions { get; }
 
     DbSet<AuditLog> AuditLogs { get; }
+
+    DbSet<Document> Documents { get; }
+
+    DbSet<OutboxMessage> OutboxMessages { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 

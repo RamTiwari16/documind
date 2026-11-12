@@ -34,9 +34,12 @@ public sealed class ApiClient(HttpClient http)
         var request = new HttpRequestMessage(method, url);
         if (body is not null)
         {
-            request.Content = body is string raw
-                ? new StringContent(raw, System.Text.Encoding.UTF8, "application/json")
-                : JsonContent.Create(body, options: Json);
+            request.Content = body switch
+            {
+                HttpContent content => content,
+                string raw => new StringContent(raw, System.Text.Encoding.UTF8, "application/json"),
+                _ => JsonContent.Create(body, options: Json),
+            };
         }
 
         if (bearer is not null)

@@ -1,4 +1,5 @@
 using DocuMind.Api.Audit;
+using DocuMind.Api.Documents;
 using DocuMind.Api.Folders;
 using DocuMind.Api.Http;
 using DocuMind.Api.Identity;
@@ -62,6 +63,8 @@ public static class ApiComposition
             .AllowCredentials()));
 
         services.AddApiRateLimiting();
+        services.AddSingleton<UploadRateLimiter>();
+        services.AddSingleton<UploadRateLimitFilter>();
 
         ConfigureForwardedHeaders(services);
 
@@ -70,6 +73,7 @@ public static class ApiComposition
         services.AddSingleton<IEndpointModule, AuthEndpoints>();
         services.AddSingleton<IEndpointModule, AdminUserEndpoints>();
         services.AddSingleton<IEndpointModule, FolderEndpoints>();
+        services.AddSingleton<IEndpointModule, DocumentEndpoints>();
         services.AddSingleton<IEndpointModule, AuditEndpoints>();
 
         return services;

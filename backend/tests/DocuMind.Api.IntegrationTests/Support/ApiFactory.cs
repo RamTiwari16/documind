@@ -17,6 +17,7 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private SqlServerTestHost.TestDatabase? _database;
     private readonly List<Type> _extraEndpointModules = [];
+    private readonly string _storageRoot = Path.Combine(Path.GetTempPath(), "documind-api-" + Guid.NewGuid().ToString("N"));
 
     public string AdminPassword { get; } = TestSecrets.Password();
 
@@ -25,6 +26,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     public string ViewerPassword { get; } = TestSecrets.Password();
 
     public string JwtSigningKey { get; } = TestSecrets.HexKey();
+
+    /// <summary>Where this factory's API stores uploads (a throw-away directory, removed with the factory).</summary>
+    public string StorageRoot => _storageRoot;
 
     /// <summary>The connection string of this factory's own database (null when the factory uses none).</summary>
     public string? DatabaseConnectionString => _database?.ConnectionString;
@@ -61,6 +65,11 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     async Task IAsyncLifetime.DisposeAsync()
     {
         await DisposeAsync();
+        if (Directory.Exists(_storageRoot))
+        {
+            Directory.Delete(_storageRoot, recursive: true);
+        }
+
         if (_database is not null)
         {
             await _database.DropAsync();
@@ -94,7 +103,12 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             ["Seed:ViewerPassword"] = _database is null ? null : ViewerPassword,
             ["RateLimiting:LoginPerMinute"] = "10000",
             ["RateLimiting:RefreshPerMinute"] = "10000",
+            ["RateLimiting:UploadPerMinute"] = "10000",
             ["Cors:AllowedOrigins:0"] = "http://localhost:4200",
+            ["Storage:RootPath"] = _storageRoot,
+            // No broker and no background jobs unless a test asks for them: the outbox rows stay put and can be inspected.
+            ["RabbitMq:Enabled"] = "false",
+            ["Documents:BackgroundJobs"] = "false",
         };
 
         foreach (var (key, value) in ExtraSettings)

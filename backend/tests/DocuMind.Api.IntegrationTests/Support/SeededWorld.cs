@@ -23,6 +23,9 @@ public sealed class SeededWorld
 
     public required Guid PoliciesId { get; init; }
 
+    /// <summary>Documents set up by tests that need them (the access matrix); empty until a test fills it.</summary>
+    public DocumentPool Docs { get; } = new();
+
     public static async Task<SeededWorld> LoadAsync(ApiFactory factory)
     {
         var client = factory.NewClient();
@@ -58,4 +61,26 @@ public sealed class SeededWorld
         "admin" => Admin.Token,
         _ => throw new ArgumentOutOfRangeException(nameof(caller)),
     };
+}
+
+/// <summary>Named documents. "Take" hands out a different one each time, for requests that use a document up (delete, reprocess).</summary>
+public sealed class DocumentPool
+{
+    private readonly Dictionary<string, Queue<Guid>> _queues = [];
+
+    public void Add(string name, Guid documentId)
+    {
+        if (!_queues.TryGetValue(name, out var queue))
+        {
+            _queues[name] = queue = new Queue<Guid>();
+        }
+
+        queue.Enqueue(documentId);
+    }
+
+    /// <summary>The first document with that name, left in place (read-only requests use it over and over).</summary>
+    public Guid Peek(string name) => _queues[name].Peek();
+
+    /// <summary>The next unused document with that name.</summary>
+    public Guid Take(string name) => _queues[name].Dequeue();
 }

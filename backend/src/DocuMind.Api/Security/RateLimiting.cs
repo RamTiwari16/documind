@@ -15,6 +15,9 @@ public sealed class RateLimitOptions
     public int LoginPerMinute { get; set; } = 10;
 
     public int RefreshPerMinute { get; set; } = 30;
+
+    /// <summary>Uploads per signed-in user per minute.</summary>
+    public int UploadPerMinute { get; set; } = 20;
 }
 
 internal static class RateLimitPolicies

@@ -134,6 +134,9 @@ public class StartupGuardTests
         {
             ["ConnectionStrings:Default"] = "Server=127.0.0.1,1;Database=Nope;User Id=x;Password=y;Connect Timeout=1;Encrypt=False",
             ["Jwt:SigningKey"] = TestSecrets.HexKey(),
+            ["Storage:RootPath"] = Path.Combine(Path.GetTempPath(), "documind-startup-" + Guid.NewGuid().ToString("N")),
+            ["RabbitMq:Enabled"] = "false",
+            ["Documents:BackgroundJobs"] = "false",
         };
 
         foreach (var (key, value) in overrides)
@@ -187,6 +190,51 @@ public class StartupGuardTests
 
         failure.Message.ShouldContain("Jwt:SigningKey");
         started.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task An_enabled_broker_without_a_login_stops_the_host_and_never_echoes_a_password()
+    {
+        using var host = BuildHost(new Dictionary<string, string?>
+        {
+            ["RabbitMq:Enabled"] = "true",
+            ["RabbitMq:UserName"] = "documind",
+            ["RabbitMq:Password"] = string.Empty,
+        });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain("RabbitMq:UserName");
+        failure.Message.ShouldNotContain("documind");
+    }
+
+    [Fact]
+    public async Task An_enabled_broker_with_a_login_starts_without_connecting_to_anything()
+    {
+        using var host = BuildHost(new Dictionary<string, string?>
+        {
+            ["RabbitMq:Enabled"] = "true",
+            ["RabbitMq:HostName"] = "broker.invalid",
+            ["RabbitMq:UserName"] = "documind",
+            ["RabbitMq:Password"] = "broker-password-sentinel",
+        });
+
+        await host.StartAsync(); // the consumer connects in the background and keeps trying; start-up does not wait for it
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("Storage:RootPath", "")]
+    [InlineData("Documents:MaxUploadBytes", "10")]
+    [InlineData("Documents:StuckAfter", "00:00:10")]
+    [InlineData("Documents:DispatchBatchSize", "0")]
+    public async Task Bad_document_settings_stop_the_host_and_name_the_setting(string key, string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { [key] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain(key);
     }
 
     [Fact]
