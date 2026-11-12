@@ -1,4 +1,5 @@
 using DocuMind.Application.Abstractions.Security;
+using DocuMind.Application.Contracts.Folders;
 using DocuMind.Domain.Common;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
@@ -30,18 +31,10 @@ public sealed record GetFolderPermissionsQuery(Guid FolderId);
 [RequiresRole(Role.Admin)]
 public sealed record SetFolderPermissionsCommand(Guid FolderId, IReadOnlyList<GrantRequest> Grants);
 
-public sealed record FolderAccessResult(bool Exists, FolderAccess Access);
-
-/// <summary>Used by the resource-based authorization handler and by handlers that return folder data.</summary>
-public interface IFolderAccessService
-{
-    Task<FolderAccessResult> GetAccessAsync(Guid userId, Role role, Guid folderId, CancellationToken cancellationToken);
-}
-
 public static class FolderErrors
 {
     /// <summary>Returned both for a folder that does not exist and for one the caller may not read (no existence oracle).</summary>
-    public static readonly Error NotFound = Error.NotFound("Folder.NotFound", "The folder was not found.");
+    public static readonly Error NotFound = FolderAccessErrors.NotFound;
 
     public static readonly Error NameTaken = Error.Conflict("Folder.NameTaken", "A folder with this name already exists.");
 
