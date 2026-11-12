@@ -6,6 +6,9 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <!-- IAppDbContext exposes DbSet<T> (spec 4.2). Only the provider-neutral package: no SQL Server, no ASP.NET Core. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="FluentValidation" />
   </ItemGroup>
 
 </Project>

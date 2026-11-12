@@ -1,0 +1,14 @@
+# gitleaks configuration (CI runs the official image over the full history).
+title = "DocuMind"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Obvious fake values in StartupGuardTests that prove weak or placeholder signing keys are refused. Everything else in the file is still scanned."
+regexes = [
+  'k3Y9-short-but-random-ish',
+  'changeme-changeme-changeme-changeme-1234',
+  'your-256-bit-secret-your-256-bit-secret',
+  'a-very-secret-password-that-is-long-enough',
+]

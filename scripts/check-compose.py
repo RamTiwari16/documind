@@ -52,7 +52,8 @@ def main(path: str) -> int:
 
     # Who can reach whom (Docker networks are symmetric, so "neighbour" means "can talk to").
     check("frontend can reach only the api", neighbours("frontend") == {"api"})
-    check("sqlserver can be reached only by the api", neighbours("sqlserver") == {"api"})
+    check("sqlserver can be reached only by the api and its one-shot init job", neighbours("sqlserver") == {"api", "sqlserver-init"})
+    check("the sqlserver-init job can reach only sqlserver and the api shares its network", neighbours("sqlserver-init") <= {"sqlserver", "api"})
     check("rabbitmq can be reached only by the api and the worker", neighbours("rabbitmq") == {"api", "ai-worker"})
     check("qdrant can be reached only by the ai-service and the worker", neighbours("qdrant") <= {"ai-service", "ai-worker"})
     check("the ai-service can be reached only by the api and its own backends", neighbours("ai-service") <= {"api", "qdrant", "ollama"})
@@ -71,7 +72,7 @@ def main(path: str) -> int:
           not any(svc.get("network_mode") == "host" or svc.get("privileged") for svc in services.values()))
 
     # Hardening of our own containers.
-    for name in ("api", "ai-service", "ai-worker", "frontend"):
+    for name in ("api", "ai-service", "ai-worker", "frontend", "sqlserver-init"):
         svc = services[name]
         check(f"{name} drops all capabilities and sets no-new-privileges",
               svc.get("cap_drop") == ["ALL"] and "no-new-privileges:true" in svc.get("security_opt", []))
@@ -87,8 +88,37 @@ def main(path: str) -> int:
         env = environment(services[name])
         check(f"{name} does not receive the Gemini or Qdrant keys",
               not any(key.startswith(("GEMINI", "QDRANT")) for key in env))
-    check("the api does not connect to the database as sa (until M1 adds a least-privilege login)",
-          not any("User Id=sa" in str(v) for v in environment(services["api"]).values()))
+    api_env = {key: str(value) for key, value in environment(services["api"]).items()}
+    connection = api_env.get("ConnectionStrings__Default", "")
+    login = connection.split("User Id=")[1].split(";")[0] if "User Id=" in connection else ""
+    check("the api connects to the database as the least-privilege login, never as sa", login == "documind_app")
+    # In CI the file is `docker compose config` output, where ${MSSQL_SA_PASSWORD} is already replaced by its value, so a name check
+    # alone would be vacuous: also compare against the resolved sa password taken from the sqlserver service itself.
+    sa_password = str(environment(services["sqlserver"]).get("MSSQL_SA_PASSWORD", ""))
+    check("the api never receives the sa password (by name or by value)",
+          "SQLCMDPASSWORD" not in api_env
+          and not any("MSSQL_SA_PASSWORD" in value for value in api_env.values())
+          and not (len(sa_password) >= 8 and any(sa_password in value for value in api_env.values())))
+    check("the api has a JWT signing key, demo-user passwords and migrations enabled",
+          bool(api_env.get("Jwt__SigningKey")) and all(api_env.get(f"Seed__{who}Password") for who in ("Admin", "Manager", "Viewer"))
+          and api_env.get("Database__MigrateOnStartup", "").lower() == "true")
+    check("the api answers only to named hosts (no wildcard AllowedHosts)",
+          bool(api_env.get("AllowedHosts")) and "*" not in api_env.get("AllowedHosts", "*"))
+    check("the api CORS origin is the local Angular app, no wildcard",
+          api_env.get("Cors__AllowedOrigins__0", "*") == "http://localhost:4200")
+
+    # The API believes X-Forwarded-For only from the frontend's fixed address (a /32), so nobody else can spoof a client IP.
+    frontend_net = services["frontend"].get("networks")
+    frontend_ip = frontend_net.get("edge", {}).get("ipv4_address") if isinstance(frontend_net, dict) else None
+    check("the api trusts forwarded headers only from the frontend's fixed address",
+          bool(frontend_ip) and api_env.get("ForwardedHeaders__TrustedNetworks__0") == f"{frontend_ip}/32"
+          and "ForwardedHeaders__TrustedNetworks__1" not in api_env)
+
+    init = services["sqlserver-init"]
+    check("the sqlserver-init job runs once (no restart), publishes no port and sits only on the data network",
+          init.get("restart") in ("no", False, None) and not init.get("ports") and set(init.get("networks") or []) == {"data"})
+    check("the api waits for sqlserver-init to finish successfully",
+          (services["api"].get("depends_on") or {}).get("sqlserver-init", {}).get("condition") == "service_completed_successfully")
 
     failed = [description for description, ok in results if not ok]
     for description, ok in results:

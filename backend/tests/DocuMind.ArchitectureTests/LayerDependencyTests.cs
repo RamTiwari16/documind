@@ -43,12 +43,23 @@ public class LayerDependencyTests
     }
 
     [Fact]
-    public void Application_depends_only_on_Domain_and_the_DI_abstractions()
+    public void Application_depends_only_on_Domain_the_DI_abstractions_EF_Core_and_FluentValidation()
     {
-        var allowed = new[] { "DocuMind.Domain", "Microsoft.Extensions.DependencyInjection.Abstractions" };
+        // IAppDbContext exposes DbSet<T> (spec 4.2), so the provider-neutral EF Core package is allowed. A SQL Server
+        // provider, ASP.NET Core or ASP.NET Core Identity here would break the layering and is rejected.
+        var allowed = new[]
+        {
+            "DocuMind.Domain",
+            "Microsoft.Extensions.DependencyInjection.Abstractions",
+            "Microsoft.EntityFrameworkCore",
+            "FluentValidation",
+        };
 
-        ReferencedAssemblyNames(ApplicationAssembly)
-            .ShouldAllBe(name => IsBaseClassLibrary(name) || allowed.Contains(name));
+        var offenders = ReferencedAssemblyNames(ApplicationAssembly)
+            .Where(name => !IsBaseClassLibrary(name) && !allowed.Contains(name))
+            .ToArray();
+
+        offenders.ShouldBeEmpty();
     }
 
     [Fact]
