@@ -4,8 +4,8 @@ Rule (spec section 2.1): free tools only, open-source or free editions, licence 
 Banned: MediatR v13+, AutoMapper v15+, FluentAssertions v8+, MassTransit v9+ (commercial); PyMuPDF (AGPL); LangChain and
 LlamaIndex (avoided on purpose).
 
-Licences below were read from package metadata on 2026-11-03 (M0) and 2026-11-04 (M1) (NuGet nuspec, npm `package.json`, Python distribution
-metadata, PyPI for Linux-only packages), not from memory. Only **direct** dependencies are listed for .NET and npm; the
+Licences below were read from package metadata on 2026-11-03 (M0), 2026-11-04 (M1) and 2026-11-12 (M2) (NuGet nuspec, npm `package.json`,
+Python distribution metadata, PyPI for packages that are not installed locally), not from memory. Only **direct** dependencies are listed for .NET and npm; the
 Python table lists every package in `uv.lock`. Add a row in the same commit that adds a dependency.
 
 ## .NET (`backend/Directory.Packages.props`)
@@ -30,13 +30,16 @@ Python table lists every package in `uv.lock`. Add a row in the same commit that
 | NSubstitute | 6.2.0 | BSD-3-Clause | Fakes for ports and the DbContext (Application unit tests) |
 | MockQueryable.NSubstitute | 10.0.13 | MIT (licence file in the package) | Async LINQ over list-backed `DbSet`s, so handlers are tested without a database |
 | Testcontainers.MsSql | 4.16.0 | MIT | SQL Server container for integration tests where LocalDB and `DOCUMIND_TEST_SQLSERVER` are absent (CI) |
+| RabbitMQ.Client | 7.2.2 | Apache-2.0 OR MPL-2.0 (nuspec) | AMQP client in Infrastructure: publisher with confirms, status consumer (M2) |
+| Testcontainers.RabbitMq | 4.16.0 | MIT | RabbitMQ container for the broker tests where `DOCUMIND_TEST_RABBITMQ` is absent (CI, or a machine with Docker) |
 | Shouldly | 4.3.0 | BSD-3-Clause | Assertions (FluentAssertions v8+ is commercial) |
 | NetArchTest.Rules | 1.3.2 | MIT (per GitHub repo; the nuspec has no licence field) | Architecture tests. Last upstream push 2024-07; watch for abandonment |
 | Microsoft.AspNetCore.Mvc.Testing | 10.0.14 | MIT | `WebApplicationFactory` integration tests |
 
 ## Python (`ai-service/uv.lock`)
 
-Direct: fastapi, uvicorn[standard], pydantic-settings (runtime); pytest, pytest-asyncio, pytest-cov, httpx, ruff, mypy (dev).
+Direct: fastapi, uvicorn[standard], pydantic-settings, aio-pika, pypdf, qdrant-client (runtime); sentence-transformers and torch (optional extra
+`embeddings`, installed by the Docker image only); pytest, pytest-asyncio, pytest-cov, httpx, reportlab, ruff, mypy (dev).
 
 | Package | Version | Licence |
 |---|---|---|
@@ -60,8 +63,71 @@ Direct: fastapi, uvicorn[standard], pydantic-settings (runtime); pytest, pytest-
 
 No GPL / AGPL packages in the tree.
 
-Follow-up: Starlette warns that `TestClient` with `httpx` is deprecated in favour of `httpx2`. Check the `httpx2` licence
-before switching (tests only, no runtime impact today).
+**M2 additions** (read from PyPI metadata for the exact locked versions on 2026-11-12). "runtime" ships in the API image; the `embeddings`
+extra (the local e5 model: sentence-transformers and torch, with torch pinned to the CPU wheel index so the image does not carry about 3 GB
+of CUDA libraries) is installed by the Docker image but not by `uv sync`, so unit tests and CI unit jobs stay light.
+
+| Package | Version | Licence | Scope |
+|---|---|---|---|
+| aio-pika | 10.2.3 | Apache-2.0 | runtime |
+| aiormq | 7.2.5 | Apache-2.0 | runtime |
+| charset-normalizer | 3.5.2 | MIT | dev |
+| cloudpickle | 3.1.2 | BSD | `embeddings` extra |
+| filelock | 4.2.10 | MIT | `embeddings` extra |
+| fsspec | 2026.9.0 | BSD-3-Clause | `embeddings` extra |
+| grpcio | 1.85.1 | Apache-2.0 | runtime |
+| h2 | 4.4.1 | MIT | runtime |
+| hf-xet | 1.8.0 | Apache-2.0 | `embeddings` extra |
+| hpack | 4.2.0 | MIT | runtime |
+| httpcore2 | 2.16.0 | BSD-3-Clause | `embeddings` extra |
+| httpx2 | 2.16.0 | BSD-3-Clause | `embeddings` extra |
+| httpx2-jsfetch | 1.0 | BSD-3-Clause | `embeddings` extra |
+| huggingface-hub | 2.4.0 | Apache-2.0 | `embeddings` extra |
+| hyperframe | 6.1.0 | MIT | runtime |
+| jinja2 | 3.1.6 | BSD | `embeddings` extra |
+| joblib | 1.6.0 | BSD-3-Clause | `embeddings` extra |
+| markdown-it-py | 4.3.0 | MIT | `embeddings` extra |
+| markupsafe | 3.0.4 | BSD-3-Clause | `embeddings` extra |
+| mdurl | 0.1.2 | MIT | `embeddings` extra |
+| mpmath | 1.3.0 | BSD | `embeddings` extra |
+| multidict | 7.2.1 | Apache-2.0 | runtime |
+| narwhals | 2.28.0 | MIT | `embeddings` extra |
+| networkx | 3.7 | BSD-3-Clause | `embeddings` extra |
+| numpy | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | runtime |
+| pamqp | 5.0.0 | BSD-3-Clause | runtime |
+| pillow | 13.0.0 | MIT-CMU (HPND-style, permissive) | dev |
+| portalocker | 4.4.2 | BSD-3-Clause | runtime |
+| propcache | 0.5.4 | Apache-2.0 | runtime |
+| protobuf | 7.36.2 | BSD-3-Clause | runtime |
+| pypdf | 7.0.1 | BSD-3-Clause | runtime |
+| qdrant-client | 1.20.0 | Apache-2.0 | runtime |
+| regex | 2026.11.9 | Apache-2.0 AND CNRI-Python | `embeddings` extra |
+| reportlab | 5.1.0 | BSD | dev |
+| rich | 15.0.0 | MIT | `embeddings` extra |
+| safetensors | 0.8.0 | Apache-2.0 | `embeddings` extra |
+| scikit-learn | 1.9.1 | BSD-3-Clause | `embeddings` extra |
+| scipy | 1.18.1 | BSD | `embeddings` extra |
+| sentence-transformers | 6.3.0 | Apache-2.0 | `embeddings` extra |
+| setuptools | 84.2.1 | MIT | `embeddings` extra |
+| shellingham | 1.5.4 | ISC | `embeddings` extra |
+| sympy | 1.14.0 | BSD | `embeddings` extra |
+| threadpoolctl | 3.8.0 | BSD-3-Clause | `embeddings` extra |
+| tokenizers | 0.23.3 | Apache-2.0 | `embeddings` extra |
+| torch | 2.15.0+cpu | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib | `embeddings` extra |
+| tqdm | 4.70.1 | MPL-2.0 AND MIT | `embeddings` extra |
+| transformers | 5.22.2 | Apache-2.0 | `embeddings` extra |
+| truststore | 0.10.5 | MIT | `embeddings` extra |
+| typer | 0.29.1 | MIT | `embeddings` extra |
+| urllib3 | 2.8.0 | MIT | runtime |
+| yarl | 1.25.1 | Apache-2.0 | runtime |
+
+Notes: `httpx2`, `httpcore2` and `httpx2-jsfetch` are the Pydantic team's maintained successor to httpx, required by the newer
+`huggingface-hub` (extra only; `httpx2-jsfetch` is its Pyodide transport and is never imported on Linux). `regex` is Apache-2.0 with the
+CNRI-Python licence for part of its code; `tqdm` is MPL-2.0 AND MIT (file-level copyleft, unmodified use is fine); `pillow` is MIT-CMU (a
+permissive HPND-style licence).
+
+Follow-up: Starlette warns that `TestClient` with `httpx` is deprecated in favour of `httpx2`. Its licence was checked on 2026-11-12
+(BSD-3-Clause), so the switch is allowed; do it when convenient (tests only, no runtime impact today).
 
 ## npm (`frontend/package.json`)
 

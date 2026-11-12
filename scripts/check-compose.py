@@ -83,6 +83,20 @@ def main(path: str) -> int:
     check("qdrant has CORS off", str(qdrant_env.get("QDRANT__SERVICE__ENABLE_CORS")).lower() == "false")
     check("qdrant has telemetry off", str(qdrant_env.get("QDRANT__TELEMETRY_DISABLED")).lower() == "true")
 
+    # Ingestion (M2): the worker and the api get the broker login; the plain ai-service never talks to RabbitMQ.
+    worker_env = environment(services["ai-worker"])
+    check("the worker gets the broker login and the Qdrant key",
+          all(worker_env.get(key) for key in ("RABBITMQ_USER", "RABBITMQ_PASSWORD", "QDRANT_API_KEY", "INTERNAL_API_KEY")))
+    check("the ai-service does not receive broker credentials",
+          not any(key.startswith("RABBITMQ") for key in environment(services["ai-service"])))
+
+    def files_mount(name: str) -> dict:
+        return next((v for v in services[name].get("volumes", []) if isinstance(v, dict) and v.get("target") == "/data/files"), {})
+
+    check("the worker and the ai-service see the uploads read-only", all(files_mount(n).get("read_only") for n in ("ai-worker", "ai-service")))
+    check("only the api can write the uploads", not files_mount("api").get("read_only") and bool(files_mount("api") or any(
+        str(v).endswith(":/data/files") for v in services["api"].get("volumes", []))))
+
     # Secrets must stay out of places they do not belong.
     for name in ("api", "frontend"):
         env = environment(services[name])
