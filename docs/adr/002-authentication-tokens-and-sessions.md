@@ -47,7 +47,8 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    count reaches five (all right-hand sides read the old row, so count and lock cannot disagree). If the lock was set while the
    attempt was hashing, its result is discarded and it is refused as locked, even when the password was right.
    So the fifth failure sets the lock before the sixth attempt can act: **at most five guesses get an answer per lock cycle
-   in one API process (five per instance when several run, see Scope below), however many requests arrive together** (the
+   in one API process (with several instances the budget can exceed five by at most the number of instances, see Scope below),
+   however many requests arrive together** (the
    others are hashed but their outcome is never used or revealed), a burst of
    parallel *correct* logins is served one by one (all succeed, nobody is locked), and a refused attempt never starts a
    lock-out. Nothing is reserved in advance, so a request that is cancelled or crashes mid-flight leaves no half-used slot. Once
@@ -131,11 +132,20 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    handler, and an exception escaping that handler is logged by JwtBearer at Error before any exception handler can classify
    it. The read stays cancellable (a client that goes away frees its pooled connection at once: an abandoned check that cannot
    be cancelled keeps the connection until the row is free, so during a database stall a burst of abandoned requests drains the
-   pool and other users' requests fail, measured 201 of 300 as 500), and the cancellation is caught INSIDE the event, only when the
-   request really was aborted and the exception really is a cancellation; the log then records the aborted request as a 401, not
-   a 499. Tests cancel a real save, a real transaction and a real authenticated read blocked inside SQL Server, prove that
-   abandoned checks stuck on one user's row do not starve another user's requests (a pool of 6), and prove that a real SQL Server
-   fault (error 1222) raised after the client had gone stays a 500 with an Error.
+   pool and other users' requests fail, measured 201 of 300 as 500; this needs a row lock that blocks readers, so it exists only
+   when the database has read-committed snapshot OFF, as the compose database does, see ADR-005), and the cancellation is caught
+   INSIDE the event, only when the request really was aborted and the exception really is a cancellation; the log then records the
+   aborted request as a 401, not a 499 (nothing keys on that 401: there is no audit write and no counter on a failed bearer
+   check). Tests cancel a real save, a real transaction and a real authenticated read blocked inside SQL Server (and require the
+   aborted requests to end as 401, so a catch that let one through as signed in would fail), prove that abandoned checks stuck on
+   one user's row do not starve another user's requests (a pool of 6), and prove that a real SQL Server fault (error 1222) raised
+   after the client had gone stays a 500 with an Error. With a session check that the test controls, a database fault (whether or
+   not the client has gone) and a cancellation that did not come from the client must each stay a 500 with an Error, never a quiet
+   401: they pin the two conditions of the catch (`SessionCheckFaultTests`). Tests that assert log lines are only as strong as the
+   lines that reach their sink, so the host does not take over Serilog's process-wide static logger (`preserveStaticLogger`);
+   before that, a logger the framework created while the static one belonged to another test host (or had been closed by one)
+   wrote to a logger without this host's sinks, and "no Error was logged" assertions could pass for the wrong reason
+   (`LogIsolationTests`). A real process has one host, so production is unaffected.
    Soft spots, accepted: a cancel that lands just before a real fault of another kind leaves an error list that is only the
    cancellation, so the fault is reported as one (an attacker cannot cause the fault); a client-side number-0 error of another kind
    (an authentication failure, say) that coincides with an abort would be filed as a cancellation and logged at Debug; and SqlClient's
@@ -143,7 +153,11 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    recognised and falls back to an ordinary Error log, which is the safe direction. Aborted heavy ADMIN list reads
    (`/api/admin/users`, `/api/admin/audit`) sometimes ran about 25 s on LocalDB because SQL Server queued them for a memory grant
    and did not interrupt the wait; this is pre-existing, admin-only and was not seen for ordinary reads. It is recorded as a known
-   gap to re-check on a TCP SQL Server (`PROGRESS.md`).
+   gap to re-check on a TCP SQL Server (`PROGRESS.md`). A SUSTAINED flood is not answered by the cancellable check: with about 800
+   aborted authenticated reads per second against one locked row (60 workers) the pool still filled up on LocalDB and other users
+   got 500 after the 15 second pool timeout (a burst of 300 abandoned reads did not). Only login and refresh are rate limited; a
+   limit or concurrency cap on authenticated endpoints belongs in the threat model (M7), and the scenario needs a signed-in client
+   and a stalled row.
 
    **Accepted trade-off and break-glass.** The lock-out is per account, so anyone who knows an email can keep password sign-in
    locked for it with five requests per fifteen minutes (the per-address login limit does NOT prevent this: it allows ten per

@@ -72,7 +72,7 @@ public class LoginTimingTests(ApiFactory factory, ITestOutputHelper output) : IC
     }
 
     // The three medians must stay within max(35% of their own median, 40 ms) of each other. The design that held the gate during
-    // the hash measured +90% (about 80 ms); honest noise and the accepted residual are about 10 ms. The floor keeps a fast
+    // the hash measured +90% (about 80 ms); honest noise and the accepted residual are about 10 to 16 ms. The floor keeps a fast
     // machine from failing on a handful of milliseconds, the percentage keeps a slow one from failing on proportional noise.
     private static (bool Within, double Spread, double Tolerance) Compare((double Real, double Unknown, double Locked) m)
     {
