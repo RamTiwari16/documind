@@ -8,7 +8,7 @@ Wait for "go" before starting the next milestone.
 | # | Milestone | Status | Notes |
 |---|---|---|---|
 | M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
-| M1 | Identity and RBAC | **in review** (branch `m1-identity-rbac`) | `docs/plan/M1.md`, ADR-002..006 |
+| M1 | Identity and RBAC | **done**, merged to main (local, not pushed) | `docs/plan/M1.md`, ADR-002..006; 9 review rounds, both reviewers APPROVE in round 9; backend only (the Angular login and admin screens are M4) |
 | M2 | Documents and ingestion | todo | needs Docker Desktop on the dev machine |
 | M3 | Ask with RAG | todo | |
 | M4 | Angular app | todo | |
