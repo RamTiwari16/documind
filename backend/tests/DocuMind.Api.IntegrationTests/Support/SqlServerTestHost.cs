@@ -88,7 +88,7 @@ internal static class SqlServerTestHost
         return _container.GetConnectionString();
     }
 
-    private static bool DockerLooksReachable() =>
+    internal static bool DockerLooksReachable() =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOCKER_HOST")) ||
         File.Exists("/var/run/docker.sock") ||
         (OperatingSystem.IsWindows() && File.Exists(@"\\.\pipe\docker_engine"));

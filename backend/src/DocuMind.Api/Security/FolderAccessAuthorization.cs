@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using DocuMind.Api.Http;
 using DocuMind.Application.Contracts.Folders;
+using DocuMind.Domain.Common;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
 using Microsoft.AspNetCore.Authorization;
@@ -47,25 +48,27 @@ internal sealed class FolderPermissionHandler(IFolderAccessService access, IHttp
 /// from <paramref name="folderIdOf"/>: by default the {id} route value; a document route looks up the document's folder.
 /// A route whose target cannot be resolved (a malformed id, an unknown document) answers the same 404.
 /// </summary>
-internal sealed class FolderAccessFilter(string policy, Func<HttpContext, ValueTask<Guid?>>? folderIdOf = null) : IEndpointFilter
+internal sealed class FolderAccessFilter(string policy, Func<HttpContext, ValueTask<Guid?>>? folderIdOf = null, Error? notFound = null)
+    : IEndpointFilter
 {
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
         var folderId = folderIdOf is null ? RouteFolderId(http) : await folderIdOf(http);
 
-        var denied = folderId is { } id ? await DeniedAsync(http, id, policy) : NotFound();
+        var missing = notFound ?? FolderAccessErrors.NotFound;
+        var denied = folderId is { } id ? await DeniedAsync(http, id, policy, missing) : missing.ToProblem();
         return denied ?? await next(context);
     }
 
     /// <summary>Null when the caller may proceed, otherwise the ready-made 404 or 403.</summary>
-    public static async Task<IResult?> DeniedAsync(HttpContext http, Guid folderId, string policy)
+    public static async Task<IResult?> DeniedAsync(HttpContext http, Guid folderId, string policy, Error notFound)
     {
         var authorization = http.RequestServices.GetRequiredService<IAuthorizationService>();
 
         if (!(await authorization.AuthorizeAsync(http.User, folderId, Policies.CanReadFolder)).Succeeded)
         {
-            return NotFound();
+            return notFound.ToProblem();
         }
 
         if (policy == Policies.CanWriteFolder &&
@@ -79,8 +82,6 @@ internal sealed class FolderAccessFilter(string policy, Func<HttpContext, ValueT
 
     private static Guid? RouteFolderId(HttpContext http) =>
         Guid.TryParse(http.GetRouteValue("id")?.ToString(), out var folderId) ? folderId : null;
-
-    private static IResult NotFound() => FolderAccessErrors.NotFound.ToProblem();
 }
 
 public static class FolderAccessEndpointExtensions
@@ -91,6 +92,6 @@ public static class FolderAccessEndpointExtensions
 
     /// <summary>The same rule for a route whose {id} is not a folder: <paramref name="folderIdOf"/> finds the folder.</summary>
     internal static RouteHandlerBuilder RequireFolderAccess(
-        this RouteHandlerBuilder builder, string policy, Func<HttpContext, ValueTask<Guid?>> folderIdOf) =>
-        builder.AddEndpointFilter(new FolderAccessFilter(policy, folderIdOf));
+        this RouteHandlerBuilder builder, string policy, Func<HttpContext, ValueTask<Guid?>> folderIdOf, Error notFound) =>
+        builder.AddEndpointFilter(new FolderAccessFilter(policy, folderIdOf, notFound));
 }
