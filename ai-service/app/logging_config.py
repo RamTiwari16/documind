@@ -3,6 +3,8 @@ import logging
 import sys
 from datetime import UTC, datetime
 
+from app.correlation import correlation_id_var
+
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 
 
@@ -16,6 +18,8 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        if (correlation_id := correlation_id_var.get()) is not None:
+            payload["correlationId"] = correlation_id
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False)
