@@ -276,7 +276,8 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
         await abort.CancelAsync();
         try
         {
-            using var ignored = await call;
+            // Bounded: a regression must fail in seconds, not after the 30 second command timeout (a TimeoutException is not caught).
+            using var ignored = await call.WaitAsync(TimeSpan.FromSeconds(10));
         }
         catch (OperationCanceledException)
         {
@@ -329,7 +330,9 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
             await abort.CancelAsync();
             try
             {
-                using var ignored = await call; // the check is cancellable: the request ends now, while the lock is STILL held
+                // The check is cancellable: the request ends now, while the lock is STILL held. Bounded, so a regression (a check
+                // that ignores the cancel) fails in seconds instead of hanging for the 30 second command timeout, 12 times over.
+                using var ignored = await call.WaitAsync(TimeSpan.FromSeconds(5));
             }
             catch (OperationCanceledException)
             {
@@ -349,6 +352,16 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
         await tableLock.ReleaseAsync();
 
         ErrorsSince(from).ShouldBeEmpty();
+
+        // Every aborted request ended as a failed sign-in (401): the cancelled check never authenticates anybody. If the catch ever
+        // marked the token valid, the request would run its endpoint and be logged as a 499 instead.
+        var statuses = factory.Sink.Events.Skip(from)
+            .Where(e => e.Properties.TryGetValue("RequestPath", out var path) && path.ToString().Contains("/api/me", StringComparison.Ordinal)
+                        && e.Properties.ContainsKey("StatusCode"))
+            .Select(e => e.Properties["StatusCode"].ToString())
+            .ToList();
+        statuses.Count.ShouldBe(aborts);
+        statuses.ShouldAllBe(status => status == "401");
     }
 
     [SqlServerFact]
@@ -362,6 +375,7 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
         await using var tableLock = await TableLock.HoldAsync(factory.DatabaseConnectionString!, "AuditLogs");
         var from = factory.Sink.Events.Count;
         AbortProbeEndpoints.FaultSawAbortedRequest = false;
+        AbortProbeEndpoints.LastFault = string.Empty;
         using var abort = new CancellationTokenSource();
         abort.CancelAfter(150); // gone long before the lock timeout fires
         try
@@ -382,17 +396,12 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
         // pipeline answered it with a 500 (not a quiet 499) and the request log recorded it at Error level.
         AbortProbeEndpoints.FaultSawAbortedRequest.ShouldBeTrue("the fault must have been raised AFTER the client had gone");
         AbortProbeEndpoints.LastFault.ShouldContain("SqlException[1222", Case.Sensitive, "the fault must be SQL Server's own lock-timeout error 1222");
-        ErrorsSince(from).ShouldNotBeEmpty("a real fault must leave an Error-level event");
-        // NOT asserted: the exception-handler middleware's own "An unhandled exception has occurred" line. In about 40% of full-suite
-        // runs that framework line never reached the test's Serilog sink although everything above held; it is present when this class
-        // runs alone and in every real-Kestrel probe of the security reviews. Cause not established (PROGRESS.md, known gaps).
-    }
-
-    private static IEnumerable<Exception> ChainOf(Exception? exception)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            yield return current;
-        }
+        var errors = ErrorsSince(from);
+        errors.ShouldNotBeEmpty("a real fault must leave an Error-level event");
+        // ...and the exception-handler middleware's own line about it, with the exception. This is the line that used to go missing
+        // from the test sink in about half of the full-suite runs: Serilog's process-wide static logger belonged to another host (or
+        // had been closed by one) when the framework created its logger (Program.cs: preserveStaticLogger; LogIsolationTests pins it).
+        errors.ShouldContain(line => line.Contains("unhandled exception", StringComparison.OrdinalIgnoreCase),
+            "the framework's exception-handler line for the fault is missing from the log");
     }
 }

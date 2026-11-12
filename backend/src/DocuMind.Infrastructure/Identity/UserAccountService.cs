@@ -42,8 +42,8 @@ public sealed class UserAccountService(
     /// discarded and the attempt is refused as locked even when the password was right.</item>
     /// </list>
     /// So the fifth failure sets the lock before the sixth attempt can act: at most five guesses ever get an answer per lock cycle
-    /// in this API process however many requests arrive together (with several instances: five per instance, ADR-002), and the
-    /// others hash but their outcome is never used or revealed.
+    /// in this API process however many requests arrive together (with several instances the budget can exceed five by at most the
+    /// number of instances, ADR-002), and the others hash but their outcome is never used or revealed.
     /// Identity's own counter (read user, check, AccessFailedAsync) lost its concurrency races: 30 parallel guesses gave 24 server
     /// errors and a lock-out after about 80 guesses. Claiming a slot BEFORE checking let overlapping correct logins and cancelled
     /// requests lock the real owner; holding the gate DURING the hash made a pair of simultaneous wrong guesses visibly slower
