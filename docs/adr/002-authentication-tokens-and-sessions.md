@@ -132,8 +132,8 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
    handler, and an exception escaping that handler is logged by JwtBearer at Error before any exception handler can classify
    it. The read stays cancellable (a client that goes away frees its pooled connection at once: an abandoned check that cannot
    be cancelled keeps the connection until the row is free, so during a database stall a burst of abandoned requests drains the
-   pool and other users' requests fail, measured 201 of 300 as 500; this needs a row lock that blocks readers, so it exists only
-   when the database has read-committed snapshot OFF, as the compose database does, see ADR-005), and the cancellation is caught
+   pool and other users' requests fail, measured 201 of 300 as 500; the row-lock form of this stall exists only when the database has
+   read-committed snapshot OFF, as the compose database does (see ADR-005); other stalls, such as a schema lock or a slow server, hold reads too), and the cancellation is caught
    INSIDE the event, only when the request really was aborted and the exception really is a cancellation; the log then records the
    aborted request as a 401, not a 499 (nothing keys on that 401: there is no audit write and no counter on a failed bearer
    check). Tests cancel a real save, a real transaction and a real authenticated read blocked inside SQL Server (and require the
