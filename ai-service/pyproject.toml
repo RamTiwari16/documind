@@ -62,6 +62,10 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers -m 'not integration'"
+filterwarnings = [
+    # qdrant-client's local (in-memory) mode used by the unit tests ignores payload indexes and says so.
+    "ignore:Payload indexes have no effect in the local Qdrant:UserWarning",
+]
 markers = [
     "integration: needs Docker services (Qdrant, RabbitMQ); run with `pytest -m integration`",
 ]

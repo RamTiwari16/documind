@@ -12,6 +12,7 @@ MESSAGES: dict[str, str] = {
     "Pdf.Encrypted": "The PDF is password protected.",
     "Pdf.Unreadable": "The PDF could not be read.",
     "Pdf.TooManyPages": "The PDF has more pages than the worker accepts.",
+    "Pdf.TooMuchText": "The PDF contains more text than the worker accepts.",
     "Pdf.NoText": "The PDF contains no extractable text (a scan without text is not supported).",
     "Embedding.Failed": "The text could not be embedded.",
     "VectorStore.Unavailable": "The search index could not be updated.",
