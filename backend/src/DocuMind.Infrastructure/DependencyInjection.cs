@@ -1,6 +1,7 @@
 using DocuMind.Application.Abstractions;
 using DocuMind.Application.Audit;
 using DocuMind.Application.Contracts.Audit;
+using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Folders;
 using DocuMind.Application.Identity;

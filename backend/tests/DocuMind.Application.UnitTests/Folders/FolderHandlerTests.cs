@@ -1,9 +1,11 @@
 using DocuMind.Application.Contracts.Audit;
+using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Folders;
 using DocuMind.Application.UnitTests.TestSupport;
 using DocuMind.Domain.Common;
 using DocuMind.Domain.Contracts.Audit;
+using DocuMind.Domain.Contracts.Folders;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
 

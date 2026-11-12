@@ -1,3 +1,4 @@
+using DocuMind.Domain.Contracts.Folders;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
 
