@@ -73,3 +73,54 @@ def test_env_example_ships_secrets_empty_so_nothing_starts_with_a_public_secret(
 
     assert values["GEMINI_API_KEY"] == ""
     assert values["INTERNAL_API_KEY"] == ""
+
+
+def test_the_ingestion_settings_have_safe_defaults(settings: Settings) -> None:
+    assert settings.chunk_target_tokens == 500
+    assert settings.chunk_overlap_ratio == 0.15
+    assert settings.embedding_backend == "e5"
+    assert settings.embedding_model == "intfloat/multilingual-e5-small"
+    assert settings.qdrant_collection == "documind_chunks"
+    assert str(settings.files_root).replace("\\", "/").endswith("data/files")
+    assert settings.rabbitmq_user is None
+    assert (
+        settings.rabbitmq_password is None
+    )  # no guest/guest: the worker refuses to start without a login
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"chunk_target_tokens": 501},
+        {"chunk_target_tokens": 10},
+        {"chunk_overlap_ratio": 0.5},
+        {"chunk_overlap_ratio": -0.1},
+        {"embedding_backend": "openai"},
+        {"embedding_batch_size": 0},
+        {"rabbitmq_port": 70000},
+        {"max_pdf_pages": 0},
+    ],
+)
+def test_nonsense_ingestion_settings_are_rejected(changes: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, internal_api_key=TEST_API_KEY, **changes)  # type: ignore[arg-type]
+
+
+def test_broker_and_qdrant_secrets_are_masked_in_repr() -> None:
+    settings = Settings(
+        _env_file=None,
+        internal_api_key=TEST_API_KEY,
+        rabbitmq_password="broker-secret-123",  # type: ignore[arg-type]
+        qdrant_api_key="qdrant-secret-456",  # type: ignore[arg-type]
+    )
+
+    assert "broker-secret-123" not in repr(settings)
+    assert "qdrant-secret-456" not in repr(settings)
+
+
+def test_env_example_ships_the_new_secrets_empty() -> None:
+    values = _env_example_values()
+
+    assert values["RABBITMQ_USER"] == ""
+    assert values["RABBITMQ_PASSWORD"] == ""
+    assert values["QDRANT_API_KEY"] == ""

@@ -1,0 +1,97 @@
+"""Qdrant (Apache-2.0) as the vector store (spec 4.5).
+
+One collection, cosine distance, the embedding size taken from the model. Payload indexes on the
+fields every query or delete filters by: `folderId` (the permission filter of M3), `documentId`
+and `chunkNo`. Ids are UUIDv5 values supplied by the caller, so writing a chunk twice replaces it.
+"""
+
+from collections.abc import Sequence
+from uuid import UUID
+
+from qdrant_client import AsyncQdrantClient
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
+    PayloadSchemaType,
+    PointStruct,
+    Range,
+    VectorParams,
+)
+
+from app.adapters.vectorstore.base import ChunkPoint
+from app.core.errors import PermanentIngestionError
+
+INDEXED_FIELDS: dict[str, PayloadSchemaType] = {
+    "folderId": PayloadSchemaType.KEYWORD,
+    "documentId": PayloadSchemaType.KEYWORD,
+    "chunkNo": PayloadSchemaType.INTEGER,
+}
+
+
+class QdrantVectorStore:
+    def __init__(self, client: AsyncQdrantClient, *, collection: str, batch_size: int) -> None:
+        self._client = client
+        self._collection = collection
+        self._batch_size = max(1, batch_size)
+        self._ready_dimension: int | None = None
+
+    async def ensure_collection(self, dimension: int) -> None:
+        if self._ready_dimension == dimension:
+            return
+
+        if not await self._client.collection_exists(self._collection):
+            try:
+                await self._client.create_collection(
+                    self._collection,
+                    vectors_config=VectorParams(size=dimension, distance=Distance.COSINE),
+                )
+            except Exception:
+                # Another worker may have created it a moment ago; anything else resurfaces below.
+                if not await self._client.collection_exists(self._collection):
+                    raise
+            for field, schema in INDEXED_FIELDS.items():
+                await self._client.create_payload_index(self._collection, field, schema)
+
+        await self._check_dimension(dimension)
+        self._ready_dimension = dimension
+
+    async def upsert(self, points: Sequence[ChunkPoint]) -> None:
+        for start in range(0, len(points), self._batch_size):
+            batch = points[start : start + self._batch_size]
+            await self._client.upsert(
+                self._collection,
+                points=[PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in batch],
+                wait=True,
+            )
+
+    async def delete_document(self, document_id: UUID) -> None:
+        await self._delete(Filter(must=[_document(document_id)]))
+
+    async def delete_chunks_from(self, document_id: UUID, first_chunk_no: int) -> None:
+        await self._delete(
+            Filter(
+                must=[
+                    _document(document_id),
+                    FieldCondition(key="chunkNo", range=Range(gte=first_chunk_no)),
+                ]
+            )
+        )
+
+    async def _delete(self, condition: Filter) -> None:
+        await self._client.delete(
+            self._collection, points_selector=FilterSelector(filter=condition), wait=True
+        )
+
+    async def _check_dimension(self, dimension: int) -> None:
+        info = await self._client.get_collection(self._collection)
+        vectors = info.config.params.vectors
+        size = vectors.size if isinstance(vectors, VectorParams) else None
+        if size != dimension:
+            raise PermanentIngestionError("VectorStore.DimensionMismatch")
+
+
+def _document(document_id: UUID) -> FieldCondition:
+    return FieldCondition(key="documentId", match=MatchValue(value=str(document_id)))
