@@ -9,7 +9,7 @@ Wait for "go" before starting the next milestone.
 |---|---|---|---|
 | M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
 | M1 | Identity and RBAC | **done**, merged to main (local, not pushed) | `docs/plan/M1.md`, ADR-002..006; 9 review rounds, both reviewers APPROVE in round 9; backend only (the Angular login and admin screens are M4) |
-| M2 | Documents and ingestion | todo | needs Docker Desktop on the dev machine |
+| M2 | Documents and ingestion | **in review** (branch `m2-documents-ingestion`) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
 | M3 | Ask with RAG | todo | |
 | M4 | Angular app | todo | |
 | M5 | Smart features | todo | |
@@ -21,7 +21,7 @@ Wait for "go" before starting the next milestone.
 | # | Component | Milestone(s) | Done |
 |---|---|---|---|
 | 1 | System prompting | M3 | [ ] |
-| 2 | RAG | M2 (ingestion), M3 | [ ] |
+| 2 | RAG | M2 (ingestion), M3 | ingestion [x] · retrieval, query embeddings, citations [ ] |
 | 3 | RBAC | M1 | [x] |
 | 4 | User context | M5 | [ ] |
 | 5 | Memory management | M5 | [ ] |
@@ -35,17 +35,25 @@ Wait for "go" before starting the next milestone.
 | 13 | Authentication | M1 (API), M4 (UI) | API [x] · UI [ ] |
 | 14 | Authorization | M1 (API), M4 (UI) | API [x] (the internal key and context token for tools are M6) · UI [ ] |
 | 15 | PII protection | M5 | [ ] |
-| 16 | Prompt injection protection | M2 (ingestion scan), M3 | [ ] |
+| 16 | Prompt injection protection | M2 (ingestion scan), M3 | ingestion scan and Admin flag [x] · delimiters, output filter, canary [ ] |
 | 17 | Fallback handling | M3 | [ ] |
 | 18 | Model routing | M6 | [ ] |
 | 19 | Audit logging | M1 (auth events), M3, M6 | auth + permission events [x] · chat/tool events, retention [ ] |
 | 20 | LLM evaluation | M7 | [ ] |
 
-M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14, plus the auth and permission part of 19.
+M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14, plus the auth and permission part of 19. M2 delivers the
+ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, status, reprocess, delete).
 
 ## Decisions and deviations
 
 - ADR-001: modular monolith plus a separate Python AI service (`docs/adr/001-...`).
+- **M2 decisions:** ADR-007 (outbox, topology, **our own `x-attempt` counter because RabbitMQ 4.3 no longer counts `basic.nack` requeues**, document status,
+  stuck-document sweeper) and ADR-008 (upload checks and order, storage, what each role sees, upload rate limit, parsing untrusted PDFs).
+  Deviations from the spec, all recorded in the ADRs: `document.uploaded` also carries `fileName` (the Qdrant payload needs it); `OutboxMessages` has a
+  `NextAttemptAt` column and `Documents` a `rowversion`; the PDF extractor is an adapter (`adapters/extraction`) so `core`/`services` never import pypdf;
+  `sentence-transformers` and `torch` are an optional `embeddings` extra (torch from the CPU wheel index: the default Linux wheel adds about 3 GB of CUDA
+  libraries); Documents reaches Folders only through contracts (`IFolderAccessService` moved to `Contracts.Folders`, the folder authorization filter to
+  `Api.Security`).
 - Angular **22** (spec says 20+; 22 is current stable). TypeScript 6, Vitest, ESLint 10, `eslint-plugin-boundaries` 7.
 - xUnit **v2** (2.9.3) rather than v3: widest compatibility with coverlet and Testcontainers on the .NET 10 SDK.
 - `IClock` and `ICurrentUser` are deferred to M1 (first real use); M0 ships only what something uses. NSubstitute is
@@ -146,6 +154,26 @@ M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14
 - Starlette deprecation warning about `httpx` in `TestClient` (`httpx2`): check licence, then migrate.
 - npm 11 blocked the install scripts of `lmdb` and `msgpackr-extract` (Angular build cache). The build works without them.
 - The product README, `docs/architecture.md` (Mermaid) and `docs/threat-model.md` are M7 deliverables; the README is a stub.
+
+- **M2, NOT verified on this machine (no Docker; written, reviewed and mutation-tested, but never run):** a real RabbitMQ (that aio-pika and RabbitMQ.Client
+  declare the queue arguments compatibly, that a reject reaches the `.dlq`, the mandatory-publish return, publisher confirms, the three-attempt retry through
+  `x-attempt`), a real Qdrant server (only qdrant-client's local mode ran: the real adapter code, no server), the real e5 model with torch from the CPU index,
+  the image build with the `embeddings` extra, the compose wiring and the nginx upload location, the Linux file-mode test and the symlink test. They are covered
+  by `RabbitMqBrokerTests`, `DocumentBrokerRoundTripTests`, `tests/integration/` (Python), the CI job `ingestion-integration` and the CI ingestion smoke test.
+  **None of those has run once; the first CI run is the real verification of M2's broker and container behaviour.** Expect to fix something there.
+- **M2, PDF parsing is bounded by size, pages and characters but not by wall-clock time** (ADR-008): a crafted PDF could keep one worker thread busy. Fix:
+  extract in a child process with a timeout. For the M7 threat model.
+- **M2, two workers can race an upload against the delete that follows it**, leaving points of a deleted document in Qdrant (ADR-007). M3's retrieval must
+  confirm that a cited document exists and is Ready.
+- **M2, no duplicate detection** (same file twice = two documents = duplicate chunks in M3); **no OCR** (a scanned PDF fails with `Pdf.NoText`); the injection scan
+  is pattern based (English, two Hindi samples), false positives are accepted and false negatives certainly exist: it makes attempts visible, it is not a defence.
+- **M2, file housekeeping:** if removing a file after a committed delete fails it is logged and the file stays; `.incoming/` is never swept after a crash.
+- **M2, the chunk size is a conservative estimate** (about 4 ASCII or 2 other characters per token), not the e5 tokenizer: Hindi and other scripts may be
+  truncated by the model at 512 tokens in rare cases. Measure with the real tokenizer once the model is available.
+- **M2, API concurrency conflict (409) for Documents** (a worker result against a reprocess) relies on the `rowversion` and the M1 conflict handler but has no
+  dedicated test; the status consumer retries such a conflict.
+- **M2, the upload rate limit is per API process** (like the login gate), and `Documents:BackgroundJobs` (dispatcher, sweeper) would run in every instance of a
+  scaled-out API: duplicates are harmless (idempotent) but wasteful.
 
 ## Review log
 
