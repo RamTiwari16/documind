@@ -9,7 +9,7 @@ Wait for "go" before starting the next milestone.
 |---|---|---|---|
 | M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
 | M1 | Identity and RBAC | **done**, merged to main (local, not pushed) | `docs/plan/M1.md`, ADR-002..006; 9 review rounds, both reviewers APPROVE in round 9; backend only (the Angular login and admin screens are M4) |
-| M2 | Documents and ingestion | **in review, round 3 pending** (branch `m2-documents-ingestion`; round 1 CHANGES REQUIRED from both reviewers, round 2 security APPROVE and independent CHANGES REQUIRED, both fixed) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
+| M2 | Documents and ingestion | **done locally, merged into `main`** (3 review rounds, both reviewers APPROVE; broker/Qdrant/nginx/image behaviour NOT verified: first CI run decides) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
 | M3 | Ask with RAG | todo | |
 | M4 | Angular app | todo | |
 | M5 | Smart features | todo | |
@@ -164,6 +164,9 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
 - **M2, the PDF child is a resource limit, not a security boundary** (ADR-008): same user as the worker (on Linux it could read the worker's environment through `/proc`),
   unbounded output, a grandchild survives the timeout kill, and on Windows the timeout is not enforced while stdin is blocked. A writer can still occupy the single worker for up
   to 60 s per upload (20 uploads a minute): honest documents behind them may be failed by the sweeper (reprocess works). Lower timeout, per-user pending cap or a second worker.
+- **M2, small items from the round-3 reviews, none blocking:** a hostile child that prints deeply nested JSON raises an uncaught `RecursionError` in the sandbox parent (the handler retries it
+  three times and nothing crashes; catch it and `MemoryError` as `Pdf.Unreadable`); `check-compose.py` "no service runs as root" only sees an explicit `user:` (an image that defaults to root
+  is not detected) and the Docker-engine check only matches `docker.sock`.
 - **M2, invisible characters other than the tag block** (variation selectors, U+3164, U+2800) are not stripped; an all-tag chunk becomes empty; the scan misses homoglyphs. M3 strips before prompting.
 - **M2, PDF parsing is bounded by time and memory** since review round 1 (child process, killed after 60 s, 2 GiB cap on Linux; ADR-008). Not
   run in a container here: the Linux memory cap (`RLIMIT_AS`) is untested on a real kernel, and the child is started with `python -E -m app.adapters.extraction.child`
@@ -179,8 +182,12 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   is pattern based (English, two Hindi samples), false positives are accepted and false negatives certainly exist: it makes attempts visible, it is not a defence.
 - **M2, file housekeeping:** if removing a file after a committed delete fails it is logged and the file stays; `.incoming/` is never swept after a crash.
 - **M2, the chunk size is an estimate**: 4 letters or spaces per token, 2 non-ASCII characters, 1 digit or punctuation mark (ASCII). It was measured in review round 2 against the real e5
-  tokenizer (`tokenizer.json` of `intfloat/multilingual-e5-small`, with the `passage: ` prefix) on generated English, Hindi, numeric tables, URLs and mixed text: before the change tables
-  reached 569 tokens and URLs 637 (the model silently drops everything after 512), after it the maximum was 411 and no chunk exceeded 512. Generated text, not your documents: re-measure on real ones.
+  tokenizer (`tokenizer.json` of `intfloat/multilingual-e5-small`, with the `passage: ` prefix) on generated text: before the change tables reached 569 tokens and URLs 637 (the model silently
+  drops everything after 512); after it English, Hindi, tables, digit runs, URLs, hex, code, punctuation and mixed text stayed under 512 (largest 485). **Not covered** (round-3 measurement):
+  random lowercase strings (email lists up to 703, base64 up to 1016) and non-Latin, non-Devanagari scripts (CJK, Arabic, Cyrillic, Thai, emoji, accented Latin: 659 to 990), roughly 1 token per
+  character, so those chunks exceed 512 and lose their tail (retrieval quality only). The fix is to count with the real tokenizer in the worker (the model is loaded there anyway). Also, a
+  digit-heavy document now yields up to twice the chunks (about 11,000 from 5 M characters) and the embed step has no wall-clock bound: a per-document chunk cap or embed timeout. Generated text,
+  not your documents: re-measure on real ones.
 - **M2, `rowversion` conflicts for Documents:** delete and reprocess start again after losing a race (3 attempts, unit tested with a scripted failure); no
   test provokes the real SQL Server conflict through the API, and a persistent conflict still answers 409 through the M1 handler.
 - **M2, the upload rate limit is per API process** (like the login gate), and `Documents:BackgroundJobs` (dispatcher, sweeper) would run in every instance of a
@@ -387,3 +394,12 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   a `guest` broker login (47 invariants; 16 of 16 compose mutations caught); ADR-007 and ADR-008 say plainly that the worker holds the shared login and that the child is a resource limit, not a boundary; nginx
   comment on address-keyed limits. Python: 299 passed + 1 skipped, coverage 97.45%; 5 new Python mutations caught. One slip of mine in this round: an append script truncated an existing test file when it failed
   halfway; restored from git and the new tests moved to their own files.
+- M2 round 3 (`9bd11e7`, narrow check of the fixes for the round-2 MAJOR and MINOR): independent reviewer **APPROVE** and security reviewer **APPROVE**, no BLOCKER or MAJOR. Independent: real PDFs with a
+  ToUnicode map (Hindi, astral, lone high and low surrogates, adjacent lone halves, CJK) through the real `SandboxedExtractor` without `-X utf8` on Windows, 5 M Devanagari characters in 4 s; 18 hostile
+  samples chunked with the real code and counted with the real e5 tokenizer (largest 485 for the sample types the estimate is built for; see the known gap for what it does not cover); 13 compose
+  mutations of its own caught; all its earlier mutations caught against the changed code. Security: hostile children against the real parent (no injection, forged code or memory problem; 160 MB peak for
+  5 M astral characters), the three compose mutations it had found are caught. Doc-only follow-up after approval: the `tokens.py` docstring now says what was and was not measured (no logic changed).
+  **M2 merged into `main` after this round.** Review summary: 3 rounds; round 1 both CHANGES REQUIRED (3 MAJOR each), round 2 security APPROVE and independent CHANGES REQUIRED (1 new MAJOR, caused by the
+  round-1 sandbox), round 3 both APPROVE. Final numbers on `9bd11e7` plus the docstring: .NET 894 passed + 7 skipped (Domain 187, Architecture 15, Application 291, Integration 401; the 7 are the broker
+  tests); Python 299 passed + 1 skipped + 7 integration deselected, coverage 97.45%; ruff, mypy, `dotnet format` clean, build 0 warnings; compose 47/47. The first CI run is the real verification of everything
+  that needs Docker, a broker, a Qdrant server, nginx, the e5 model or a Linux kernel.
