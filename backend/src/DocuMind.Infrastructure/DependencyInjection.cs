@@ -85,6 +85,7 @@ public static class DependencyInjection
         services.AddScoped<IDocumentFolderLookup, DocumentFolderLookup>();
         services.AddScoped<OutboxDispatchService>();
         services.AddScoped<StuckDocumentSweeper>();
+        services.AddScoped<OutboxPurger>();
 
         services.AddSingleton<RabbitMqConnection>();
         services.AddSingleton<RabbitMqPublisher>();

@@ -18,6 +18,15 @@ public sealed class RateLimitOptions
 
     /// <summary>Uploads per signed-in user per minute.</summary>
     public int UploadPerMinute { get; set; } = 20;
+
+    /// <summary>
+    /// Uploads one user may have in flight at once. The per-minute limit only counts starts, and a slow body can be held open
+    /// for a long time while the whole form is buffered to disk, so it does not bound the disk and connections used.
+    /// </summary>
+    public int UploadConcurrentPerUser { get; set; } = 3;
+
+    /// <summary>Uploads in flight at once across all users.</summary>
+    public int UploadConcurrentTotal { get; set; } = 16;
 }
 
 internal static class RateLimitPolicies

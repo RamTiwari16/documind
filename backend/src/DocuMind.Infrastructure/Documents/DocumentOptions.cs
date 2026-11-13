@@ -13,6 +13,9 @@ public sealed class DocumentOptions
     /// <summary>Pending or Processing for this long and the document is failed as timed out.</summary>
     public TimeSpan StuckAfter { get; set; } = TimeSpan.FromMinutes(30);
 
+    /// <summary>Published outbox rows are purged after this long (they hold the original file name of the upload).</summary>
+    public TimeSpan OutboxRetention { get; set; } = TimeSpan.FromDays(7);
+
     /// <summary>The outbox dispatcher and the stuck-document sweeper. Tests that need a quiet database switch them off.</summary>
     public bool BackgroundJobs { get; set; } = true;
 
@@ -38,6 +41,11 @@ internal sealed class DocumentOptionsValidator : IValidateOptions<DocumentOption
             failures.Add("Documents:StuckAfter must be at least one minute (ingestion of a large PDF takes a while).");
         }
 
+        if (options.OutboxRetention < TimeSpan.FromHours(1))
+        {
+            failures.Add("Documents:OutboxRetention must be at least one hour (a message that is still being retried must survive).");
+        }
+
         if (options.DispatchInterval < TimeSpan.FromMilliseconds(100) || options.SweepInterval < TimeSpan.FromSeconds(1))
         {
             failures.Add("Documents:DispatchInterval must be at least 100 ms and Documents:SweepInterval at least one second.");
@@ -57,6 +65,8 @@ internal sealed class DocumentSettings(IOptions<DocumentOptions> options) : IDoc
     public long MaxUploadBytes => options.Value.MaxUploadBytes;
 
     public TimeSpan StuckAfter => options.Value.StuckAfter;
+
+    public TimeSpan OutboxRetention => options.Value.OutboxRetention;
 }
 
 public sealed class StorageOptions

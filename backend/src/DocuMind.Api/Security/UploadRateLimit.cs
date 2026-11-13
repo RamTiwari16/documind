@@ -24,9 +24,66 @@ internal sealed class UploadRateLimiter(IOptions<RateLimitOptions> options) : ID
                 AutoReplenishment = true,
             }));
 
+    // How many uploads are in flight, per user and in all. A lease is held for the whole request, form buffering included.
+    private readonly PartitionedRateLimiter<string> _concurrentPerUser = PartitionedRateLimiter.Create<string, string>(user =>
+        RateLimitPartition.GetConcurrencyLimiter(
+            user,
+            _ => new ConcurrencyLimiterOptions { PermitLimit = Math.Max(1, options.Value.UploadConcurrentPerUser), QueueLimit = 0 }));
+
+    private readonly ConcurrencyLimiter _concurrentTotal = new(
+        new ConcurrencyLimiterOptions { PermitLimit = Math.Max(1, options.Value.UploadConcurrentTotal), QueueLimit = 0 });
+
     public RateLimitLease Acquire(HttpContext http) => _limiter.AttemptAcquire(KeyOf(http));
 
-    public void Dispose() => _limiter.Dispose();
+    /// <summary>A lease for one upload in flight, or a failed lease when this user (or everybody) has too many already.</summary>
+    public RateLimitLease AcquireConcurrent(HttpContext http)
+    {
+        var perUser = _concurrentPerUser.AttemptAcquire(KeyOf(http));
+        if (!perUser.IsAcquired)
+        {
+            return perUser;
+        }
+
+        var total = _concurrentTotal.AttemptAcquire();
+        if (total.IsAcquired)
+        {
+            return new BothLeases(perUser, total);
+        }
+
+        perUser.Dispose();
+        return total;
+    }
+
+    public void Dispose()
+    {
+        _limiter.Dispose();
+        _concurrentPerUser.Dispose();
+        _concurrentTotal.Dispose();
+    }
+
+    private sealed class BothLeases(RateLimitLease perUser, RateLimitLease total) : RateLimitLease
+    {
+        public override bool IsAcquired => true;
+
+        public override IEnumerable<string> MetadataNames => [];
+
+        public override bool TryGetMetadata(string metadataName, out object? metadata)
+        {
+            metadata = null;
+            return false;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                total.Dispose();
+                perUser.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
 
     private static string KeyOf(HttpContext http) =>
         http.User.FindFirstValue("sub") is { Length: > 0 } user
@@ -41,7 +98,9 @@ internal sealed class UploadRateLimitFilter(UploadRateLimiter limiter) : IEndpoi
         using var lease = limiter.Acquire(context.HttpContext);
         if (lease.IsAcquired)
         {
-            return await next(context);
+            // Held until the request ends: this is what bounds uploads in flight, however slowly their bodies arrive.
+            using var inFlight = limiter.AcquireConcurrent(context.HttpContext);
+            return inFlight.IsAcquired ? await next(context) : TooManyUploads;
         }
 
         if (lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
@@ -49,7 +108,10 @@ internal sealed class UploadRateLimitFilter(UploadRateLimiter limiter) : IEndpoi
             context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
         }
 
-        return ProblemMapping.Problem(
-            StatusCodes.Status429TooManyRequests, "Too many requests", "RateLimit.Exceeded", "Too many uploads. Please wait and try again.");
+        return TooManyUploads;
     }
+
+    private static IResult TooManyUploads =>
+        ProblemMapping.Problem(
+            StatusCodes.Status429TooManyRequests, "Too many requests", "RateLimit.Exceeded", "Too many uploads. Please wait and try again.");
 }

@@ -4,26 +4,26 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
+from qdrant_client import AsyncQdrantClient
 
 from app import worker
 from app.adapters.embeddings.fake import FakeEmbedder
 from app.adapters.embeddings.local_e5 import LocalE5Embedder
-from app.config import Settings
+from app.adapters.extraction.sandboxed import SandboxedExtractor
+from app.config import WorkerSettings
 from app.core.topology import INGESTION_QUEUE
-from tests.conftest import TEST_API_KEY
 
 BROKER_PASSWORD = "broker-password-sentinel"
 
 
-def _settings(**changes: Any) -> Settings:
+def _settings(**changes: Any) -> WorkerSettings:
     values: dict[str, Any] = {
-        "internal_api_key": TEST_API_KEY,
         "rabbitmq_user": "documind",
         "rabbitmq_password": BROKER_PASSWORD,
         "embedding_backend": "fake",
     }
     values.update(changes)
-    return Settings(_env_file=None, **values)
+    return WorkerSettings(_env_file=None, **values)
 
 
 # --- doubles for the aio-pika connection -------------------------------------------------------
@@ -61,8 +61,10 @@ class FakeConnection:
     def __init__(self) -> None:
         self.log: list[str] = []
         self.channel_ = FakeChannel(self.log)
+        self.channel_kwargs: dict[str, Any] = {}
 
-    async def channel(self) -> FakeChannel:
+    async def channel(self, **kwargs: Any) -> FakeChannel:
+        self.channel_kwargs = kwargs
         return self.channel_
 
     async def close(self) -> None:
@@ -106,7 +108,7 @@ def _connect(state: dict[str, Any]) -> Callable[..., Any]:
     return connect
 
 
-async def _run_until_started_then_stop(state: dict[str, Any], settings: Settings) -> None:
+async def _run_until_started_then_stop(state: dict[str, Any], settings: WorkerSettings) -> None:
     stop = asyncio.Event()
     task = asyncio.create_task(worker.run(stop, settings, connect=_connect(state)))
     for _ in range(50):
@@ -129,6 +131,9 @@ async def test_the_worker_consumes_the_ingestion_queue_one_message_at_a_time_and
     connection: FakeConnection = wired["connection"]
     assert connection.log == ["qos(1)", "topology", "consume", "cancel(tag-1)", "close"]
     assert connection.channel_.requested_queues == [INGESTION_QUEUE]
+    # aio-pika drops a returned (unroutable) message silently unless the channel is opened like
+    # this.
+    assert connection.channel_kwargs == {"on_return_raises": True}
     assert wired["connect_kwargs"] == {
         "host": "localhost",
         "port": 5672,
@@ -158,7 +163,7 @@ async def test_a_delivered_message_is_handed_to_settle_with_the_handler(
 
 
 async def _start_with_a_blocked_message(
-    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, settings: Settings
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, settings: WorkerSettings
 ) -> tuple[asyncio.Event, asyncio.Task[None], asyncio.Event]:
     """A worker busy with one message (blocked until `release` is set) when `stop` is set."""
     release = asyncio.Event()
@@ -265,7 +270,6 @@ async def test_serve_runs_the_worker_with_a_stop_event(monkeypatch: pytest.Monke
 
 @pytest.mark.usefixtures("restore_logging")
 def test_main_configures_logging_and_starts_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("INTERNAL_API_KEY", TEST_API_KEY)
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
     started: list[bool] = []
     monkeypatch.setattr(worker, "_serve", lambda: started.append(True))
@@ -275,3 +279,21 @@ def test_main_configures_logging_and_starts_the_event_loop(monkeypatch: pytest.M
 
     assert started == [True]
     assert logging.getLogger().level == logging.ERROR
+
+
+def test_the_worker_hands_its_time_memory_and_size_limits_to_the_pdf_extractor() -> None:
+    settings = _settings(
+        pdf_timeout_seconds=7.0, pdf_memory_limit_mb=123, max_pdf_pages=9, max_pdf_chars=4321
+    )
+
+    service = worker.build_service(
+        settings,
+        embedder=FakeEmbedder(dimension=4),
+        qdrant=AsyncQdrantClient(":memory:"),
+        publisher=FakePublisher(),
+    )
+
+    extractor = service._extractor
+    assert isinstance(extractor, SandboxedExtractor)
+    assert extractor._timeout == 7.0
+    assert extractor._arguments == ["9", "4321", "123"]

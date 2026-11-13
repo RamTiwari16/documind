@@ -4,24 +4,40 @@ from typing import Literal
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_COMMON = SettingsConfigDict(
+    env_file=".env",
+    env_file_encoding="utf-8",
+    env_ignore_empty=True,
+    extra="ignore",
+    hide_input_in_errors=True,
+)
+
 
 class Settings(BaseSettings):
-    """Runtime configuration. Every field must also appear in `.env.example`."""
+    """Configuration of the AI service (the HTTP container). Every field must also appear in
+    `.env.example`.
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        env_ignore_empty=True,
-        extra="ignore",
-        hide_input_in_errors=True,
-    )
+    The ingestion worker has its own `WorkerSettings`: it parses untrusted files, so it must not be
+    handed the Gemini key or the internal API key just because they live in the same class."""
+
+    model_config = _COMMON
 
     # The only authentication between the .NET API and this service: refuse short keys.
     internal_api_key: SecretStr = Field(min_length=32)
     gemini_api_key: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
-    # --- ingestion worker (ai-worker only; the API container does not need these) ---
+
+class WorkerSettings(BaseSettings):
+    """Configuration of the ingestion worker (`ai-worker`). Documented in `worker.env.example`.
+
+    There is deliberately no field for the Gemini key or the internal API key: the worker never
+    needs them, and a compromised PDF parser must not find them in its environment."""
+
+    model_config = _COMMON
+
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
     rabbitmq_host: str = "localhost"
     rabbitmq_port: int = Field(default=5672, ge=1, le=65535)
     # No defaults for the login: the worker refuses to start without them (no "guest/guest").
@@ -47,6 +63,10 @@ class Settings(BaseSettings):
     max_file_bytes: int = Field(default=25 * 1024 * 1024, ge=1024)
     max_pdf_pages: int = Field(default=500, ge=1)
     max_pdf_chars: int = Field(default=5_000_000, ge=1000)
+    # Parsing runs in a child process that is killed when it takes longer than this (pypdf is slow
+    # on hostile files) or grows past the memory cap (0 = no cap; Linux only).
+    pdf_timeout_seconds: float = Field(default=60.0, gt=0.0)
+    pdf_memory_limit_mb: int = Field(default=2048, ge=0)
 
     # Retries of a failing message: the delay doubles from the base up to the cap (3 attempts).
     retry_base_seconds: float = Field(default=2.0, ge=0.0)

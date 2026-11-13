@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -29,7 +30,7 @@ from app.core.errors import (
     message_for,
 )
 from app.core.ids import point_id
-from app.core.injection import scan
+from app.core.injection import scan, strip_tag_characters
 from app.core.messages import (
     DocumentDeleted,
     DocumentFailed,
@@ -76,7 +77,9 @@ class IngestionService:
         if not chunks:
             raise PermanentIngestionError("Pdf.NoText")
 
+        # Scan what the file really contains; store and embed only the visible text.
         flags = [scan(chunk.text) for chunk in chunks]
+        chunks = [replace(chunk, text=strip_tag_characters(chunk.text)) for chunk in chunks]
         vectors = await self._embed([chunk.text for chunk in chunks])
         points = [
             ChunkPoint(
@@ -178,7 +181,7 @@ class IngestionService:
         return {
             "documentId": str(message.document_id),
             "folderId": str(message.folder_id),
-            "fileName": message.file_name,
+            "fileName": strip_tag_characters(message.file_name),
             "page": chunk.page,
             "chunkNo": chunk.chunk_no,
             "text": chunk.text,

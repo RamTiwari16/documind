@@ -20,13 +20,13 @@ from qdrant_client import AsyncQdrantClient
 from app.adapters.embeddings.base import EmbeddingModel
 from app.adapters.embeddings.fake import FakeEmbedder
 from app.adapters.embeddings.local_e5 import LocalE5Embedder
-from app.adapters.extraction.pypdf_extractor import PypdfExtractor
+from app.adapters.extraction.sandboxed import SandboxedExtractor
 from app.adapters.messaging.base import EventPublisher
 from app.adapters.messaging.consumer import settle
 from app.adapters.messaging.publisher import AioPikaPublisher
 from app.adapters.messaging.topology import declare_topology
 from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
-from app.config import Settings
+from app.config import WorkerSettings
 from app.core.topology import INGESTION_QUEUE, MAX_DELIVERY_ATTEMPTS
 from app.logging_config import configure_logging
 from app.services.ingestion_handler import IngestionMessageHandler
@@ -45,22 +45,25 @@ class WorkerConfigurationError(RuntimeError):
     """The worker cannot start with the settings it was given (the text never contains a secret)."""
 
 
-def build_embedder(settings: Settings) -> EmbeddingModel:
+def build_embedder(settings: WorkerSettings) -> EmbeddingModel:
     if settings.embedding_backend == "fake":
         return FakeEmbedder(dimension=FAKE_EMBEDDING_DIMENSION)
     return LocalE5Embedder(settings.embedding_model, batch_size=settings.embedding_batch_size)
 
 
 def build_service(
-    settings: Settings,
+    settings: WorkerSettings,
     *,
     embedder: EmbeddingModel,
     qdrant: AsyncQdrantClient,
     publisher: EventPublisher,
 ) -> IngestionService:
     return IngestionService(
-        extractor=PypdfExtractor(
-            max_pages=settings.max_pdf_pages, max_chars=settings.max_pdf_chars
+        extractor=SandboxedExtractor(
+            max_pages=settings.max_pdf_pages,
+            max_chars=settings.max_pdf_chars,
+            timeout_seconds=settings.pdf_timeout_seconds,
+            memory_limit_mb=settings.pdf_memory_limit_mb,
         ),
         embedder=embedder,
         store=QdrantVectorStore(
@@ -77,7 +80,7 @@ def build_service(
     )
 
 
-def _broker_login(settings: Settings) -> tuple[str, str]:
+def _broker_login(settings: WorkerSettings) -> tuple[str, str]:
     user = settings.rabbitmq_user
     password = settings.rabbitmq_password.get_secret_value() if settings.rabbitmq_password else None
     if not user or not password:
@@ -87,11 +90,11 @@ def _broker_login(settings: Settings) -> tuple[str, str]:
 
 async def run(
     stop: asyncio.Event,
-    settings: Settings | None = None,
+    settings: WorkerSettings | None = None,
     *,
     connect: Connect = aio_pika.connect_robust,
 ) -> None:
-    settings = settings or Settings()
+    settings = settings or WorkerSettings()
     user, password = _broker_login(settings)
 
     embedder = build_embedder(settings)
@@ -110,7 +113,10 @@ async def run(
         virtualhost=settings.rabbitmq_vhost,
     )
     try:
-        channel = await connection.channel()
+        # on_return_raises: with aio-pika's default a returned (unroutable) message is silently
+        # dropped, and the failure report or the retry that nobody can receive would vanish instead
+        # of failing.
+        channel = await connection.channel(on_return_raises=True)
         await channel.set_qos(prefetch_count=1)
         exchange = await declare_topology(channel)
         publisher = AioPikaPublisher(exchange)
@@ -158,7 +164,7 @@ async def _serve() -> None:
 
 
 def main() -> None:
-    configure_logging(Settings().log_level)
+    configure_logging(WorkerSettings().log_level)
     asyncio.run(_serve())
 
 

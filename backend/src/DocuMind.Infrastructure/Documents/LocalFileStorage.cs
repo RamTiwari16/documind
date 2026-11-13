@@ -23,7 +23,8 @@ public sealed partial class LocalFileStorage : IFileStorage
 
     public LocalFileStorage(IOptions<StorageOptions> options, ILogger<LocalFileStorage> logger)
     {
-        _root = Path.GetFullPath(options.Value.RootPath);
+        // No trailing separator: with "/data/files/" every path would look like it is outside the root and every delete refused.
+        _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.Value.RootPath));
         _logger = logger;
     }
 
@@ -153,10 +154,14 @@ public sealed partial class LocalFileStorage : IFileStorage
         }
         else
         {
-            Directory.CreateDirectory(
-                directory,
+            const UnixFileMode Shared =
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead |
-                UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+
+            // mkdir applies the process umask to the mode it is given, so set the mode again afterwards: the worker (another
+            // user) must be able to enter the folder whatever the umask of this container is.
+            Directory.CreateDirectory(directory, Shared);
+            File.SetUnixFileMode(directory, Shared);
         }
     }
 

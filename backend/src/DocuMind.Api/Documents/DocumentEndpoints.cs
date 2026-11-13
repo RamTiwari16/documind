@@ -17,6 +17,9 @@ internal sealed class DocumentEndpoints : IEndpointModule
     /// <summary>Multipart framing (boundaries, part headers, the other form fields) on top of the largest file.</summary>
     private const long MultipartOverheadBytes = 1024 * 1024;
 
+    private static readonly Error UnreadableForm =
+        Error.Validation("Document.UploadUnreadable", "The upload could not be read. Send one PDF file in a multipart/form-data request.");
+
     private static readonly Error ExactlyOneFile =
         Error.Validation("Document.OneFileRequired", "Send exactly one PDF file in a multipart/form-data request.");
 
@@ -54,14 +57,28 @@ internal sealed class DocumentEndpoints : IEndpointModule
     }
 
     private static async Task<IResult> UploadAsync(
-        Guid id, HttpRequest request, ICommandHandler<UploadDocumentCommand, DocumentSummary> handler, CancellationToken cancellationToken)
+        Guid id,
+        HttpRequest request,
+        ICommandHandler<UploadDocumentCommand, DocumentSummary> handler,
+        IDocumentSettings settings,
+        CancellationToken cancellationToken)
     {
+        var maxUploadBytes = settings.MaxUploadBytes;
         if (!request.HasFormContentType)
         {
             return ExactlyOneFile.ToProblem();
         }
 
-        var form = await request.ReadFormAsync(cancellationToken);
+        IFormCollection form;
+        try
+        {
+            form = await request.ReadFormAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or BadHttpRequestException or IOException)
+        {
+            return UnreadableUpload(exception, maxUploadBytes);
+        }
+
         if (form.Files.Count != 1)
         {
             return ExactlyOneFile.ToProblem();
@@ -72,6 +89,18 @@ internal sealed class DocumentEndpoints : IEndpointModule
         var result = await handler.Handle(new UploadDocumentCommand(id, file.FileName, content), cancellationToken);
         return result.IsFailure ? result.Error.ToProblem() : Results.Created($"/api/documents/{result.Value.Id}", result.Value);
     }
+
+    /// <summary>
+    /// A body that cannot be read as a form: too many fields or part headers, no boundary, truncated, a chunked body over the
+    /// cap, a stalled or aborted client. It is the client's fault, so it is answered as one (413, 408 or 400) and not as a
+    /// server error with a stack trace in the log.
+    /// </summary>
+    internal static IResult UnreadableUpload(Exception exception, long maxUploadBytes) =>
+        exception is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }
+            ? DocumentErrors.TooLarge(maxUploadBytes).ToProblem()
+            : exception is BadHttpRequestException { StatusCode: StatusCodes.Status408RequestTimeout }
+                ? ProblemMapping.Problem(StatusCodes.Status408RequestTimeout, "Request timeout", "Document.UploadTimedOut", "The upload took too long to arrive.")
+                : UnreadableForm.ToProblem();
 
     private static async Task<IResult> ListAsync(
         Guid id,

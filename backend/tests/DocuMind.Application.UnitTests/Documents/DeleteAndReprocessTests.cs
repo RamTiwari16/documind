@@ -7,6 +7,7 @@ using DocuMind.Domain.Common;
 using DocuMind.Domain.Contracts.Audit;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Documents;
+using Microsoft.EntityFrameworkCore;
 
 namespace DocuMind.Application.UnitTests.Documents;
 
@@ -169,5 +170,102 @@ public class DeleteAndReprocessTests
         (await Reprocess(TestCurrentUser.As(Role.Manager), document.Id)).Error.ShouldBe(DocumentErrors.NotFound);
         (await Reprocess(TestCurrentUser.As(Role.Manager), Guid.NewGuid())).Error.ShouldBe(DocumentErrors.NotFound);
         document.Status.ShouldBe(DocumentStatus.Failed);
+    }
+
+    // --- the race with the dispatcher (independent review of M2) --------------------------------------------------------
+
+    [Fact]
+    public async Task A_delete_that_loses_a_race_with_the_dispatcher_starts_again_and_succeeds()
+    {
+        // The dispatcher marks a document Processing when its upload message goes out, which changes the row version:
+        // the first save of the delete is refused. The user did nothing wrong, so the delete runs again.
+        var document = _w.AddDocument(DocumentStatus.Pending);
+        _w.Db.SaveFailuresOnce.Enqueue(new DbUpdateConcurrencyException());
+        _w.Db.OnClearTracker = () =>
+        {
+            _w.Db.Documents.Clear();
+            _w.Db.Documents.Add(document);
+            _w.Db.OutboxMessages.Clear();
+            _w.Audit.Entries.Clear();
+        };
+
+        var result = await Delete(TestCurrentUser.As(Role.Manager), document.Id);
+
+        result.IsSuccess.ShouldBeTrue();
+        _w.Db.SaveCalls.ShouldBe(2);
+        _w.Db.ClearTrackerCalls.ShouldBe(1);
+        _w.Db.Documents.ShouldBeEmpty();
+        _w.Db.OutboxMessages.ShouldHaveSingleItem().Type.ShouldBe("document.deleted");
+        _w.Audit.Entries.ShouldHaveSingleItem();
+        _w.Storage.Deleted.ShouldBe([document.StoragePath]);
+    }
+
+    [Fact]
+    public async Task A_delete_that_keeps_losing_gives_up_with_the_conflict_and_leaves_the_file_alone()
+    {
+        var document = _w.AddDocument();
+        _w.Db.SaveException = new DbUpdateConcurrencyException();
+        _w.Db.OnClearTracker = () =>
+        {
+            _w.Db.Documents.Clear();
+            _w.Db.Documents.Add(document); // the database still holds the document: nothing was committed
+        };
+
+        await Should.ThrowAsync<DbUpdateConcurrencyException>(() => Delete(TestCurrentUser.As(Role.Manager), document.Id));
+
+        _w.Db.SaveCalls.ShouldBe(3);
+        _w.Storage.Deleted.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_delete_that_finds_the_document_gone_when_it_starts_again_is_not_found()
+    {
+        var document = _w.AddDocument();
+        _w.Db.SaveFailuresOnce.Enqueue(new DbUpdateConcurrencyException());
+        _w.Db.OnClearTracker = () => _w.Db.Documents.Clear(); // somebody else deleted it first
+
+        var result = await Delete(TestCurrentUser.As(Role.Manager), document.Id);
+
+        result.Error.ShouldBe(DocumentErrors.NotFound);
+        _w.Storage.Deleted.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_reprocess_that_loses_a_race_and_finds_the_document_busy_answers_with_the_state_conflict()
+    {
+        var document = _w.AddDocument(DocumentStatus.Failed);
+        _w.Db.SaveFailuresOnce.Enqueue(new DbUpdateConcurrencyException());
+        _w.Db.OnClearTracker = () =>
+        {
+            _w.Db.OutboxMessages.Clear();
+            _w.Audit.Entries.Clear();
+            document.MarkProcessing(_w.Clock.UtcNow); // what the database holds now: somebody else got there first
+        };
+
+        var result = await Reprocess(TestCurrentUser.As(Role.Manager), document.Id);
+
+        result.Error.Type.ShouldBe(ErrorType.Conflict);
+        _w.Db.SaveCalls.ShouldBe(1);
+        _w.Db.OutboxMessages.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_reprocess_that_loses_a_race_but_is_still_allowed_starts_again_and_succeeds()
+    {
+        var document = _w.AddDocument(DocumentStatus.Failed);
+        _w.Db.SaveFailuresOnce.Enqueue(new DbUpdateConcurrencyException());
+        _w.Db.OnClearTracker = () =>
+        {
+            _w.Db.OutboxMessages.Clear();
+            _w.Audit.Entries.Clear();
+            document.MarkFailed("Pdf.Unreadable", _w.Clock.UtcNow); // back to what the database holds: still Failed
+        };
+
+        var result = await Reprocess(TestCurrentUser.As(Role.Manager), document.Id);
+
+        result.IsSuccess.ShouldBeTrue();
+        _w.Db.SaveCalls.ShouldBe(2);
+        _w.Db.OutboxMessages.ShouldHaveSingleItem().Type.ShouldBe("document.uploaded");
+        document.Status.ShouldBe(DocumentStatus.Pending);
     }
 }

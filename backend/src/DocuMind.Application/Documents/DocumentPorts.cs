@@ -26,6 +26,9 @@ public interface IDocumentSettings
 
     /// <summary>Pending or Processing for this long means nobody is going to answer (the sweeper fails the document).</summary>
     TimeSpan StuckAfter { get; }
+
+    /// <summary>Published outbox rows are kept this long, then purged (they hold the original file name).</summary>
+    TimeSpan OutboxRetention { get; }
 }
 
 /// <summary>Sends one message to the broker and returns when the broker has confirmed it (or throws).</summary>

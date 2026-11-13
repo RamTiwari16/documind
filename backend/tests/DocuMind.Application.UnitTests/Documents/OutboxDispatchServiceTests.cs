@@ -2,6 +2,7 @@ using DocuMind.Application.Documents;
 using DocuMind.Application.UnitTests.TestSupport;
 using DocuMind.Domain.Documents;
 using DocuMind.Domain.Outbox;
+using Microsoft.EntityFrameworkCore;
 
 namespace DocuMind.Application.UnitTests.Documents;
 
@@ -168,5 +169,52 @@ public class OutboxDispatchServiceTests
         (await Dispatcher().DispatchDueAsync(20, CancellationToken.None)).ShouldBe(0);
 
         _w.Db.SaveCalls.ShouldBe(0);
+    }
+
+    // --- failures must be visible, and a lost race must not crash the dispatcher ------------------------------------------
+
+    [Fact]
+    public async Task A_failed_publish_names_the_kind_of_failure_and_nothing_else()
+    {
+        Queue("document.uploaded", Uploaded(Guid.NewGuid()));
+        _publisher.FailWhenPayloadContains["storagePath"] = new IOException("broker at 10.1.2.3 refused the password hunter2");
+        var dispatcher = Dispatcher();
+
+        await dispatcher.DispatchDueAsync(20, CancellationToken.None);
+
+        dispatcher.LastFailure.ShouldBe(nameof(IOException));
+    }
+
+    [Fact]
+    public async Task A_clean_run_reports_no_failure()
+    {
+        Queue("document.uploaded", Uploaded(Guid.NewGuid()));
+        var dispatcher = Dispatcher();
+
+        await dispatcher.DispatchDueAsync(20, CancellationToken.None);
+
+        dispatcher.LastFailure.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_document_that_changes_while_its_message_is_marked_does_not_make_the_message_go_out_twice()
+    {
+        // The delete that follows an upload can remove the document between the dispatcher's read and its save. The upload message
+        // has gone out; it must be recorded as published all the same, or it would be sent again AFTER the delete.
+        var document = _w.AddDocument(DocumentStatus.Pending);
+        var message = Queue("document.uploaded", Uploaded(document.Id));
+        _w.Db.SaveFailuresOnce.Enqueue(new DbUpdateConcurrencyException());
+        var dispatcher = Dispatcher();
+
+        var published = await dispatcher.DispatchDueAsync(20, CancellationToken.None);
+
+        published.ShouldBe(1);
+        message.ProcessedAt.ShouldNotBeNull();
+        _w.Db.ClearTrackerCalls.ShouldBe(1);
+        _w.Db.SaveCalls.ShouldBe(2); // the one that lost, then the one that records only the message
+        _publisher.Published.ShouldHaveSingleItem();
+
+        await Dispatcher().DispatchDueAsync(20, CancellationToken.None);
+        _publisher.Published.ShouldHaveSingleItem(); // and never again
     }
 }
