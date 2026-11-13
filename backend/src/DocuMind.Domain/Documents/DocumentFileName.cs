@@ -39,17 +39,22 @@ public static class DocumentFileName
     }
 
     /// <summary>
-    /// Drops control characters and Unicode "format" characters. The format characters include the right-to-left override,
-    /// which can make "report\u202Egpj.pdf" DISPLAY as "reportfdp.jpg", and zero-width characters that hide differences.
+    /// Drops control characters, line and paragraph separators and Unicode "format" characters. The format characters include
+    /// the right-to-left override, which can make "report\u202Egpj.pdf" DISPLAY as "reportfdp.jpg", zero-width characters that
+    /// hide differences, and the "tag" block (U+E0000...) that spells ASCII invisibly: text a person cannot see but a model may
+    /// read. The walk is by code point, not by UTF-16 unit: the tag block is outside the BMP, and a unit-by-unit check sees
+    /// only surrogates and lets it through.
     /// </summary>
     private static string StripInvisible(string value)
     {
         var builder = new StringBuilder(value.Length);
-        foreach (var character in value)
+        foreach (var rune in value.EnumerateRunes())
         {
-            if (!char.IsControl(character) && CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.Format)
+            var category = Rune.GetUnicodeCategory(rune);
+            if (!Rune.IsControl(rune)
+                && category is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
             {
-                builder.Append(character);
+                builder.Append(rune.ToString());
             }
         }
 

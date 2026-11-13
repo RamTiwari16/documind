@@ -30,8 +30,13 @@ public sealed partial class OutboxDispatcherJob(
                 do
                 {
                     using var scope = scopes.CreateScope();
-                    published = await scope.ServiceProvider.GetRequiredService<OutboxDispatchService>()
-                        .DispatchDueAsync(settings.DispatchBatchSize, stoppingToken);
+                    var dispatcher = scope.ServiceProvider.GetRequiredService<OutboxDispatchService>();
+                    published = await dispatcher.DispatchDueAsync(settings.DispatchBatchSize, stoppingToken);
+                    if (dispatcher.LastFailure is { } failure)
+                    {
+                        // Not silent: with the broker down (or RabbitMq:Enabled=false) documents would otherwise just time out.
+                        LogPublishFailed(logger, failure);
+                    }
                 }
                 while (published == settings.DispatchBatchSize && !stoppingToken.IsCancellationRequested);
             }
@@ -61,6 +66,9 @@ public sealed partial class OutboxDispatcherJob(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Dispatching the outbox failed ({Reason}); it will be tried again.")]
     private static partial void LogDispatchFailed(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "An outbox message could not be published ({Reason}); it will be retried with a growing delay.")]
+    private static partial void LogPublishFailed(ILogger logger, string reason);
 }
 
 /// <summary>Fails the documents that nobody is going to answer for (see <see cref="StuckDocumentSweeper"/>), once a minute.</summary>
@@ -85,6 +93,8 @@ public sealed partial class StuckDocumentSweeperJob(
                 {
                     LogSwept(logger, swept);
                 }
+
+                await scope.ServiceProvider.GetRequiredService<OutboxPurger>().PurgeAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

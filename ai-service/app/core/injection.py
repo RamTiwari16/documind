@@ -71,7 +71,34 @@ _RULES: dict[str, tuple[re.Pattern[str], ...]] = {
     "markdown_image": (_normalise_pattern(r"!\[[^\]]{0,200}\]\(\s*https?://[^)\s]{1,500}"),),
 }
 
+HIDDEN_TEXT_FLAG = "hidden_text"
+
+# The Unicode "tag" block (U+E0000-E007F) mirrors ASCII invisibly: a person sees nothing, a model
+# may read a whole sentence ("ASCII smuggling"). Nothing legitimate in a business document uses it.
+_TAG_FIRST, _TAG_LAST = 0xE0000, 0xE007F
+_TAG_ASCII_FIRST, _TAG_ASCII_LAST = 0xE0020, 0xE007E
+
 _WHITESPACE = re.compile(r"\s+")
+
+
+def _is_tag(character: str) -> bool:
+    return _TAG_FIRST <= ord(character) <= _TAG_LAST
+
+
+def strip_tag_characters(text: str) -> str:
+    """The text without the invisible tag characters.
+
+    That is what is stored, embedded and later shown to the LLM.
+    """
+    return "".join(character for character in text if not _is_tag(character))
+
+
+def _decoded_tag_text(text: str) -> str:
+    return "".join(
+        chr(ord(character) - _TAG_FIRST)
+        for character in text
+        if _TAG_ASCII_FIRST <= ord(character) <= _TAG_ASCII_LAST
+    )
 
 
 def normalise(text: str) -> str:
@@ -82,9 +109,14 @@ def normalise(text: str) -> str:
 
 def scan(text: str) -> list[str]:
     """The sorted, unique names of the rules the text trips (never the text: it may be hostile)."""
-    normalised = normalise(text)
-    return sorted(
+    hidden = _decoded_tag_text(text)
+    # What the tag characters spell is scanned like visible text: where an attacker would hide it.
+    normalised = normalise(text + " " + hidden if hidden else text)
+    flags = {
         flag
         for flag, patterns in _RULES.items()
         if any(pattern.search(normalised) for pattern in patterns)
-    )
+    }
+    if any(_is_tag(character) for character in text):
+        flags.add(HIDDEN_TEXT_FLAG)
+    return sorted(flags)

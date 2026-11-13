@@ -266,4 +266,19 @@ public sealed class LocalFileStorageTests : IDisposable
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
+
+    [Fact]
+    public async Task A_root_with_a_trailing_separator_still_deletes_the_files_it_stored()
+    {
+        // "/data/files/" used to make every path look like it was outside the root: the delete was refused, the file stayed and the
+        // request still answered 204.
+        var storage = new LocalFileStorage(
+            Options.Create(new StorageOptions { RootPath = _root + Path.DirectorySeparatorChar }), NullLogger<LocalFileStorage>.Instance);
+        var stored = (await storage.SaveAsync(Guid.NewGuid(), Header, Stream("1.7 body"), 10_000, CancellationToken.None)).Value;
+        File.Exists(Path.Combine(_root, stored.StoragePath)).ShouldBeTrue();
+
+        await storage.DeleteAsync(stored.StoragePath, CancellationToken.None);
+
+        File.Exists(Path.Combine(_root, stored.StoragePath)).ShouldBeFalse();
+    }
 }

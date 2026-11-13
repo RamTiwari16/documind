@@ -147,3 +147,56 @@ async def test_a_shorter_rerun_removes_only_the_higher_chunks_of_that_document(
 
     assert await _stored(client, DOC_A) == [0, 1, 2]
     assert await _stored(client, DOC_B) == [0, 1, 2, 3, 4, 5]
+
+
+async def test_every_worker_ensures_the_payload_indexes_not_only_the_one_that_made_the_collection(
+    client: AsyncQdrantClient, store: QdrantVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[str] = []
+
+    async def record(collection_name: str, field_name: str, field_schema: object = None) -> None:
+        created.append(field_name)
+
+    monkeypatch.setattr(client, "create_payload_index", record)
+    another_worker = QdrantVectorStore(client, collection=COLLECTION, batch_size=64)
+
+    await another_worker.ensure_collection(DIMENSION)
+
+    # qdrant-client's local engine reports no payload schema, so every index looks missing here.
+    assert sorted(created) == ["chunkNo", "documentId", "folderId"]
+
+
+async def test_only_the_missing_payload_indexes_are_created(
+    client: AsyncQdrantClient, store: QdrantVectorStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[str] = []
+    real_get = client.get_collection
+
+    async def with_two_indexes(collection_name: str) -> object:
+        info = await real_get(collection_name)
+        return info.model_copy(
+            update={"payload_schema": {"folderId": object(), "chunkNo": object()}}
+        )
+
+    async def record(collection_name: str, field_name: str, field_schema: object = None) -> None:
+        created.append(field_name)
+
+    monkeypatch.setattr(client, "get_collection", with_two_indexes)
+    monkeypatch.setattr(client, "create_payload_index", record)
+    another_worker = QdrantVectorStore(client, collection=COLLECTION, batch_size=64)
+
+    await another_worker.ensure_collection(DIMENSION)
+
+    assert created == ["documentId"]
+
+
+async def test_a_collection_that_disappears_is_created_again_after_a_failed_write(
+    client: AsyncQdrantClient, store: QdrantVectorStore
+) -> None:
+    await client.delete_collection(COLLECTION)
+
+    with pytest.raises(Exception):  # noqa: B017, PT011 (qdrant-client raises its own error type)
+        await store.upsert([_point(DOC_A, 0)])
+    await store.ensure_collection(DIMENSION)
+
+    assert await client.collection_exists(COLLECTION)

@@ -67,4 +67,29 @@ to hold: a committed upload is never lost, a message delivered twice does no har
 - Two workers can process an upload and the delete that follows it concurrently, and the upload's points could be written after the
   delete removed them. M3's retrieval must therefore confirm that a cited document still exists and is Ready (a cheap join) instead of
   trusting Qdrant alone. Recorded as a follow-up in `PROGRESS.md`.
-- A sustained broker outage stops all dispatching (head-of-line); that is the same outage that blocks every publish anyway.
+- A sustained broker outage stops all dispatching (head-of-line); that is the same outage that blocks every publish anyway. The dispatcher
+  job logs every failed publish (the exception type only), so an outage or `RabbitMq:Enabled=false` with background jobs on is not silent.
+- **Review round 1 (found and fixed):**
+  - aio-pika drops a returned (unroutable) `mandatory` message silently unless the channel is opened with `on_return_raises=True` (its default
+    is `False`; the lower-level aiormq defaults to `True`). The worker now opens its channel that way and a unit test pins it; the
+    integration test expects `DeliveryError`. The earlier text of this ADR ("fails loudly") was true only on the .NET side.
+  - The dispatcher marks a document Processing in the same save as the outbox row, which changes the document's `rowversion`: a user's
+    delete or reprocess racing it got a spurious 409, and the delete never happened. Delete and Reprocess now start again from the database
+    (up to 3 attempts, like logout), and when the dispatcher itself loses that race it records the message as published on its own instead of
+    sending it a second time (a duplicate upload after the delete would leave chunks of a deleted document behind).
+  - Published outbox rows are purged after `Documents:OutboxRetention` (7 days): the upload message holds the original file name, which the
+    audit trail deliberately never keeps.
+- **Single dispatcher assumption.** The ordering guarantee (an upload never overtakes the delete that follows it) holds with ONE dispatcher.
+  With two API instances publishing at once the sequence upload#1, upload#2 (read by both), delete#1 can re-publish the upload after the
+  delete. M3's "cited document exists and is Ready" join covers the effect; a `UPDLOCK, READPAST` claim is the fix when the API is scaled out.
+- **One shared broker identity (accepted for M2, for the M7 threat model).** The API and the worker log in with the same broker user, which
+  is an administrator of the broker. Anyone holding it can publish `document.ingested`/`document.failed` for any document id, or replay a
+  `document.uploaded` with a different `folderId`. Only 127.0.0.1 is published, and the credentials live in the `.env` files, but a
+  compromised worker (it parses hostile PDFs) would own the broker. The fix is per-service broker users from a definitions file (API: write
+  `document.uploaded|deleted`, read `documind.api.status`; worker: the reverse; neither administers), and for stronger assurance signing the
+  upload message so a worker cannot forge it. Not done in M2: it needs the broker's definitions file with hashed passwords and a Docker run to verify.
+- **Consuming the status queue:** if republishing a retry fails, the event is dead-lettered rather than requeued. Requeueing would loop for
+  ever (RabbitMQ 4.3 does not count requeues, see above) and block every later status event behind it; the stuck-document sweeper fails the
+  document instead and a person can reprocess. Chosen on purpose; revisit if it shows up in practice.
+- **Deleting is retried for about 6 seconds** (2 s, then 4 s) before the message is dead-lettered; a Qdrant outage longer than that leaves a
+  deleted document's chunks behind. Same cover: M3 joins against the database. A reconciliation job (Qdrant against the database) is the proper fix.

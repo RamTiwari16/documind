@@ -51,6 +51,12 @@ public sealed class IngestionResultService(IAppDbContext db, IAuditTrail audit, 
 /// </summary>
 public sealed class OutboxDispatchService(IAppDbContext db, IMessagePublisher publisher, IClock clock)
 {
+    /// <summary>
+    /// The kind of failure (an exception type name, never its text) that stopped the last call early, or null. The background
+    /// job logs it: this layer has no logger, and a broker that is down or switched off must not be silent.
+    /// </summary>
+    public string? LastFailure { get; private set; }
+
     public async Task<int> DispatchDueAsync(int batchSize, CancellationToken cancellationToken)
     {
         var pending = await db.OutboxMessages
@@ -60,6 +66,7 @@ public sealed class OutboxDispatchService(IAppDbContext db, IMessagePublisher pu
             .Take(batchSize)
             .ToListAsync(cancellationToken);
 
+        LastFailure = null;
         var published = 0;
         foreach (var message in pending)
         {
@@ -74,6 +81,7 @@ public sealed class OutboxDispatchService(IAppDbContext db, IMessagePublisher pu
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                LastFailure = exception.GetType().Name;
                 message.RecordFailure($"{exception.GetType().Name}: {exception.Message}", clock.UtcNow);
                 await db.SaveChangesAsync(cancellationToken);
                 break;
@@ -86,11 +94,78 @@ public sealed class OutboxDispatchService(IAppDbContext db, IMessagePublisher pu
                 document?.MarkProcessing(clock.UtcNow);
             }
 
-            await db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // The document was deleted or changed between the read and the save, so nothing was saved. The message HAS gone
+                // out: record only that, without touching the document, or it would go out again (and an upload published a
+                // second time after the delete that followed it would leave chunks of a deleted document behind). The rest of
+                // the batch is read afresh on the next round: the change tracker no longer knows these rows.
+                db.ClearChangeTracker();
+                await MarkProcessedAloneAsync(message.Id, cancellationToken);
+                published++;
+                break;
+            }
+
             published++;
         }
 
         return published;
+    }
+
+    private async Task MarkProcessedAloneAsync(Guid messageId, CancellationToken cancellationToken)
+    {
+        var message = await db.OutboxMessages.FirstOrDefaultAsync(m => m.Id == messageId, cancellationToken);
+        if (message is null)
+        {
+            return;
+        }
+
+        message.MarkProcessed(clock.UtcNow);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Nothing else writes outbox rows once published; if even this fails the message is simply published again.
+            db.ClearChangeTracker();
+            LastFailure = nameof(DbUpdateConcurrencyException);
+        }
+    }
+}
+
+/// <summary>
+/// Removes outbox rows that were published long ago. They are only a log by then, and the upload message carries the
+/// original file name: keeping it for ever would keep a deleted document's name, which the audit trail deliberately never holds.
+/// </summary>
+public sealed class OutboxPurger(IAppDbContext db, IClock clock, IDocumentSettings settings)
+{
+    public const int BatchSize = 500;
+
+    public async Task<int> PurgeAsync(CancellationToken cancellationToken)
+    {
+        var cutoff = clock.UtcNow - settings.OutboxRetention;
+        var old = await db.OutboxMessages
+            .Where(m => m.ProcessedAt != null && m.ProcessedAt < cutoff)
+            .OrderBy(m => m.ProcessedAt)
+            .Take(BatchSize)
+            .ToListAsync(cancellationToken);
+        if (old.Count == 0)
+        {
+            return 0;
+        }
+
+        foreach (var message in old)
+        {
+            db.OutboxMessages.Remove(message);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return old.Count;
     }
 }
 

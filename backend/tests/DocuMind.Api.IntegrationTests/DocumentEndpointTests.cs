@@ -3,8 +3,11 @@ using DocuMind.Application.Abstractions;
 using DocuMind.Application.Documents;
 using DocuMind.Domain.Documents;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Serilog.Core;
+using Serilog.Events;
 
 namespace DocuMind.Api.IntegrationTests;
 
@@ -23,6 +26,8 @@ public sealed class DispatchingApiFactory : ApiFactory
 {
     public RecordingMessagePublisher Publisher { get; } = new();
 
+    public CollectingSink Sink { get; } = new();
+
     protected override IReadOnlyDictionary<string, string?> ExtraSettings => new Dictionary<string, string?>
     {
         ["Documents:BackgroundJobs"] = "true",
@@ -33,6 +38,7 @@ public sealed class DispatchingApiFactory : ApiFactory
     {
         services.RemoveAll<IMessagePublisher>();
         services.AddSingleton<IMessagePublisher>(Publisher);
+        services.AddSingleton<ILogEventSink>(Sink);
     }
 }
 
@@ -334,6 +340,79 @@ public class DocumentEndpointTests(ApiFactory factory) : IClassFixture<ApiFactor
         now.ErrorCode.ShouldBeNull();
         (await InDb(db => db.OutboxMessages.CountAsync(m => m.Type == "document.uploaded" && m.PayloadJson.Contains(document.Id.ToString())))).ShouldBe(2);
     }
+
+    // --- bodies that cannot be read as a form are the client's fault (independent review of M2) -----------------------------
+
+    private async Task<HttpResponseMessage> PostRawAsync(string contentType, byte[] body)
+    {
+        var content = new ByteArrayContent(body);
+        content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+        return await _world.Client.SendAsync(HttpMethod.Post, $"/api/folders/{_world.CircularsId}/documents", content, _world.Manager.Token);
+    }
+
+    private static byte[] Ascii(string text) => System.Text.Encoding.ASCII.GetBytes(text);
+
+    [SqlServerFact]
+    public async Task A_multipart_body_without_a_boundary_is_a_bad_request_not_a_server_error()
+    {
+        var response = await PostRawAsync("multipart/form-data", Ascii("--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.7\r\n--x--\r\n"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await JsonOf(response)).GetProperty("code").GetString().ShouldBe("Document.UploadUnreadable");
+    }
+
+    [SqlServerFact]
+    public async Task A_truncated_multipart_body_is_a_bad_request_not_a_server_error()
+    {
+        var response = await PostRawAsync(
+            "multipart/form-data; boundary=x",
+            Ascii("--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.7 and then the body just stops"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await JsonOf(response)).GetProperty("code").GetString().ShouldBe("Document.UploadUnreadable");
+    }
+
+    [SqlServerFact]
+    public async Task A_form_with_far_too_many_fields_is_a_bad_request_not_a_server_error()
+    {
+        var body = new System.Text.StringBuilder();
+        for (var i = 0; i < 1500; i++)
+        {
+            body.Append("--x\r\nContent-Disposition: form-data; name=\"f").Append(i).Append("\"\r\n\r\nv\r\n");
+        }
+
+        body.Append("--x--\r\n");
+
+        var response = await PostRawAsync("multipart/form-data; boundary=x", Ascii(body.ToString()));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await JsonOf(response)).GetProperty("code").GetString().ShouldBe("Document.UploadUnreadable");
+    }
+
+    [SqlServerFact]
+    public async Task A_part_with_an_endless_header_line_is_a_bad_request_not_a_server_error()
+    {
+        var response = await PostRawAsync(
+            "multipart/form-data; boundary=x",
+            Ascii("--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + new string('a', 40_000) + ".pdf\"\r\n\r\n%PDF-1.7\r\n--x--\r\n"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public void An_unreadable_body_is_answered_by_what_went_wrong()
+    {
+        // The chunked-body case cannot be made to fail like this on the in-memory test server (it has no Kestrel body limit),
+        // so the mapping is checked directly.
+        static int StatusOf(Exception exception) =>
+            ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)Api.Documents.DocumentEndpoints.UnreadableUpload(exception, 1024)).StatusCode!.Value;
+
+        StatusOf(new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge)).ShouldBe(413);
+        StatusOf(new BadHttpRequestException("Reading the request body timed out.", StatusCodes.Status408RequestTimeout)).ShouldBe(408);
+        StatusOf(new BadHttpRequestException("Unexpected end of request content.")).ShouldBe(400);
+        StatusOf(new InvalidDataException("Form value count limit 1024 exceeded.")).ShouldBe(400);
+        StatusOf(new IOException("The client closed the connection.")).ShouldBe(400);
+    }
 }
 
 public class DocumentLimitTests : IClassFixture<SmallUploadApiFactory>, IClassFixture<LowUploadRateApiFactory>, IAsyncLifetime
@@ -464,12 +543,36 @@ public class DocumentDispatchTests(DispatchingApiFactory factory) : IClassFixtur
     public async Task A_delete_is_published_after_its_upload_in_that_order()
     {
         var uploaded = await PdfUploads.UploadOkAsync(_world.Client, _world.Manager.Token, _world.CircularsId, "order.pdf");
-        await _world.Client.SendAsync(HttpMethod.Delete, $"/api/documents/{uploaded.Id}", null, _world.Manager.Token);
+        // Not ignored any more: a delete that raced the dispatcher used to answer 409 and this test then timed out instead.
+        var deleted = await _world.Client.SendAsync(HttpMethod.Delete, $"/api/documents/{uploaded.Id}", null, _world.Manager.Token);
+        deleted.StatusCode.ShouldBe(HttpStatusCode.NoContent);
 
         var both = await Eventually(
             () => Task.FromResult(factory.Publisher.Published.Where(p => p.Payload.Contains(uploaded.Id.ToString())).ToList()),
             sent => sent.Count >= 2);
 
         both.Select(p => p.RoutingKey).ShouldBe(["document.uploaded", "document.deleted"]);
+    }
+
+    [SqlServerFact]
+    public async Task A_message_that_cannot_be_published_is_logged_so_a_broker_outage_is_not_silent()
+    {
+        // The dispatcher only recorded the failure in the outbox row; with the broker down (or switched off) nobody saw anything
+        // until the documents timed out half an hour later.
+        var from = factory.Sink.Events.Count; // other tests of this fixture also provoke publish failures
+        factory.Publisher.FailNext = 1;
+        await PdfUploads.UploadOkAsync(_world.Client, _world.Manager.Token, _world.CircularsId, "outage.pdf");
+
+        var warnings = await Eventually(
+            () => Task.FromResult(factory.Sink.Events
+                .Skip(from)
+                .Where(e => e.Level == LogEventLevel.Warning)
+                .Select(e => e.RenderMessage(System.Globalization.CultureInfo.InvariantCulture))
+                .Where(m => m.Contains("could not be published", StringComparison.Ordinal))
+                .ToList()),
+            found => found.Count > 0);
+
+        warnings.ShouldNotBeEmpty("the dispatcher said nothing about the failed publish");
+        warnings.ShouldAllBe(m => m.Contains("IOException", StringComparison.Ordinal) && !m.Contains("broker unreachable", StringComparison.Ordinal));
     }
 }

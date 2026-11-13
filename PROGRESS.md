@@ -9,7 +9,7 @@ Wait for "go" before starting the next milestone.
 |---|---|---|---|
 | M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
 | M1 | Identity and RBAC | **done**, merged to main (local, not pushed) | `docs/plan/M1.md`, ADR-002..006; 9 review rounds, both reviewers APPROVE in round 9; backend only (the Angular login and admin screens are M4) |
-| M2 | Documents and ingestion | **in review** (branch `m2-documents-ingestion`) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
+| M2 | Documents and ingestion | **in review, round 2 pending** (branch `m2-documents-ingestion`; round 1 was CHANGES REQUIRED from both reviewers, fixed) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
 | M3 | Ask with RAG | todo | |
 | M4 | Angular app | todo | |
 | M5 | Smart features | todo | |
@@ -111,7 +111,7 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
 | Per-route request size limits | **Done**: 64 KB default for `/api` in the API and in nginx (`/api/` and the chat route), overridable per endpoint through request-size metadata; M2 adds an nginx location for the upload with its own 21 MB limit. |
 | Python log masking filter | **Deferred to M3** as the item itself says ("before M3"): no Python code logs secrets today. |
 | gitleaks, `npm audit`, `pip-audit` in CI (+ `dotnet list package --vulnerable`) | **Done** (CI only; `npm audit` and `pip-audit` were run locally and pass at the configured thresholds; gitleaks could not be run locally). 19 *moderate* npm advisories remain in dev tooling (typescript-eslint chain); the CI gate is `high`. |
-| M2: `qdrant_api_key` in `Settings`, split worker settings, `files-data` ownership | Unchanged, still M2. |
+| M2: `qdrant_api_key` in `Settings`, split worker settings, `files-data` ownership | **Done** in M2 (`WorkerSettings`, no env_file for the worker); `files-data` ownership still needs a Docker run to verify. |
 
 ## Known gaps / follow-ups
 
@@ -161,17 +161,23 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   the image build with the `embeddings` extra, the compose wiring and the nginx upload location, the Linux file-mode test and the symlink test. They are covered
   by `RabbitMqBrokerTests`, `DocumentBrokerRoundTripTests`, `tests/integration/` (Python), the CI job `ingestion-integration` and the CI ingestion smoke test.
   **None of those has run once; the first CI run is the real verification of M2's broker and container behaviour.** Expect to fix something there.
-- **M2, PDF parsing is bounded by size, pages and characters but not by wall-clock time** (ADR-008): a crafted PDF could keep one worker thread busy. Fix:
-  extract in a child process with a timeout. For the M7 threat model.
+- **M2, PDF parsing is bounded by time and memory** since review round 1 (child process, killed after 60 s, 2 GiB cap on Linux; ADR-008). Not
+  run in a container here: the Linux memory cap (`RLIMIT_AS`) is untested on a real kernel, and the child is started with `python -E -m app.adapters.extraction.child`
+  from the app folder, which only the CI docker job exercises.
+- **M2, one shared broker login** (an administrator) for the API and the worker (ADR-007). Per-service broker users and a signed upload message are the fix, for M7.
+- **M2, found in review and recorded, not fixed:** `Documents` reprocess and delete have no rate limit (a writer can queue a reprocess of every document);
+  Kestrel's minimum data rate credits bytes already received, so a slow trickle is bounded by the concurrency cap (3 per user, 16 in all) and nginx's
+  body timeout, not by a hard deadline; a redelivered `document.ingested` writes one more audit row; the e5 model is downloaded without a pinned
+  revision into a volume the worker can write; file names are returned unescaped in JSON (M4 must escape them when rendering).
 - **M2, two workers can race an upload against the delete that follows it**, leaving points of a deleted document in Qdrant (ADR-007). M3's retrieval must
   confirm that a cited document exists and is Ready.
 - **M2, no duplicate detection** (same file twice = two documents = duplicate chunks in M3); **no OCR** (a scanned PDF fails with `Pdf.NoText`); the injection scan
   is pattern based (English, two Hindi samples), false positives are accepted and false negatives certainly exist: it makes attempts visible, it is not a defence.
 - **M2, file housekeeping:** if removing a file after a committed delete fails it is logged and the file stays; `.incoming/` is never swept after a crash.
-- **M2, the chunk size is a conservative estimate** (about 4 ASCII or 2 other characters per token), not the e5 tokenizer: Hindi and other scripts may be
-  truncated by the model at 512 tokens in rare cases. Measure with the real tokenizer once the model is available.
-- **M2, API concurrency conflict (409) for Documents** (a worker result against a reprocess) relies on the `rowversion` and the M1 conflict handler but has no
-  dedicated test; the status consumer retries such a conflict.
+- **M2, the chunk size is a conservative estimate** (4 letters or spaces per token, 2 digits, punctuation or non-ASCII characters per token), not the e5
+  tokenizer. Measure with the real tokenizer once the model is available (digit-heavy tables such as RBI circulars are the case to measure: e5 truncates silently at 512).
+- **M2, `rowversion` conflicts for Documents:** delete and reprocess start again after losing a race (3 attempts, unit tested with a scripted failure); no
+  test provokes the real SQL Server conflict through the API, and a persistent conflict still answers 409 through the M1 handler.
 - **M2, the upload rate limit is per API process** (like the login gate), and `Documents:BackgroundJobs` (dispatcher, sweeper) would run in every instance of a
   scaled-out API: duplicates are harmless (idempotent) but wasteful.
 
@@ -343,3 +349,23 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   wording here and the "row-lock form" qualification in ADR-002. Code NITs are listed under known gaps. Not verified: a TCP SQL Server, Docker, nginx, real browser aborts, a
   non-English SqlClient culture, graceful-shutdown flush, the `Database.Transaction: Fatal` override on a transaction-level fault, the sustained-flood numbers (not re-run).
   Final numbers: build 0 warnings, `dotnet format` clean, .NET 599 (Domain 97, Architecture 15, Application 168, Integration 319), line coverage Domain 90.8% and Application 97.0%.
+
+- M2 round 1 (`8ff0ed2`): independent reviewer **CHANGES REQUIRED** (3 MAJOR) and security reviewer **CHANGES REQUIRED** (3 MAJOR); neither found an access-control bypass, an IDOR, a folder-existence
+  oracle or a secret in git (both ran their own builds and mutation or probe campaigns; dependency audits clean). MAJOR: (1) the worker CPU denial of service: a 3 KB PDF kept pypdf busy for
+  minutes, 30 pages sharing one stream for 5 minutes (the character cap is only checked after a page), and the worker takes one message at a time; (2) aio-pika drops a returned message
+  silently unless the channel has `on_return_raises=True`, so the integration test would have failed on the first CI run and ADR-007's "fails loudly" was false for the worker; (3) a user's
+  delete or reprocess racing the dispatcher got a spurious 409 (the dispatcher bumps the `rowversion`), reproduced on a clean checkout, and `A_delete_is_published_after_its_upload_in_that_order`
+  failed about 1 run in 3; (4) the worker held the Gemini key and the internal API key; (5) the one shared, administrator broker login (design limit, recorded). MINOR: malformed multipart bodies
+  gave 500, uploads in flight unbounded, Unicode tag characters (ASCII smuggling) survived in names and chunk text, a trailing slash in the storage root silently orphaned files, the dispatcher
+  was silent, payload indexes only created with the collection, a stale collection cache after a failed write, file names kept in the outbox for ever, digit-heavy text under-estimated,
+  directory modes ignored the umask, the worker was killed after 10 s of a 30 s grace.
+  **Fixed in round 2:** PDF parsing in a killable child process (60 s, 2 GiB on Linux, no secrets in its environment, only known error codes accepted); `on_return_raises=True`; Delete and Reprocess start
+  again after losing a race and the dispatcher records a lost race without republishing; `WorkerSettings` and `worker.env.example` (no Gemini or internal key), no `env_file` for the worker, read-only
+  `models` volume for the ai-service, `stop_grace_period` 40 s, 7 more compose invariants (43; 11 compose mutations caught); guarded form read (400, 408, 413), 3 uploads per user and 16 in all, nginx
+  `limit_conn`/`limit_req`/body timeout (not run); tag characters stripped by code point in names, decoded, scanned, flagged (`hidden_text`) and removed from stored text; storage root normalised and
+  directory modes set after `mkdir`; dispatcher failures logged (type only); payload indexes ensured on every start and the collection cache reset after a failed write; processed outbox rows purged after 7
+  days; digits and punctuation cost 2 per token. ADR-007 and ADR-008 amended (including the things accepted: shared broker identity, single-dispatcher ordering, short delete retry, status events
+  dead-lettered when the retry cannot be republished). **Numbers after the fixes:** .NET 894 passed + 7 skipped (Domain 187, Architecture 15, Application 291, Integration 401; the 7 are the broker tests);
+  Python 289 passed + 1 skipped + 7 integration deselected, coverage 97.43%; ruff, mypy and `dotnet format` clean, build 0 warnings; 19 new .NET and 19 new Python mutations, all caught (two of the new
+  tests were first vacuous, one `ShouldAllBe` on an empty list and one limiter test too lax; both fixed after the mutation survived). Still NOT run here: anything with a real broker, Qdrant server, nginx,
+  the e5 model, an image build or a Linux kernel (memory cap, file modes, symlinks).

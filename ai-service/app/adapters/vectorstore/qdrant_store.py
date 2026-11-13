@@ -52,20 +52,33 @@ class QdrantVectorStore:
                 # Another worker may have created it a moment ago; anything else resurfaces below.
                 if not await self._client.collection_exists(self._collection):
                     raise
-            for field, schema in INDEXED_FIELDS.items():
-                await self._client.create_payload_index(self._collection, field, schema)
 
         await self._check_dimension(dimension)
+        await self._ensure_payload_indexes()
         self._ready_dimension = dimension
 
+    async def _ensure_payload_indexes(self) -> None:
+        # Not only for a collection this process created: a crash between creating the collection
+        # and its indexes (or another worker's) would otherwise leave them missing for good.
+        info = await self._client.get_collection(self._collection)
+        for field, schema in INDEXED_FIELDS.items():
+            if field not in info.payload_schema:
+                await self._client.create_payload_index(self._collection, field, schema)
+
     async def upsert(self, points: Sequence[ChunkPoint]) -> None:
-        for start in range(0, len(points), self._batch_size):
-            batch = points[start : start + self._batch_size]
-            await self._client.upsert(
-                self._collection,
-                points=[PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in batch],
-                wait=True,
-            )
+        try:
+            for start in range(0, len(points), self._batch_size):
+                batch = points[start : start + self._batch_size]
+                await self._client.upsert(
+                    self._collection,
+                    points=[
+                        PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in batch
+                    ],
+                    wait=True,
+                )
+        except Exception:
+            self._ready_dimension = None  # the collection may be gone: check again next time
+            raise
 
     async def delete_document(self, document_id: UUID) -> None:
         await self._delete(Filter(must=[_document(document_id)]))

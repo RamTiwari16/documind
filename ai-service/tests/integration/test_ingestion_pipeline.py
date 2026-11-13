@@ -18,20 +18,19 @@ import aio_pika
 import pytest
 from aio_pika import DeliveryMode
 from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobustConnection
+from aio_pika.exceptions import DeliveryError
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from app import worker
 from app.adapters.messaging.topology import declare_topology
-from app.config import Settings
+from app.config import WorkerSettings
 from app.core.topology import (
-    EXCHANGE,
     INGESTION_QUEUE,
     ROUTING_DELETED,
     ROUTING_UPLOADED,
     STATUS_QUEUE,
 )
-from tests.conftest import TEST_API_KEY
 from tests.integration.conftest import Services
 from tests.pdfs import make_pdf
 
@@ -49,9 +48,8 @@ class Rig:
         self.services = services
         self.files_root = files_root
         self.collection = collection
-        self.settings = Settings(
+        self.settings = WorkerSettings(
             _env_file=None,
-            internal_api_key=TEST_API_KEY,
             rabbitmq_host=services.rabbitmq_host,
             rabbitmq_port=services.rabbitmq_port,
             rabbitmq_user=services.rabbitmq_user,
@@ -77,7 +75,8 @@ class Rig:
             login=self.services.rabbitmq_user,
             password=self.services.rabbitmq_password,
         )
-        self.channel = await self.connection.channel()
+        # The same channel options as worker.run: a returned message must raise, not vanish.
+        self.channel = await self.connection.channel(on_return_raises=True)
         self.exchange = await declare_topology(self.channel)
         await declare_topology(self.channel)  # declaring twice must be accepted
         for name in QUEUES:
@@ -250,8 +249,7 @@ async def test_a_message_nobody_can_read_goes_to_the_dead_letter_queue_without_a
 
 
 async def test_a_message_that_no_queue_accepts_is_returned_not_lost(rig: Rig) -> None:
-    with pytest.raises(Exception):  # noqa: B017, PT011 (aio-pika raises DeliveryError; any failure proves the point)
+    with pytest.raises(DeliveryError):
         await rig.exchange.publish(
             aio_pika.Message(b"{}"), "document.nobody_listens", mandatory=True
         )
-    assert EXCHANGE  # the exchange name is the shared contract with the .NET API

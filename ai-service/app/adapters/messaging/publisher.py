@@ -1,9 +1,10 @@
 """Publishes events and retries to the `documind.events` exchange.
 
-Messages are persistent JSON with the correlation id in a header. `mandatory=True` (aio-pika's
-default, stated here on purpose) makes the broker return a message that matches no queue, which
-aio-pika raises as an error: a result that nobody can receive must fail loudly, not vanish.
-"""
+Messages are persistent JSON with the correlation id in a header. `mandatory=True` makes the broker
+return a message that matches no queue. aio-pika raises that as `DeliveryError` ONLY on a channel
+opened with `on_return_raises=True` (its default is to drop it silently); `worker.run` opens it that
+way, and an integration test pins the behaviour: a result that nobody can receive must fail loudly,
+not vanish."""
 
 from typing import Any
 

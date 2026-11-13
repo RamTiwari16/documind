@@ -75,6 +75,9 @@ Integration tests that need Docker are marked/segregated and are not part of the
   emails in audit details (mask with `PiiMask.Email`).
   The API is default-deny (fallback authorization policy): an endpoint is public only with an explicit `AllowAnonymous()`.
 - Python: type hints everywhere, mypy strict, `core/` and `services/` never import concrete adapters (enforced by test).
+  The API (`Settings`, `.env.example`) and the ingestion worker (`WorkerSettings`, `worker.env.example`) have separate settings: the worker
+  parses untrusted PDFs and must never receive the Gemini key or the internal API key (compose gives it no `env_file`; the checker asserts it).
+  PDF parsing runs in a killable child process (`SandboxedExtractor`); never call pypdf from the worker process itself.
 - Angular: standalone components, signals, `input()`/`output()`. `ui/` and `shared/` never call HTTP: no `HttpClient`
   (static or dynamic import), `fetch` or `XMLHttpRequest` (enforced by lint; `data-access/` is where HTTP lives).
 - EF Core migrations are generated code (`Persistence/Migrations/.editorconfig` marks them `generated_code`; that file must

@@ -82,11 +82,14 @@ internal sealed class RecordingPublisher : IMessagePublisher
     }
 }
 
-internal sealed class FixedDocumentSettings(long maxUploadBytes = 20 * 1024 * 1024, int stuckMinutes = 30) : IDocumentSettings
+internal sealed class FixedDocumentSettings(long maxUploadBytes = 20 * 1024 * 1024, int stuckMinutes = 30, int outboxRetentionDays = 7)
+    : IDocumentSettings
 {
     public long MaxUploadBytes { get; } = maxUploadBytes;
 
     public TimeSpan StuckAfter { get; } = TimeSpan.FromMinutes(stuckMinutes);
+
+    public TimeSpan OutboxRetention { get; } = TimeSpan.FromDays(outboxRetentionDays);
 }
 
 internal static class Pdf

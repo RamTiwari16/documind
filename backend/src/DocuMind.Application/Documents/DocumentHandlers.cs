@@ -196,30 +196,45 @@ public sealed class DeleteDocumentCommandHandler(
             return Result.Failure(CommonErrors.NotSignedIn);
         }
 
-        var document = await db.Documents.FirstOrDefaultAsync(d => d.Id == command.DocumentId, cancellationToken);
-        if (document is null)
+        // The dispatcher marks a document Processing the moment its upload message is published, which changes the row's
+        // version. A delete that races it must not fail with a spurious 409 (the user did nothing wrong, and the document
+        // would stay): start again from what is in the database now, as logout does.
+        for (var attempt = 1; ; attempt++)
         {
-            return Result.Failure(DocumentErrors.NotFound);
+            var document = await db.Documents.FirstOrDefaultAsync(d => d.Id == command.DocumentId, cancellationToken);
+            if (document is null)
+            {
+                return Result.Failure(DocumentErrors.NotFound);
+            }
+
+            var (_, denied) = await DocumentAccess.CheckAsync(folders, userId, role, document.FolderId, needsWrite: true, cancellationToken);
+            if (denied is not null)
+            {
+                return Result.Failure(denied == FolderAccessErrors.NotFound ? DocumentErrors.NotFound : denied);
+            }
+
+            db.Documents.Remove(document);
+            db.OutboxMessages.Add(OutboxMessage.Create(
+                IngestionRouting.Deleted,
+                IngestionJson.Serialize(new DocumentDeletedMessage(document.Id, correlation.CorrelationId)),
+                clock.UtcNow));
+            audit.Record(new AuditEntry(
+                AuditActions.DocumentDeleted, AuditOutcome.Success, userId, "Document", document.Id.ToString(), $"folder={document.FolderId}"));
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < DocumentConcurrency.MaxAttempts)
+            {
+                db.ClearChangeTracker();
+                continue;
+            }
+
+            // After the commit: if this fails the row and the chunks are already gone and only an unreachable file remains.
+            await storage.DeleteAsync(document.StoragePath, CancellationToken.None);
+            return Result.Success();
         }
-
-        var (_, denied) = await DocumentAccess.CheckAsync(folders, userId, role, document.FolderId, needsWrite: true, cancellationToken);
-        if (denied is not null)
-        {
-            return Result.Failure(denied == FolderAccessErrors.NotFound ? DocumentErrors.NotFound : denied);
-        }
-
-        db.Documents.Remove(document);
-        db.OutboxMessages.Add(OutboxMessage.Create(
-            IngestionRouting.Deleted,
-            IngestionJson.Serialize(new DocumentDeletedMessage(document.Id, correlation.CorrelationId)),
-            clock.UtcNow));
-        audit.Record(new AuditEntry(
-            AuditActions.DocumentDeleted, AuditOutcome.Success, userId, "Document", document.Id.ToString(), $"folder={document.FolderId}"));
-        await db.SaveChangesAsync(cancellationToken);
-
-        // After the commit: if this fails the row and the chunks are already gone and only an unreachable file remains.
-        await storage.DeleteAsync(document.StoragePath, CancellationToken.None);
-        return Result.Success();
     }
 }
 
@@ -238,31 +253,50 @@ public sealed class ReprocessDocumentCommandHandler(
             return Result.Failure(CommonErrors.NotSignedIn);
         }
 
-        var document = await db.Documents.FirstOrDefaultAsync(d => d.Id == command.DocumentId, cancellationToken);
-        if (document is null)
+        // Same race as Delete: the dispatcher may change the row between the read and the save. Start again from the
+        // database: if the document is now Processing the retry answers with the proper state conflict.
+        for (var attempt = 1; ; attempt++)
         {
-            return Result.Failure(DocumentErrors.NotFound);
-        }
+            var document = await db.Documents.FirstOrDefaultAsync(d => d.Id == command.DocumentId, cancellationToken);
+            if (document is null)
+            {
+                return Result.Failure(DocumentErrors.NotFound);
+            }
 
-        var (_, denied) = await DocumentAccess.CheckAsync(folders, userId, role, document.FolderId, needsWrite: true, cancellationToken);
-        if (denied is not null)
-        {
-            return Result.Failure(denied == FolderAccessErrors.NotFound ? DocumentErrors.NotFound : denied);
-        }
+            var (_, denied) = await DocumentAccess.CheckAsync(folders, userId, role, document.FolderId, needsWrite: true, cancellationToken);
+            if (denied is not null)
+            {
+                return Result.Failure(denied == FolderAccessErrors.NotFound ? DocumentErrors.NotFound : denied);
+            }
 
-        var requested = document.RequestReprocess(clock.UtcNow);
-        if (requested.IsFailure)
-        {
-            return requested;
-        }
+            var requested = document.RequestReprocess(clock.UtcNow);
+            if (requested.IsFailure)
+            {
+                return requested;
+            }
 
-        db.OutboxMessages.Add(OutboxMessage.Create(
-            IngestionRouting.Uploaded,
-            IngestionJson.Serialize(DocumentUploadedMessage.For(document, correlation.CorrelationId)),
-            clock.UtcNow));
-        audit.Record(new AuditEntry(
-            AuditActions.DocumentReprocessRequested, AuditOutcome.Success, userId, "Document", document.Id.ToString(), $"folder={document.FolderId}"));
-        await db.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+            db.OutboxMessages.Add(OutboxMessage.Create(
+                IngestionRouting.Uploaded,
+                IngestionJson.Serialize(DocumentUploadedMessage.For(document, correlation.CorrelationId)),
+                clock.UtcNow));
+            audit.Record(new AuditEntry(
+                AuditActions.DocumentReprocessRequested, AuditOutcome.Success, userId, "Document", document.Id.ToString(), $"folder={document.FolderId}"));
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                return Result.Success();
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < DocumentConcurrency.MaxAttempts)
+            {
+                db.ClearChangeTracker();
+            }
+        }
     }
+}
+
+internal static class DocumentConcurrency
+{
+    /// <summary>How often a command starts over after losing an optimistic-concurrency check (to the dispatcher, usually).</summary>
+    public const int MaxAttempts = 3;
 }

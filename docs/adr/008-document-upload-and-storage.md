@@ -43,14 +43,38 @@ The upload is also the first endpoint that takes a large, untrusted body, and it
 9. **Parsing untrusted PDFs** happens only in the worker (a non-root container, read-only files, all capabilities dropped, no inbound
    port). pypdf is given a page cap (500) and a text cap (5,000,000 characters) and its own logger is silenced, because it echoes
    fragments of the input it chokes on. One unreadable page yields an empty page rather than failing the document.
+   **It runs in a child process** (`SandboxedExtractor`): the page and character caps do not bound time (the character cap is checked
+   after a page is done, and pypdf's extraction is superlinear: a 3 KB PDF with one page of 1.7 million characters took about 2.5
+   minutes; a 140 KB file of 30 pages sharing one 70 MB stream took 5), a thread cannot be killed, and the worker handles one message at
+   a time. The child gets the bytes on stdin, a nearly empty environment (no keys), a memory cap on Linux (`PDF_MEMORY_LIMIT_MB`, 2048)
+   and is killed after `PDF_TIMEOUT_SECONDS` (60): the document fails permanently with `Pdf.TooComplex`. Whatever the child prints, only
+   error codes the worker defines are passed on.
+10. **The worker holds only what it needs.** `WorkerSettings` has no field for the Gemini key or the internal API key; compose gives the
+    `ai-worker` its own `environment` and no `env_file` (`ai-service/.env` holds the Gemini key). The shared `models` volume is mounted
+    read-only in the `ai-service`, so a compromised worker cannot replace the model it loads. `scripts/check-compose.py` asserts all of this.
+11. **Invisible text is removed, not just flagged.** The Unicode tag block (U+E0000..E007F) spells ASCII that a person cannot see and a
+    model may read. File names drop it (the walk is by code point: a UTF-16 unit check sees only surrogates and lets it through; line and
+    paragraph separators go too). In the worker the scan decodes what the tag characters spell and scans that like visible text, flags the
+    chunk with `hidden_text`, and stores and embeds only the visible text.
+12. **Uploads in flight are bounded**, not only upload starts: 3 per user and 16 in all (`RateLimiting:UploadConcurrentPerUser`,
+    `UploadConcurrentTotal`), held for the whole request because the form is buffered to disk while a slow body trickles in. A body that
+    cannot be read as a form (too many fields or part headers, no boundary, truncated, a chunked body over the cap, a stalled client) is
+    answered 400, 408 or 413 instead of a 500 with a stack trace. nginx adds `limit_conn`, `limit_req` and a body timeout on the upload
+    location (not run here: no nginx or Docker).
 
 ## Consequences
 
 - The size and signature rules are enforced in the Application layer (handler), so no other caller of the use case can skip them.
-- **Known gap:** PDF parsing is bounded by size, pages and characters but **not by wall-clock time**; a crafted PDF could keep one
-  worker thread busy. Process isolation with a timeout (extract in a child process and kill it) is the fix and is listed in
-  `PROGRESS.md` and for the M7 threat model.
+- PDF parsing is now bounded by wall-clock time and memory (decision 9). A child process costs about a second of start-up per document
+  (Python plus pypdf); acceptable next to embedding. It does not stop a PDF that is merely slow to *embed*: that is bounded by the page
+  and character caps.
 - A scanned PDF without a text layer fails with `Pdf.NoText`; OCR is out of scope.
 - Duplicate uploads are not detected: the same file uploaded twice is two documents and, in M3, duplicate chunks. A content-hash
   check per folder is a cheap follow-up.
-- On Windows the file-mode step is skipped (the Docker image is Linux); the Linux CI job runs the test that asserts the modes.
+- On Windows the file-mode step is skipped (the Docker image is Linux); the Linux CI job runs the test that asserts the modes. Files
+  are 0644 and folders 0755 whatever the umask: `mkdir` applies the umask to the mode it is given, so the mode is set again after
+  creating a folder (review round 1; the earlier text claimed this for folders without doing it).
+- The storage root is normalised without a trailing separator (with `/data/files/` every path looked like it was outside the root, every
+  delete was refused and still answered 204).
+- The original file name stays in the broker queues, the dead-letter queues and the Qdrant payload while a document is indexed, and in
+  the outbox until it is purged (7 days). It is not in the audit trail or the logs.
