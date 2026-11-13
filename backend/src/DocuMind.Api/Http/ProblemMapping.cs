@@ -16,6 +16,7 @@ internal static class ProblemMapping
             ErrorType.Unauthorized => New(StatusCodes.Status401Unauthorized, "Unauthorized", error),
             ErrorType.Forbidden => New(StatusCodes.Status403Forbidden, "Forbidden", error),
             ErrorType.PayloadTooLarge => New(StatusCodes.Status413PayloadTooLarge, "Request too large", error),
+            ErrorType.BadGateway => New(StatusCodes.Status502BadGateway, "Bad gateway", error),
             _ => New(StatusCodes.Status500InternalServerError, "Unexpected failure", error),
         };
 

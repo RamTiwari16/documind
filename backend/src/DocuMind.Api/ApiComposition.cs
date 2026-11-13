@@ -78,6 +78,8 @@ public static class ApiComposition
         services.AddApiRateLimiting();
         services.AddSingleton<UploadRateLimiter>();
         services.AddSingleton<UploadRateLimitFilter>();
+        services.AddSingleton<ChatRateLimiter>();
+        services.AddSingleton<ChatRateLimitFilter>();
         services.AddSingleton<SameOriginFilter>();
 
         ConfigureForwardedHeaders(services);

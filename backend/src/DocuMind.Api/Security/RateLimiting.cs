@@ -27,6 +27,15 @@ public sealed class RateLimitOptions
 
     /// <summary>Uploads in flight at once across all users.</summary>
     public int UploadConcurrentTotal { get; set; } = 16;
+
+    /// <summary>Chat messages per signed-in user per minute (spec 7).</summary>
+    public int ChatPerMinute { get; set; } = 20;
+
+    /// <summary>
+    /// Answers streaming to one user at once. A stream holds a request, an upstream call and a database scope open for as long as the
+    /// answer takes, and the per-minute limit only counts starts.
+    /// </summary>
+    public int ChatConcurrentPerUser { get; set; } = 2;
 }
 
 internal static class RateLimitPolicies

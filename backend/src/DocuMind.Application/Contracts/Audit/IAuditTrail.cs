@@ -18,7 +18,8 @@ public sealed record AuditEntry(
     Guid? UserId = null,
     string? ResourceType = null,
     string? ResourceId = null,
-    string? Details = null);
+    string? Details = null,
+    AuditAiDetails? Ai = null);
 
 public static class AuditActions
 {
@@ -38,4 +39,12 @@ public static class AuditActions
     public const string DocumentReprocessRequested = "document.reprocess_requested";
     public const string DocumentIngested = "document.ingested";
     public const string DocumentIngestionFailed = "document.ingestion_failed";
+    public const string ChatMessageAnswered = "chat.message_answered";
+    public const string ChatNoRelevantChunks = "chat.no_relevant_chunks";
+    public const string ChatMessageRefused = "chat.message_refused";
+    public const string ChatMessageFailed = "chat.message_failed";
+    public const string ChatMessageAborted = "chat.message_aborted";
+    public const string ChatAnswerBlocked = "chat.answer_blocked";
+    public const string ChatPermissionLeakBlocked = "chat.permission_leak_blocked";
+    public const string ChatDeleted = "chat.deleted";
 }

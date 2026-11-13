@@ -1,0 +1,454 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using DocuMind.Application.Chats;
+using DocuMind.Infrastructure.Chats;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace DocuMind.Api.IntegrationTests;
+
+/// <summary>
+/// The HTTP client of the AI service (ADR-010): the request it sends, the server-sent events it reads (also when they arrive in
+/// pieces), and every way the other side can fail. No database and no network: the other side is a scripted message handler.
+/// </summary>
+public class HttpAiChatClientTests
+{
+    private static readonly string Key = TestSecrets.HexKey();
+
+    private static AiChatRequest Request(string correlationId = "corr-123") => new(
+        Guid.NewGuid(),
+        correlationId,
+        "What is the notice period?",
+        new AiChatUser(Guid.NewGuid(), "Asha Rao", "Viewer", "Compliance", "en"),
+        [Guid.NewGuid()],
+        [],
+        [],
+        new AiChatHistory(null, [new AiChatHistoryMessage("user", "earlier question")]),
+        null);
+
+    private static string Frame(string name, string json) => $"event: {name}\ndata: {json}\n\n";
+
+    private static readonly string Meta = Frame("meta", """{"intent":"document_question","model":"fake-model","templateVersion":"system.v1"}""");
+    private static readonly string Token = Frame("token", """{"text":"Three months "}""");
+    private static readonly string Done = Frame("done", """{"tokensIn":120,"tokensOut":12,"fallbackUsed":false,"guardrailFlags":["no_relevant_chunks"]}""");
+
+    private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        public string? Method { get; private set; }
+
+        public Uri? Uri { get; private set; }
+
+        public HttpRequestHeaders? Headers { get; private set; }
+
+        public string? Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Method = request.Method.Method;
+            Uri = request.RequestUri;
+            Headers = request.Headers;
+            Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return await respond(request, cancellationToken);
+        }
+    }
+
+    /// <summary>A body that arrives in the given pieces, then does <paramref name="atEnd"/> (nothing means: the stream ends).</summary>
+    private sealed class PiecesStream(IEnumerable<byte[]> pieces, Func<CancellationToken, Task>? atEnd = null, TimeSpan? delayBeforeEachPiece = null) : Stream
+    {
+        private readonly Queue<byte[]> _pieces = new(pieces);
+        private byte[] _current = [];
+        private int _offset;
+
+        public bool Disposed { get; private set; }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            while (_offset >= _current.Length)
+            {
+                if (_pieces.Count == 0)
+                {
+                    if (atEnd is not null)
+                    {
+                        await atEnd(cancellationToken);
+                    }
+
+                    return 0;
+                }
+
+                if (delayBeforeEachPiece is { } delay)
+                {
+                    await Task.Delay(delay, cancellationToken);
+                }
+
+                _current = _pieces.Dequeue();
+                _offset = 0;
+            }
+
+            var count = Math.Min(buffer.Length, _current.Length - _offset);
+            _current.AsMemory(_offset, count).CopyTo(buffer);
+            _offset += count;
+            return count;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private static byte[][] Whole(params string[] frames) => [Encoding.UTF8.GetBytes(string.Concat(frames))];
+
+    private static byte[][] OneByteAtATime(string text) => Encoding.UTF8.GetBytes(text).Select(b => new[] { b }).ToArray();
+
+    private static HttpResponseMessage Stream(Stream body, string contentType = "text/event-stream", HttpStatusCode status = HttpStatusCode.OK)
+    {
+        var response = new HttpResponseMessage(status) { Content = new StreamContent(body) };
+        response.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        return response;
+    }
+
+    private static HttpAiChatClient Client(
+        FakeHandler handler, TimeSpan? idle = null) => new(
+        new HttpClient(handler) { BaseAddress = new Uri("http://ai-service.invalid:8000/"), Timeout = Timeout.InfiniteTimeSpan },
+        Options.Create(new AiServiceOptions
+        {
+            BaseUrl = "http://ai-service.invalid:8000",
+            InternalApiKey = Key,
+            StreamIdleTimeout = idle ?? TimeSpan.FromSeconds(30),
+        }),
+        NullLogger<HttpAiChatClient>.Instance);
+
+    private static async Task<List<AiChatEvent>> ReadAllAsync(HttpAiChatClient client, CancellationToken cancellationToken = default)
+    {
+        var events = new List<AiChatEvent>();
+        await foreach (var chatEvent in client.StreamAsync(Request(), cancellationToken))
+        {
+            events.Add(chatEvent);
+        }
+
+        return events;
+    }
+
+    private static FakeHandler Serving(params byte[][] pieces) => new((_, _) => Task.FromResult(Stream(new PiecesStream(pieces))));
+
+    // --- the request ---------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task It_posts_the_contract_body_to_v1_chat_with_the_internal_key_and_the_correlation_id()
+    {
+        var handler = Serving(Whole(Meta, Done));
+        var request = Request("corr-xyz");
+
+        await foreach (var _ in Client(handler).StreamAsync(request, CancellationToken.None))
+        {
+        }
+
+        handler.Method.ShouldBe("POST");
+        handler.Uri!.ToString().ShouldBe("http://ai-service.invalid:8000/v1/chat");
+        handler.Headers!.GetValues("X-Internal-Api-Key").ShouldBe([Key]);
+        handler.Headers.GetValues("X-Correlation-Id").ShouldBe(["corr-xyz"]);
+        handler.Headers.Accept.Select(a => a.MediaType).ShouldBe(["text/event-stream"]);
+        var body = JsonDocument.Parse(handler.Body!).RootElement;
+        body.EnumerateObject().Select(p => p.Name).ShouldBe(
+            ["chatId", "correlationId", "question", "user", "allowedFolderIds", "allowedTools", "memories", "history", "contextToken"], ignoreOrder: true);
+        body.GetProperty("question").GetString().ShouldBe("What is the notice period?");
+        body.GetProperty("user").GetProperty("role").GetString().ShouldBe("Viewer");
+        body.GetProperty("allowedFolderIds")[0].GetGuid().ShouldBe(request.AllowedFolderIds[0]);
+        body.GetProperty("history").GetProperty("messages")[0].GetProperty("role").GetString().ShouldBe("user");
+        body.GetProperty("history").GetProperty("summary").ValueKind.ShouldBe(JsonValueKind.Null);
+        body.GetProperty("contextToken").ValueKind.ShouldBe(JsonValueKind.Null);
+        handler.Body!.ShouldNotContain(Key); // the key goes in a header, never in the body
+    }
+
+    // --- reading events --------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task It_reads_every_event_of_the_contract()
+    {
+        var documentId = Guid.NewGuid();
+        var citations = Frame("citations", $$"""{"citations":[{"n":1,"documentId":"{{documentId}}","fileName":"Leave policy.pdf","page":3}]}""");
+        var error = Frame("error", """{"code":"llm_unavailable","message":"Both models are down."}""");
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, Token, citations, Done, error))));
+
+        events.Count.ShouldBe(5);
+        events[0].ShouldBe(new AiMetaEvent("document_question", "fake-model", "system.v1"));
+        events[1].ShouldBe(new AiTokenEvent("Three months "));
+        events[2].ShouldBeOfType<AiCitationsEvent>().Citations.ShouldBe([new AiCitation(1, documentId, "Leave policy.pdf", 3)]);
+        var done = events[3].ShouldBeOfType<AiDoneEvent>();
+        done.TokensIn.ShouldBe(120);
+        done.TokensOut.ShouldBe(12);
+        done.FallbackUsed.ShouldBeFalse();
+        done.GuardrailFlags.ShouldBe(["no_relevant_chunks"]);
+        done.MessageId.ShouldBeNull();
+        events[4].ShouldBe(new AiErrorEvent("llm_unavailable", "Both models are down."));
+    }
+
+    [Fact]
+    public async Task Events_are_read_correctly_when_they_arrive_one_byte_at_a_time()
+    {
+        var events = await ReadAllAsync(Client(Serving(OneByteAtATime(Meta + Token + Done))));
+
+        events.Select(e => e.GetType().Name).ShouldBe(["AiMetaEvent", "AiTokenEvent", "AiDoneEvent"]);
+    }
+
+    [Fact]
+    public async Task A_multi_byte_character_split_between_two_pieces_is_read_whole()
+    {
+        var text = Frame("token", """{"text":"नमस्ते 😀 done"}""");
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var cut = Array.IndexOf(bytes, (byte)0xF0) + 2; // in the middle of the emoji
+
+        var events = await ReadAllAsync(Client(Serving([.. new[] { bytes[..cut], bytes[cut..], Encoding.UTF8.GetBytes(Done) }])));
+
+        events[0].ShouldBe(new AiTokenEvent("नमस्ते 😀 done"));
+    }
+
+    [Fact]
+    public async Task Events_with_carriage_return_line_ends_are_read_too()
+    {
+        var crlf = (Meta + Token + Done).Replace("\n", "\r\n", StringComparison.Ordinal);
+
+        var events = await ReadAllAsync(Client(Serving(Whole(crlf))));
+
+        events.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task Comments_and_events_this_version_does_not_know_are_skipped()
+    {
+        var events = await ReadAllAsync(Client(Serving(Whole(": keep-alive\n\n", Meta, Frame("tool", """{"name":"x","status":"started"}"""), Token, "event: surprise\ndata: not json\n\n", Done))));
+
+        events.Select(e => e.GetType().Name).ShouldBe(["AiMetaEvent", "AiTokenEvent", "AiDoneEvent"]);
+    }
+
+    [Fact]
+    public async Task A_done_event_without_guardrail_flags_means_no_flags()
+    {
+        var events = await ReadAllAsync(Client(Serving(Whole(Frame("done", """{"tokensIn":1,"tokensOut":2,"fallbackUsed":true}""")))));
+
+        events.ShouldHaveSingleItem().ShouldBeOfType<AiDoneEvent>().GuardrailFlags.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task The_first_event_is_available_before_the_response_has_ended_the_call_does_not_wait_for_the_whole_answer()
+    {
+        var release = new TaskCompletionSource();
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(Whole(Meta), atEnd: _ => release.Task))));
+        await using var events = Client(handler).StreamAsync(Request(), CancellationToken.None).GetAsyncEnumerator();
+
+        (await events.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))).ShouldBeTrue(); // would hang if the body were buffered
+
+        events.Current.ShouldBeOfType<AiMetaEvent>();
+        release.SetResult();
+    }
+
+    [Fact]
+    public async Task Stopping_early_closes_the_response_so_the_upstream_call_is_cancelled()
+    {
+        var body = new PiecesStream(Whole(Meta, Token, Done));
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(body)));
+        await using (var events = Client(handler).StreamAsync(Request(), CancellationToken.None).GetAsyncEnumerator())
+        {
+            await events.MoveNextAsync();
+        }
+
+        body.Disposed.ShouldBeTrue();
+    }
+
+    // --- failures before the first event --------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task An_error_status_is_an_unavailable_failure_on_the_first_read(HttpStatusCode status)
+    {
+        var handler = new FakeHandler((_, _) => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent($"secret detail {Key}") }));
+        var stream = Client(handler).StreamAsync(Request(), CancellationToken.None); // nothing is sent until the first read
+
+        var failure = await Should.ThrowAsync<AiChatUnavailableException>(async () => await stream.GetAsyncEnumerator().MoveNextAsync());
+
+        failure.IsTimeout.ShouldBeFalse();
+        failure.Message.ShouldContain(((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        failure.Message.ShouldNotContain(Key);
+        failure.Message.ShouldNotContain("secret detail"); // the body of an error is never kept
+    }
+
+    [Fact]
+    public async Task Nothing_is_sent_until_the_first_event_is_asked_for()
+    {
+        var handler = Serving(Whole(Meta, Done));
+
+        _ = Client(handler).StreamAsync(Request(), CancellationToken.None).GetAsyncEnumerator();
+        await Task.Delay(50);
+
+        handler.Method.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_connection_that_fails_is_an_unavailable_failure()
+    {
+        var handler = new FakeHandler((_, _) => throw new HttpRequestException($"Connection refused to {Key}"));
+
+        var failure = await Should.ThrowAsync<AiChatUnavailableException>(() => ReadAllAsync(Client(handler)));
+
+        failure.Message.ShouldNotContain(Key);
+        failure.IsTimeout.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_success_response_that_is_not_an_event_stream_is_an_unavailable_failure()
+    {
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(Whole("<html>a proxy error page</html>")), "text/html")));
+
+        await Should.ThrowAsync<AiChatUnavailableException>(() => ReadAllAsync(Client(handler)));
+    }
+
+    [Fact]
+    public async Task A_server_that_never_answers_is_a_timeout_failure_after_the_idle_time()
+    {
+        var handler = new FakeHandler(async (_, token) =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return new HttpResponseMessage();
+        });
+
+        var failure = await Should.ThrowAsync<AiChatUnavailableException>(() => ReadAllAsync(Client(handler, TimeSpan.FromMilliseconds(250))).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        failure.IsTimeout.ShouldBeTrue();
+    }
+
+    // --- failures in the middle ------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_stream_cut_in_the_middle_is_an_unavailable_failure_after_the_events_that_did_arrive()
+    {
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(Whole(Meta, Token), atEnd: _ => throw new IOException("The response ended prematurely.")))));
+        var received = new List<AiChatEvent>();
+
+        await Should.ThrowAsync<AiChatUnavailableException>(async () =>
+        {
+            await foreach (var chatEvent in Client(handler).StreamAsync(Request(), CancellationToken.None))
+            {
+                received.Add(chatEvent);
+            }
+        });
+
+        received.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task Silence_between_events_for_longer_than_the_idle_time_is_a_timeout_failure()
+    {
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(Whole(Meta), atEnd: token => Task.Delay(Timeout.Infinite, token)))));
+        var received = new List<AiChatEvent>();
+
+        var failure = await Should.ThrowAsync<AiChatUnavailableException>(async () =>
+        {
+            await foreach (var chatEvent in Client(handler, TimeSpan.FromMilliseconds(300)).StreamAsync(Request(), CancellationToken.None))
+            {
+                received.Add(chatEvent);
+            }
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        failure.IsTimeout.ShouldBeTrue();
+        received.Count.ShouldBe(1); // the first event was delivered at once
+    }
+
+    [Fact]
+    public async Task A_slow_answer_is_not_cut_off_while_events_keep_arriving()
+    {
+        // Each gap (150 ms) is shorter than the idle time (400 ms), the whole answer (750 ms) is longer: only SILENCE is bounded.
+        var pieces = new[] { Meta, Token, Token, Token, Done }.Select(piece => Encoding.UTF8.GetBytes(piece));
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(pieces, delayBeforeEachPiece: TimeSpan.FromMilliseconds(150)))));
+        var client = Client(handler, TimeSpan.FromMilliseconds(400));
+
+        var events = await ReadAllAsync(client);
+
+        events.Count.ShouldBe(5);
+    }
+
+    [Theory]
+    [InlineData("token", """{"nothing":"here"}""")]
+    [InlineData("token", """{"text":null}""")]
+    [InlineData("token", "this is not json")]
+    [InlineData("meta", """{"intent":"document_question","templateVersion":"system.v1"}""")]
+    [InlineData("citations", """{"citations":[{"n":1,"documentId":"not-a-guid","fileName":"a.pdf","page":1}]}""")]
+    [InlineData("citations", """{"citations":[{"n":1,"documentId":"3f2c0c3a-0000-4000-8000-000000000001","page":1}]}""")]
+    [InlineData("citations", """{"citations":[{"n":0,"documentId":"3f2c0c3a-0000-4000-8000-000000000001","fileName":"a.pdf","page":1}]}""")]
+    [InlineData("citations", """{"citations":null}""")]
+    [InlineData("done", """{"tokensOut":12,"fallbackUsed":false}""")]
+    [InlineData("done", """{"tokensIn":1,"tokensOut":2,"fallbackUsed":false,"guardrailFlags":null}""")]
+    [InlineData("error", """{"code":"x"}""")]
+    public async Task An_event_that_does_not_match_the_contract_is_a_protocol_failure_that_does_not_echo_the_data(string name, string data)
+    {
+        var handler = Serving(Whole(Meta, Frame(name, data)));
+
+        var failure = await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(Client(handler)));
+
+        failure.Message.ShouldNotContain(data); // the data may hold text from an answer
+    }
+
+    [Fact]
+    public async Task Cancelling_ends_the_read_with_a_cancellation_not_an_unavailable_failure()
+    {
+        using var cancel = new CancellationTokenSource();
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(Whole(Meta), atEnd: token => Task.Delay(Timeout.Infinite, token)))));
+        var received = new List<AiChatEvent>();
+
+        await Should.ThrowAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var chatEvent in Client(handler).StreamAsync(Request(), cancel.Token))
+            {
+                received.Add(chatEvent);
+                await cancel.CancelAsync();
+            }
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        received.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Cancelling_before_the_response_arrives_is_a_cancellation_too()
+    {
+        using var cancel = new CancellationTokenSource();
+        var handler = new FakeHandler(async (_, token) =>
+        {
+            await cancel.CancelAsync();
+            token.ThrowIfCancellationRequested();
+            return new HttpResponseMessage();
+        });
+
+        await Should.ThrowAsync<OperationCanceledException>(() => ReadAllAsync(Client(handler), cancel.Token));
+    }
+}

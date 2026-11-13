@@ -14,6 +14,7 @@ public static class DependencyInjection
         [typeof(ICommandHandler<>)] = typeof(GuardedCommandHandler<>),
         [typeof(ICommandHandler<,>)] = typeof(GuardedCommandHandler<,>),
         [typeof(IQueryHandler<,>)] = typeof(GuardedQueryHandler<,>),
+        [typeof(IStreamHandler<,>)] = typeof(GuardedStreamHandler<,>),
     };
 
     public static IServiceCollection AddApplication(this IServiceCollection services) =>
