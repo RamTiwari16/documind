@@ -29,7 +29,8 @@ public sealed class ApiClient(HttpClient http)
         string? bearer = null,
         string? refreshCookie = null,
         string? origin = null,
-        IDictionary<string, string>? headers = null)
+        IDictionary<string, string>? headers = null,
+        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
     {
         var request = new HttpRequestMessage(method, url);
         if (body is not null)
@@ -62,7 +63,7 @@ public sealed class ApiClient(HttpClient http)
             request.Headers.Add(key, value);
         }
 
-        return Http.SendAsync(request);
+        return Http.SendAsync(request, completion);
     }
 
     public const string RefreshCookieName = "documind_refresh";

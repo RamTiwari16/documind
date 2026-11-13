@@ -9,6 +9,9 @@ public enum ErrorType
     Unauthorized,
     Forbidden,
     PayloadTooLarge,
+
+    /// <summary>A service this one depends on failed (the AI service): HTTP 502.</summary>
+    BadGateway,
 }
 
 public sealed record Error(string Code, string Description, ErrorType Type)
@@ -32,4 +35,6 @@ public sealed record Error(string Code, string Description, ErrorType Type)
     public static Error Forbidden(string code, string description) => new(code, description, ErrorType.Forbidden);
 
     public static Error PayloadTooLarge(string code, string description) => new(code, description, ErrorType.PayloadTooLarge);
+
+    public static Error BadGateway(string code, string description) => new(code, description, ErrorType.BadGateway);
 }

@@ -23,7 +23,8 @@ public sealed class AuditTrail(IAppDbContext db, IClock clock, ICorrelationConte
             entry.ResourceType,
             entry.ResourceId,
             correlation.CorrelationId,
-            entry.Details));
+            entry.Details,
+            entry.Ai));
     }
 }
 
@@ -65,7 +66,8 @@ public sealed class ListAuditLogsQueryHandler(IAppDbContext db) : IQueryHandler<
             .Skip((query.Page - 1) * query.PageSize)
             .Take(query.PageSize)
             .Select(a => new AuditLogItem(
-                a.Id, a.OccurredAt, a.UserId, a.Action, a.Outcome, a.ResourceType, a.ResourceId, a.CorrelationId, a.Details))
+                a.Id, a.OccurredAt, a.UserId, a.Action, a.Outcome, a.ResourceType, a.ResourceId, a.CorrelationId, a.Details,
+                a.Intent, a.Model, a.TemplateVersion, a.SourcesJson, a.TokensIn, a.TokensOut, a.LatencyMs, a.GuardrailFlags))
             .ToListAsync(cancellationToken);
 
         return new PagedResult<AuditLogItem>(items, query.Page, query.PageSize, total);

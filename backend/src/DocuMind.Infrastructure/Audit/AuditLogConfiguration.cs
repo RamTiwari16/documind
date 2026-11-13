@@ -17,6 +17,11 @@ internal sealed class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
         builder.Property(a => a.ResourceId).HasMaxLength(AuditLog.MaxResourceIdLength);
         builder.Property(a => a.CorrelationId).HasMaxLength(AuditLog.MaxCorrelationIdLength);
         builder.Property(a => a.Details).HasMaxLength(AuditLog.MaxDetailsLength);
+        builder.Property(a => a.Intent).HasMaxLength(AuditLog.MaxIntentLength);
+        builder.Property(a => a.Model).HasMaxLength(AuditLog.MaxModelLength);
+        builder.Property(a => a.TemplateVersion).HasMaxLength(AuditLog.MaxTemplateVersionLength);
+        builder.Property(a => a.SourcesJson); // a JSON array of document ids: nvarchar(max), never cut
+        builder.Property(a => a.GuardrailFlags).HasMaxLength(AuditLog.MaxGuardrailFlagsLength);
 
         // The Admin page filters by user, action prefix and date, newest first.
         builder.HasIndex(a => a.OccurredAt);

@@ -1,5 +1,6 @@
 using System.Data;
 using DocuMind.Domain.Audit;
+using DocuMind.Domain.Chats;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
@@ -48,6 +49,10 @@ public interface IAppDbContext
     DbSet<Document> Documents { get; }
 
     DbSet<OutboxMessage> OutboxMessages { get; }
+
+    DbSet<Chat> Chats { get; }
+
+    DbSet<ChatMessage> ChatMessages { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 

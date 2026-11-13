@@ -11,7 +11,7 @@ namespace DocuMind.ArchitectureTests;
 /// </summary>
 internal static class ModuleBoundaries
 {
-    public static readonly string[] Modules = ["Identity", "Folders", "Documents", "Chat", "Memory", "Audit"];
+    public static readonly string[] Modules = ["Identity", "Folders", "Documents", "Chats", "Memory", "Audit"];
 
     public static readonly string[] LayerRoots =
         ["DocuMind.Domain", "DocuMind.Application", "DocuMind.Infrastructure", "DocuMind.Api"];

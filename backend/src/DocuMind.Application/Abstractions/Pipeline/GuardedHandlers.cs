@@ -40,3 +40,15 @@ internal sealed class GuardedQueryHandler<TQuery, TResult>(
         return error is not null ? Result.Failure<TResult>(error) : await inner.Handle(query, cancellationToken);
     }
 }
+
+internal sealed class GuardedStreamHandler<TRequest, TEvent>(
+    IStreamHandler<TRequest, TEvent> inner,
+    ICurrentUser user,
+    IEnumerable<IValidator<TRequest>> validators) : IStreamHandler<TRequest, TEvent>
+{
+    public async Task<Result<IAsyncEnumerable<TEvent>>> Handle(TRequest request, CancellationToken cancellationToken)
+    {
+        var error = await RequestGuard.CheckAsync(request, user, validators, cancellationToken);
+        return error is not null ? Result.Failure<IAsyncEnumerable<TEvent>>(error) : await inner.Handle(request, cancellationToken);
+    }
+}

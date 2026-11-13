@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Security.Cryptography;
+using DocuMind.Application.Chats;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace DocuMind.Api.IntegrationTests.Support;
@@ -28,6 +30,12 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     public string ViewerPassword { get; } = TestSecrets.Password();
 
     public string JwtSigningKey { get; } = TestSecrets.HexKey();
+
+    /// <summary>The shared secret the API would send to the AI service. Random per run; the fake client below never sends it anywhere.</summary>
+    public string InternalApiKey { get; } = TestSecrets.HexKey();
+
+    /// <summary>The AI service of this host: scripted by the test. Every test host uses it instead of the real HTTP client.</summary>
+    public FakeAiChatClient AiClient { get; } = new();
 
     /// <summary>Where this factory's API stores uploads (a throw-away directory, removed with the factory).</summary>
     public string StorageRoot => _storageRoot;
@@ -106,6 +114,11 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             ["RateLimiting:LoginPerMinute"] = "10000",
             ["RateLimiting:RefreshPerMinute"] = "10000",
             ["RateLimiting:UploadPerMinute"] = "10000",
+            ["RateLimiting:ChatPerMinute"] = "10000",
+            ["RateLimiting:ChatConcurrentPerUser"] = "50",
+            // The AI service is never contacted (the fake client replaces the HTTP one), but the options are validated at start-up.
+            ["AiService:BaseUrl"] = "http://ai-service.invalid:8000",
+            ["AiService:InternalApiKey"] = InternalApiKey,
             ["Cors:AllowedOrigins:0"] = "http://localhost:4200",
             ["Storage:RootPath"] = _storageRoot,
             // No broker and no background jobs unless a test asks for them: the outbox rows stay put and can be inspected.
@@ -122,6 +135,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
         builder.ConfigureTestServices(services =>
         {
+            services.RemoveAll<IAiChatClient>();
+            services.AddSingleton<IAiChatClient>(AiClient);
+
             if (_probeControllers.Count > 0)
             {
                 services.AddControllers().PartManager.ApplicationParts.Add(new ProbeControllersPart(_probeControllers));

@@ -35,4 +35,10 @@ public sealed class UserDirectory(AppDbContext db) : IUserDirectory
 
         return summaries;
     }
+
+    public Task<UserContext?> GetContextAsync(Guid id, CancellationToken cancellationToken) =>
+        db.Users.AsNoTracking()
+            .Where(user => user.Id == id)
+            .Select(user => new UserContext(user.Id, user.DisplayName, user.Department, user.Language))
+            .FirstOrDefaultAsync(cancellationToken);
 }
