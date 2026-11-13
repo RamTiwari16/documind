@@ -19,6 +19,26 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         if (SqlServerTestHost.IsAvailable(out _))
         {
             _world = await SeededWorld.LoadAsync(factory);
+            await SeedDocumentsAsync();
+        }
+    }
+
+    /// <summary>Ready documents for the rows above: one per read-only row, and four (one per caller) for each row that uses one up.</summary>
+    private async Task SeedDocumentsAsync()
+    {
+        foreach (var (name, folder, count) in new[]
+        {
+            ("circulars", _world.CircularsId, 1), ("policies", _world.PoliciesId, 1),
+            ("delete", _world.CircularsId, 4), ("delete-policies", _world.PoliciesId, 4),
+            ("reprocess", _world.CircularsId, 4), ("reprocess-policies", _world.PoliciesId, 4),
+        })
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var document = await PdfUploads.UploadOkAsync(_world.Client, _world.Admin.Token, folder, $"{name}-{i}.pdf");
+                await PdfUploads.MarkIngestedAsync(factory, document.Id);
+                _world.Docs.Add(name, document.Id);
+            }
         }
     }
 
@@ -73,6 +93,39 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
 
         new("GET /api/admin/audit", HttpMethod.Get, _ => "/api/admin/audit", _ => null,
             HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.Forbidden, HttpStatusCode.OK),
+
+        // --- documents (M2). The seeded manager can write to Circulars and only read Policies; the viewer can only read Circulars.
+        // Requests that use a document up (delete, reprocess) take a fresh one per caller from the pool.
+
+        new("POST /api/folders/{circulars}/documents", HttpMethod.Post, w => $"/api/folders/{w.CircularsId}/documents", _ => PdfUploads.Form("matrix.pdf"),
+            HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.Created, HttpStatusCode.Created),
+
+        new("POST /api/folders/{policies}/documents", HttpMethod.Post, w => $"/api/folders/{w.PoliciesId}/documents", _ => PdfUploads.Form("matrix.pdf"),
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Created),
+
+        new("GET /api/folders/{circulars}/documents", HttpMethod.Get, w => $"/api/folders/{w.CircularsId}/documents", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
+
+        new("GET /api/folders/{policies}/documents", HttpMethod.Get, w => $"/api/folders/{w.PoliciesId}/documents", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.OK, HttpStatusCode.OK),
+
+        new("GET /api/documents/{id}", HttpMethod.Get, w => $"/api/documents/{w.Docs.Peek("circulars")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
+
+        new("GET /api/documents/{policies}", HttpMethod.Get, w => $"/api/documents/{w.Docs.Peek("policies")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.OK, HttpStatusCode.OK),
+
+        new("DELETE /api/documents/{id}", HttpMethod.Delete, w => $"/api/documents/{w.Docs.Take("delete")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.NoContent, HttpStatusCode.NoContent),
+
+        new("DELETE /api/documents/{policies}", HttpMethod.Delete, w => $"/api/documents/{w.Docs.Take("delete-policies")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.NoContent),
+
+        new("POST /api/documents/{id}/reprocess", HttpMethod.Post, w => $"/api/documents/{w.Docs.Take("reprocess")}/reprocess", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.Accepted, HttpStatusCode.Accepted),
+
+        new("POST /api/documents/{policies}/reprocess", HttpMethod.Post, w => $"/api/documents/{w.Docs.Take("reprocess-policies")}/reprocess", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Accepted),
 
         new("GET /health", HttpMethod.Get, _ => "/health", _ => null,
             HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
@@ -142,7 +195,7 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     public async Task Every_admin_only_endpoint_refuses_non_admins_even_with_a_valid_body(string caller)
     {
         // The same requests as above, but this asserts the specific rule: no non-admin ever gets past an Admin policy.
-        var adminOnly = Rows.Where(r => r.Viewer == HttpStatusCode.Forbidden);
+        var adminOnly = Rows.Where(r => r.Viewer == HttpStatusCode.Forbidden && r.Manager == HttpStatusCode.Forbidden);
 
         foreach (var row in adminOnly)
         {

@@ -33,4 +33,9 @@ public static class AuditActions
     public const string UserRoleChanged = "user.role_changed";
     public const string FolderCreated = "folder.created";
     public const string FolderPermissionsChanged = "folder.permissions_changed";
+    public const string DocumentUploaded = "document.uploaded";
+    public const string DocumentDeleted = "document.deleted";
+    public const string DocumentReprocessRequested = "document.reprocess_requested";
+    public const string DocumentIngested = "document.ingested";
+    public const string DocumentIngestionFailed = "document.ingestion_failed";
 }

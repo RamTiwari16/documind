@@ -1,8 +1,10 @@
 using System.Data;
 using DocuMind.Application.Abstractions;
 using DocuMind.Domain.Audit;
+using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
+using DocuMind.Domain.Outbox;
 using DocuMind.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -25,6 +27,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<FolderGrant> FolderPermissions => Set<FolderGrant>();
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    public DbSet<Document> Documents => Set<Document>();
+
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     public Task<IDbContextTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken) =>
         Database.BeginTransactionAsync(isolationLevel, cancellationToken);

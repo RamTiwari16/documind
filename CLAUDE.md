@@ -36,6 +36,9 @@ backend:     cd backend && dotnet build && dotnet format --verify-no-changes && 
 ai-service:  cd ai-service && uv run ruff check && uv run ruff format --check && uv run mypy app && uv run pytest --cov
 frontend:    cd frontend && npm run lint && npm test && npm run build
 compose:     python scripts/check-compose.py docker-compose.yml   (needs PyYAML: use `uv run python` from ai-service/)
+broker (M2): the RabbitMQ tests (`RabbitMq*`, `DocumentBrokerRoundTrip*`) need a broker: set DOCUMIND_TEST_RABBITMQ=host:port:user:password or have Docker
+             (Testcontainers). Without either they are SKIPPED (CI sets DOCUMIND_REQUIRE_RABBITMQ=1 so a missing broker fails the run).
+             Python: `cd ai-service && uv run pytest -m integration --no-cov` with RABBITMQ_HOST/USER/PASSWORD and QDRANT_URL (QDRANT_API_KEY) set.
 migrations:  cd backend && dotnet tool restore && dotnet ef migrations add <Name> --project src/DocuMind.Infrastructure --startup-project src/DocuMind.Api --output-dir Persistence/Migrations
 e2e (M4+):   docker compose up -d && npx playwright test
 ```
@@ -47,8 +50,9 @@ Integration tests that need Docker are marked/segregated and are not part of the
 
 - `uv` was installed with `pip install --user uv`; it is **not on PATH** in some shells. Prefix with
   `PATH="$PATH:/c/Users/Ram/AppData/Roaming/Python/Python313/Scripts"` or call the full path to `uv.exe`.
-- **Docker Desktop is not installed** (as of M0). Compose files and Dockerfiles are validated by CI only.
-  Anything needing Testcontainers/Compose cannot run locally until Docker Desktop is installed (needed from M2).
+- **Docker Desktop is not installed** (still true in M2). Compose files and Dockerfiles are validated by CI only.
+  Anything needing Testcontainers/Compose (the RabbitMQ and Qdrant server tests, the image build, the compose smoke tests) has not run locally:
+  M2 was built without it, see "Known gaps" in PROGRESS.md.
 - `gh` CLI is not installed: merge locally with `git merge --no-ff`.
 - SQL Server **LocalDB** (`(localdb)\MSSQLLocalDB`) is installed and is what the API integration tests use here.
 - Running the API locally needs secrets in user-secrets (never in a file in git):
@@ -71,6 +75,9 @@ Integration tests that need Docker are marked/segregated and are not part of the
   emails in audit details (mask with `PiiMask.Email`).
   The API is default-deny (fallback authorization policy): an endpoint is public only with an explicit `AllowAnonymous()`.
 - Python: type hints everywhere, mypy strict, `core/` and `services/` never import concrete adapters (enforced by test).
+  The API (`Settings`, `.env.example`) and the ingestion worker (`WorkerSettings`, `worker.env.example`) have separate settings: the worker
+  parses untrusted PDFs and must never receive the Gemini key or the internal API key (compose gives it no `env_file`; the checker asserts it).
+  PDF parsing runs in a killable child process (`SandboxedExtractor`); never call pypdf from the worker process itself.
 - Angular: standalone components, signals, `input()`/`output()`. `ui/` and `shared/` never call HTTP: no `HttpClient`
   (static or dynamic import), `fetch` or `XMLHttpRequest` (enforced by lint; `data-access/` is where HTTP lives).
 - EF Core migrations are generated code (`Persistence/Migrations/.editorconfig` marks them `generated_code`; that file must

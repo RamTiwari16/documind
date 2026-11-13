@@ -29,6 +29,22 @@ def host_ip(port) -> str | None:
     return parts[0] if len(parts) == 3 else None
 
 
+def _seconds(value) -> float:
+    """A compose duration: "40s" / "1m30s" in the raw file, "40s" or nanoseconds in `config` output."""
+    if value is None:
+        return 10.0  # compose's default
+    if isinstance(value, (int, float)):
+        return value / 1e9 if value > 1e6 else float(value)
+    total, number = 0.0, ""
+    for char in str(value):
+        if char.isdigit() or char == ".":
+            number += char
+        else:
+            total += float(number or 0) * {"h": 3600, "m": 60, "s": 1}.get(char, 0)
+            number = ""
+    return total
+
+
 def environment(service: dict) -> dict:
     env = service.get("environment") or {}
     if isinstance(env, list):
@@ -82,6 +98,67 @@ def main(path: str) -> int:
     check("qdrant requires an API key", bool(qdrant_env.get("QDRANT__SERVICE__API_KEY")))
     check("qdrant has CORS off", str(qdrant_env.get("QDRANT__SERVICE__ENABLE_CORS")).lower() == "false")
     check("qdrant has telemetry off", str(qdrant_env.get("QDRANT__TELEMETRY_DISABLED")).lower() == "true")
+
+    # Ingestion (M2): the worker and the api get the broker login; the plain ai-service never talks to RabbitMQ.
+    worker_env = environment(services["ai-worker"])
+    check("the worker gets the broker login and the Qdrant key",
+          all(worker_env.get(key) for key in ("RABBITMQ_USER", "RABBITMQ_PASSWORD", "QDRANT_API_KEY")))
+    # The worker parses untrusted PDFs: whatever runs inside the parser must not find the Gemini key or the internal API key.
+    check("the worker has no env_file (ai-service/.env holds the Gemini key)", not services["ai-worker"].get("env_file"))
+    check("the worker receives neither the Gemini key nor the internal API key",
+          not any(key.startswith(("GEMINI", "INTERNAL_API_KEY")) for key in worker_env))
+    check("only the ai-service reads ai-service/.env", bool(services["ai-service"].get("env_file"))
+          and not any(services[name].get("env_file") for name in services if name != "ai-service"))
+    check("the ai-service has the internal API key", bool(environment(services["ai-service"]).get("INTERNAL_API_KEY")))
+    check("the worker gets time to finish its message before compose kills it",
+          _seconds(services["ai-worker"].get("stop_grace_period")) >= 35)
+    check("the ai-service does not receive broker credentials",
+          not any(key.startswith("RABBITMQ") for key in environment(services["ai-service"])))
+
+    def files_mount(name: str) -> dict:
+        return next((v for v in services[name].get("volumes", []) if isinstance(v, dict) and v.get("target") == "/data/files"), {})
+
+    check("the worker and the ai-service see the uploads read-only", all(files_mount(n).get("read_only") for n in ("ai-worker", "ai-service")))
+    def volume_sources(name: str, target: str) -> set[str]:
+        found = set()
+        for v in services[name].get("volumes", []):
+            if isinstance(v, dict) and v.get("target") == target:
+                found.add(v.get("source"))
+            elif isinstance(v, str) and v.split(":")[1:2] == [target]:
+                found.add(v.split(":")[0])
+        return found
+
+    def mounts(name: str) -> list[tuple[str, str]]:
+        """(source, target) of every volume of a service, for both the raw file and `docker compose config` output."""
+        found = []
+        for v in services[name].get("volumes", []):
+            if isinstance(v, dict):
+                found.append((str(v.get("source")), str(v.get("target"))))
+            else:
+                parts = str(v).split(":")
+                found.append((parts[0], parts[1] if len(parts) > 1 else ""))
+        return found
+
+    # The worker parses hostile files: it mounts the uploads (read-only) and the model cache, nothing else (no Docker socket, no host path).
+    check("the worker mounts only the uploads and the models volume",
+          {source for source, _ in mounts("ai-worker")} == {"files-data", "models"})
+    check("no service mounts the Docker socket or a host path of the Docker engine",
+          not any("docker.sock" in source or "docker.sock" in target for name in services for source, target in mounts(name)))
+    check("no service runs as root", all(str(services[name].get("user", "")).split(":")[0] not in ("root", "0") for name in services))
+
+    def broker_user(name: str) -> str:
+        env = {key: str(value) for key, value in environment(services[name]).items()}
+        return env.get("RabbitMq__UserName") or env.get("RABBITMQ_USER") or ""
+
+    check("the api and the worker never log in to the broker as guest",
+          all(broker_user(name) and broker_user(name).lower() != "guest" for name in ("api", "ai-worker")))
+
+    check("the api and the worker share one uploads volume",
+          volume_sources("api", "/data/files") == volume_sources("ai-worker", "/data/files") != set())
+    models = next((v for v in services["ai-service"].get("volumes", []) if isinstance(v, dict) and v.get("target") == "/models"), {})
+    check("the ai-service sees the downloaded embedding model read-only", bool(models.get("read_only")))
+    check("only the api can write the uploads", not files_mount("api").get("read_only") and bool(files_mount("api") or any(
+        str(v).endswith(":/data/files") for v in services["api"].get("volumes", []))))
 
     # Secrets must stay out of places they do not belong.
     for name in ("api", "frontend"):
