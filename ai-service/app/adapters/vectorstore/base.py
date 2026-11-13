@@ -11,6 +11,13 @@ class ChunkPoint:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    id: str
+    score: float  # cosine similarity: higher is closer
+    payload: dict[str, Any]
+
+
 class VectorStore(Protocol):
     async def ensure_collection(self, dimension: int) -> None: ...
 
@@ -20,4 +27,18 @@ class VectorStore(Protocol):
 
     async def delete_chunks_from(self, document_id: UUID, first_chunk_no: int) -> None:
         """Removes the document's chunks numbered `first_chunk_no` and above (a shorter re-run)."""
+        ...
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        folder_ids: Sequence[UUID],
+        top_k: int,
+        score_threshold: float | None,
+    ) -> list[SearchHit]:
+        """The `top_k` closest chunks **inside `folder_ids`**, best first, none below the threshold.
+
+        This is the permission filter of spec component 3: an empty `folder_ids` returns nothing
+        (never "every folder") and the store is not even queried.
+        """
         ...

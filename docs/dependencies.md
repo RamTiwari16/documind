@@ -38,8 +38,8 @@ Python table lists every package in `uv.lock`. Add a row in the same commit that
 
 ## Python (`ai-service/uv.lock`)
 
-Direct: fastapi, uvicorn[standard], pydantic-settings, aio-pika, pypdf, qdrant-client (runtime); sentence-transformers and torch (optional extra
-`embeddings`, installed by the Docker image only); pytest, pytest-asyncio, pytest-cov, httpx, reportlab, ruff, mypy (dev).
+Direct: fastapi, uvicorn[standard], pydantic-settings, aio-pika, pypdf, qdrant-client, google-genai, jinja2, httpx (runtime); sentence-transformers and
+torch (optional extra `embeddings`, installed by the Docker image only); pytest, pytest-asyncio, pytest-cov, reportlab, respx, ruff, mypy (dev).
 
 | Package | Version | Licence |
 |---|---|---|
@@ -84,7 +84,7 @@ of CUDA libraries) is installed by the Docker image but not by `uv sync`, so uni
 | httpx2-jsfetch | 1.0 | BSD-3-Clause | `embeddings` extra |
 | huggingface-hub | 2.4.0 | Apache-2.0 | `embeddings` extra |
 | hyperframe | 6.1.0 | MIT | runtime |
-| jinja2 | 3.1.6 | BSD | `embeddings` extra |
+| jinja2 | 3.1.6 | BSD-3-Clause | runtime (prompt templates, M3; was only a transitive of the extra) |
 | joblib | 1.6.0 | BSD-3-Clause | `embeddings` extra |
 | markdown-it-py | 4.3.0 | MIT | `embeddings` extra |
 | markupsafe | 3.0.4 | BSD-3-Clause | `embeddings` extra |
@@ -125,6 +125,25 @@ Notes: `httpx2`, `httpcore2` and `httpx2-jsfetch` are the Pydantic team's mainta
 `huggingface-hub` (extra only; `httpx2-jsfetch` is its Pyodide transport and is never imported on Linux). `regex` is Apache-2.0 with the
 CNRI-Python licence for part of its code; `tqdm` is MPL-2.0 AND MIT (file-level copyleft, unmodified use is fine); `pillow` is MIT-CMU (a
 permissive HPND-style licence).
+
+**M3 additions** (read from the locked packages' metadata by the build; the AI service now calls Gemini and Ollama and renders prompts).
+`httpx` moved from dev to runtime (the Ollama adapter), `respx` (dev) fakes HTTP in the adapter tests. `google-genai` is confined to
+`app/adapters/llm/gemini.py`; its API was checked against the installed 3.3.0 sources and the official reference, not from memory.
+
+| Package | Version | Licence | Scope |
+|---|---|---|---|
+| google-genai | 3.3.0 | Apache-2.0 | runtime (Gemini adapter) |
+| google-auth | 2.62.2 | Apache-2.0 | runtime (via google-genai) |
+| requests | 2.34.2 | Apache-2.0 | runtime (via google-auth) |
+| tenacity | 9.1.4 | Apache-2.0 | runtime (via google-genai) |
+| distro | 1.9.0 | Apache-2.0 | runtime (via google-genai) |
+| sniffio | 1.3.1 | MIT OR Apache-2.0 | runtime (via google-genai) |
+| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | runtime (via google-auth) |
+| cffi / pycparser | 2.1.1 / 3.12 | MIT / BSD-3-Clause | runtime (via cryptography) |
+| pyasn1 / pyasn1-modules | 0.6.5 / 0.4.2 | BSD-2-Clause / BSD | runtime (via google-auth) |
+| respx | 0.23.1 | BSD-3-Clause | dev |
+
+.NET: M3 added no NuGet package (SSE is read with `System.Net.ServerSentEvents`, part of the .NET 10 shared framework).
 
 Follow-up: Starlette warns that `TestClient` with `httpx` is deprecated in favour of `httpx2`. Its licence was checked on 2026-11-12
 (BSD-3-Clause), so the switch is allowed; do it when convenient (tests only, no runtime impact today).

@@ -1,0 +1,178 @@
+"""M3 settings: models, retrieval, the token budget and Qdrant for the HTTP container."""
+
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from tests.conftest import TEST_API_KEY
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
+SECRET_GEMINI_KEY = "AIza-SECRET-gemini-key-0123456789"
+
+
+def _env_example_values() -> dict[str, str]:
+    lines = (AI_SERVICE_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    return {
+        line.split("=", 1)[0].strip(): line.split("=", 1)[1].strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line
+    }
+
+
+def test_there_is_no_default_model_name_anywhere() -> None:
+    settings = Settings(_env_file=None, internal_api_key=TEST_API_KEY)
+
+    assert settings.llm_model_main is None
+    assert settings.llm_model_small is None
+    assert settings.ollama_model is None
+
+
+@pytest.mark.parametrize(
+    "names",
+    [{}, {"llm_model_main": "some-main-model"}, {"llm_model_small": "some-small-model"}],
+)
+def test_with_a_gemini_key_both_model_names_are_required(names: dict[str, str]) -> None:
+    with pytest.raises(ValidationError) as error:
+        Settings(
+            _env_file=None,
+            internal_api_key=TEST_API_KEY,
+            gemini_api_key=SECRET_GEMINI_KEY,  # type: ignore[arg-type]
+            **names,  # type: ignore[arg-type]
+        )
+
+    message = str(error.value)
+    assert "LLM_MODEL_MAIN" in message
+    assert "LLM_MODEL_SMALL" in message
+    assert SECRET_GEMINI_KEY not in message  # the refusal to start never prints the key
+
+
+def test_a_gemini_key_with_both_model_names_is_accepted() -> None:
+    settings = Settings(
+        _env_file=None,
+        internal_api_key=TEST_API_KEY,
+        gemini_api_key=SECRET_GEMINI_KEY,  # type: ignore[arg-type]
+        llm_model_main="some-main-model",
+        llm_model_small="some-small-model",
+    )
+
+    assert settings.llm_model_main == "some-main-model"
+    assert SECRET_GEMINI_KEY not in repr(settings)
+
+
+def test_without_a_gemini_key_the_service_starts_with_or_without_model_names() -> None:
+    Settings(_env_file=None, internal_api_key=TEST_API_KEY)
+    Settings(_env_file=None, internal_api_key=TEST_API_KEY, ollama_model="local-model")
+
+
+def test_model_names_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INTERNAL_API_KEY", TEST_API_KEY)
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET_GEMINI_KEY)
+    monkeypatch.setenv("LLM_MODEL_MAIN", "env-main")
+    monkeypatch.setenv("LLM_MODEL_SMALL", "env-small")
+    monkeypatch.setenv("OLLAMA_MODEL", "env-local")
+    monkeypatch.setenv("RETRIEVAL_TOP_K", "9")
+
+    settings = Settings(_env_file=None)
+
+    assert (settings.llm_model_main, settings.llm_model_small) == ("env-main", "env-small")
+    assert settings.ollama_model == "env-local"
+    assert settings.retrieval_top_k == 9
+
+
+def test_the_chat_defaults_follow_the_spec_and_the_plan() -> None:
+    settings = Settings(_env_file=None, internal_api_key=TEST_API_KEY)
+
+    assert settings.retrieval_top_k == 6
+    assert settings.retrieval_score_threshold == 0.78
+    assert (settings.budget_system_tokens, settings.budget_user_context_tokens) == (800, 200)
+    assert (settings.budget_memories_tokens, settings.budget_history_tokens) == (200, 1500)
+    assert (settings.budget_documents_tokens, settings.budget_answer_tokens) == (4000, 1000)
+    assert settings.llm_max_retries == 2
+    assert settings.qdrant_collection == "documind_chunks"
+    assert settings.embedding_backend == "e5"
+    assert settings.embedding_model == "intfloat/multilingual-e5-small"
+
+
+def test_the_ollama_and_qdrant_urls_lose_a_trailing_slash() -> None:
+    settings = Settings(
+        _env_file=None,
+        internal_api_key=TEST_API_KEY,
+        ollama_url="http://ollama:11434/",
+        qdrant_url="http://qdrant:6333/",
+    )
+
+    assert settings.ollama_url == "http://ollama:11434"
+    assert settings.qdrant_url == "http://qdrant:6333"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"retrieval_top_k": 0},
+        {"retrieval_top_k": 21},
+        {"retrieval_score_threshold": 1.5},
+        {"retrieval_score_threshold": -0.1},
+        {"llm_max_retries": 3},
+        {"llm_max_retries": -1},
+        {"llm_timeout_seconds": 0},
+        {"llm_temperature": 2.5},
+        {"llm_backoff_base_seconds": 10, "llm_backoff_cap_seconds": 1},
+        {"ollama_url": "ollama:11434"},
+        {"qdrant_url": "ftp://qdrant"},
+        {"ollama_num_ctx": 100},
+        {"budget_answer_tokens": 10},
+        {"budget_history_tokens": -1},
+        {"embedding_backend": "openai"},
+        {"llm_model_main": ""},
+    ],
+)
+def test_nonsense_chat_settings_are_rejected(changes: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, internal_api_key=TEST_API_KEY, **changes)  # type: ignore[arg-type]
+
+
+def test_the_qdrant_key_is_masked_in_repr() -> None:
+    settings = Settings(
+        _env_file=None,
+        internal_api_key=TEST_API_KEY,
+        qdrant_api_key="qdrant-secret-789",  # type: ignore[arg-type]
+    )
+
+    assert "qdrant-secret-789" not in repr(settings)
+
+
+def test_env_example_ships_every_secret_and_model_name_empty() -> None:
+    values = _env_example_values()
+
+    for name in (
+        "GEMINI_API_KEY",
+        "QDRANT_API_KEY",
+        "LLM_MODEL_MAIN",
+        "LLM_MODEL_SMALL",
+        "OLLAMA_MODEL",
+    ):
+        assert values[name] == "", name
+
+
+def test_env_example_describes_the_defaults_of_the_code() -> None:
+    # An example that drifts from the code misleads whoever copies it.
+    from_example = Settings(
+        _env_file=AI_SERVICE_ROOT / ".env.example", internal_api_key=TEST_API_KEY
+    )
+    from_code = Settings(_env_file=None, internal_api_key=TEST_API_KEY)
+
+    assert from_example.model_dump() == from_code.model_dump()
+
+
+def test_no_model_name_is_written_into_the_code() -> None:
+    pattern = re.compile(r"gemini-\d|gemma|llama\s?\d|qwen|mistral|gpt-\d", re.IGNORECASE)
+    offenders = [
+        path.name
+        for path in (AI_SERVICE_ROOT / "app").rglob("*")
+        if path.suffix in {".py", ".j2"} and pattern.search(path.read_text(encoding="utf-8"))
+    ]
+
+    assert offenders == []

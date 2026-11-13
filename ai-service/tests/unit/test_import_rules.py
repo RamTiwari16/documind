@@ -93,3 +93,133 @@ def test_rule_allows_protocol_and_unrelated_imports(fake_app: Path, source: str)
     (fake_app / "services" / "ok.py").write_text(source + "\n")
 
     assert find_forbidden_imports(fake_app, PROTECTED_PACKAGES) == []
+
+
+# ---- M3: the new core modules, the LLM adapters and the confinement of third-party SDKs ---------
+
+CHAT_CORE_MODULES = (
+    "chat_models",
+    "citations",
+    "context_budget",
+    "fallback",
+    "guardrails",
+    "history",
+    "neutralize",
+    "output_filter",
+    "prompt_builder",
+    "retrieval",
+    "rewrite",
+)
+LLM_ADAPTERS = ("base", "fake", "gemini", "ollama", "resilient")
+
+
+def _top_level_modules(file: Path) -> set[str]:
+    modules: set[str] = set()
+    for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules.add(node.module.split(".")[0])
+    return modules
+
+
+def _files_importing(module: str) -> set[str]:
+    return {
+        file.relative_to(APP_ROOT).as_posix()
+        for file in APP_ROOT.rglob("*.py")
+        if module in _top_level_modules(file)
+    }
+
+
+def test_the_chat_modules_exist_and_sit_inside_the_protected_packages() -> None:
+    for name in CHAT_CORE_MODULES:
+        assert (APP_ROOT / "core" / f"{name}.py").is_file(), name
+    assert (APP_ROOT / "services" / "chat_orchestrator.py").is_file()
+    for name in LLM_ADAPTERS:
+        assert (APP_ROOT / "adapters" / "llm" / f"{name}.py").is_file(), name
+
+
+def test_core_and_services_import_only_the_llm_protocol_not_a_provider() -> None:
+    protected_files = [
+        *(APP_ROOT / "core").rglob("*.py"),
+        *(APP_ROOT / "services").rglob("*.py"),
+    ]
+    imported_llm_modules = {
+        ".".join(path[:4])
+        for file in protected_files
+        for path in _imported_paths(file, APP_ROOT)
+        if tuple(path[:3]) == ("app", "adapters", "llm")
+    }
+
+    assert imported_llm_modules == {"app.adapters.llm.base"}
+
+
+def test_the_gemini_sdk_is_imported_by_one_file_only() -> None:
+    assert _files_importing("google") == {"adapters/llm/gemini.py"}
+
+
+def test_httpx_is_imported_by_the_ollama_adapter_only() -> None:
+    assert _files_importing("httpx") == {"adapters/llm/ollama.py"}
+
+
+def test_jinja_is_imported_by_the_prompt_builder_only() -> None:
+    assert _files_importing("jinja2") == {"core/prompt_builder.py"}
+
+
+def test_qdrant_is_imported_by_the_store_and_the_two_composition_roots_only() -> None:
+    assert _files_importing("qdrant_client") == {
+        "adapters/vectorstore/qdrant_store.py",
+        "chat_composition.py",
+        "worker.py",
+    }
+
+
+def test_the_llm_adapters_never_import_services_or_the_api() -> None:
+    for file in (APP_ROOT / "adapters" / "llm").rglob("*.py"):
+        for path in _imported_paths(file, APP_ROOT):
+            assert tuple(path[:2]) not in {("app", "services"), ("app", "api")}, (
+                f"{file.relative_to(APP_ROOT)} imports {'.'.join(path)}"
+            )
+
+
+def _import_closure(entry: str) -> set[str]:
+    """Every `app` module a module pulls in, directly or not (as dotted names)."""
+    seen: set[str] = set()
+    pending = [entry]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        base = APP_ROOT.joinpath(*name.split(".")[1:])
+        file = (
+            base.with_suffix(".py") if base.with_suffix(".py").is_file() else base / "__init__.py"
+        )
+        if not file.is_file():
+            continue
+        for path in _imported_paths(file, APP_ROOT):
+            for length in range(len(path), 1, -1):
+                candidate = ".".join(path[:length])
+                if (APP_ROOT.joinpath(*path[1:length]).with_suffix(".py")).is_file():
+                    pending.append(candidate)
+                    break
+    return seen
+
+
+def test_the_ingestion_worker_cannot_reach_the_chat_or_the_gemini_code() -> None:
+    # The worker parses untrusted PDFs: it must not be able to import the code that holds the
+    # Gemini key or the internal API key, so a compromised parser has nothing to call.
+    # (the same walk finds the Gemini adapter from the chat side, so it is not looking at nothing)
+    assert "app.adapters.llm.gemini" in _import_closure("app.main")
+    closure = _import_closure("app.worker")
+
+    assert "app.services.ingestion_service" in closure
+    forbidden = {
+        "app.main",
+        "app.chat_composition",
+        "app.adapters.llm.gemini",
+        "app.adapters.llm.ollama",
+        "app.services.chat_orchestrator",
+    }
+    assert not closure & forbidden
+    assert not any(name.startswith("app.api") for name in closure)

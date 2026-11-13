@@ -1,0 +1,14 @@
+Rewrite the follow-up question below so that it can be understood without the conversation.
+Use the conversation only to resolve references such as "it", "that" or "page 5".
+Keep the language of the follow-up question. Do not answer it and do not add information.
+Reply with the rewritten question only.
+
+<conversation>
+{% for message in history %}
+{{ message.label }}: {{ message.content }}
+{% endfor %}
+</conversation>
+
+Follow-up question: {{ question }}
+
+Standalone question:

@@ -1,0 +1,128 @@
+"""Renders the versioned prompt templates (spec components 1 and 7, docs/plan/M3.md decision 5).
+
+Templates live in `app/prompts/` and carry their version in the file name (`system.v1.j2`); the
+version string stored with every message is the file stem (`system.v1`). Jinja2 runs with
+`StrictUndefined`, so a variable a template needs but the code forgot raises instead of rendering
+an empty string. Autoescape is off on purpose: the output is a prompt, not HTML, and escaping would
+only add noise for the model. What is untrusted is neutralised *before* it reaches a template
+(`neutralize.py`): chunk text, file names, the user's strings and the conversation.
+
+Each request gets its own random canary (rule 4 of the system prompt). If the model ever prints it
+the answer is blocked: it can only have come from the system prompt.
+"""
+
+import secrets
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from app.core.chat_models import ChatUser, HistoryMessage
+from app.core.neutralize import neutralize_text, single_line
+from app.core.retrieval import RetrievedChunk
+
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+SYSTEM_TEMPLATE = "system.v1.j2"
+QA_TEMPLATE = "qa.v1.j2"
+REWRITE_TEMPLATE = "rewrite.v1.j2"
+
+LANGUAGE_NAMES = {"en": "English", "hi": "Hindi"}
+NO_DEPARTMENT = "no department"
+
+MAX_NAME_CHARS = 80
+MAX_MEMORY_CHARS = 200
+MAX_FILE_NAME_CHARS = 120
+MAX_REWRITE_MESSAGE_CHARS = 600
+
+
+def new_canary() -> str:
+    """A fresh unguessable marker. The `qx-` prefix is rare in prose, so the output filter rarely
+    has to hold back a letter that merely looks like the start of it."""
+    return f"qx-{secrets.token_hex(8)}"
+
+
+def template_version(template_name: str) -> str:
+    """`system.v1.j2` -> `system.v1`."""
+    return Path(template_name).stem
+
+
+def memories_as_preferences(memories: Sequence[str]) -> str:
+    if not memories:
+        return ""
+    return "The user asked you to remember: " + "; ".join(memories) + "."
+
+
+class PromptBuilder:
+    def __init__(self, templates_dir: Path = PROMPTS_DIR) -> None:
+        self._env = Environment(
+            loader=FileSystemLoader(str(templates_dir)),
+            undefined=StrictUndefined,
+            autoescape=False,  # noqa: S701 (a prompt, not HTML: see the module docstring)
+            trim_blocks=True,
+            lstrip_blocks=True,
+            keep_trailing_newline=False,
+        )
+
+    @property
+    def system_version(self) -> str:
+        return template_version(SYSTEM_TEMPLATE)
+
+    def render(self, template_name: str, **context: Any) -> str:
+        """Renders one template; a variable it needs but `context` lacks raises."""
+        text = self._env.get_template(template_name).render(**context)
+        return "\n".join(line.rstrip() for line in text.split("\n")).strip()
+
+    def render_system(
+        self,
+        *,
+        user: ChatUser,
+        memories: Sequence[str],
+        canary: str,
+        fallback_message: str,
+        field_chars: int = MAX_NAME_CHARS,
+    ) -> str:
+        return self.render(
+            SYSTEM_TEMPLATE,
+            fallback_message=fallback_message,
+            canary=canary,
+            user={
+                "name": single_line(user.name, field_chars),
+                "role": user.role,
+                "department": single_line(user.department, field_chars) or NO_DEPARTMENT,
+                "language": LANGUAGE_NAMES[user.language],
+            },
+            memories_as_preferences=memories_as_preferences(
+                [single_line(memory, MAX_MEMORY_CHARS) for memory in memories]
+            ),
+        )
+
+    def render_qa(self, *, chunks: Sequence[RetrievedChunk], question: str) -> str:
+        return self.render(
+            QA_TEMPLATE,
+            chunks=[
+                {
+                    "n": chunk.n,
+                    "file_name": single_line(chunk.file_name, MAX_FILE_NAME_CHARS).replace(
+                        '"', "'"
+                    ),
+                    "page": chunk.page,
+                    "text": neutralize_text(chunk.text).strip(),
+                }
+                for chunk in chunks
+            ],
+            question=neutralize_text(question).strip(),
+        )
+
+    def render_rewrite(self, *, history: Sequence[HistoryMessage], question: str) -> str:
+        return self.render(
+            REWRITE_TEMPLATE,
+            history=[
+                {
+                    "label": "User" if message.role == "user" else "Assistant",
+                    "content": single_line(message.content, MAX_REWRITE_MESSAGE_CHARS),
+                }
+                for message in history
+            ],
+            question=neutralize_text(question).strip(),
+        )

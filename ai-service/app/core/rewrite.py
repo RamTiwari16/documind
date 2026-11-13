@@ -1,0 +1,83 @@
+"""Follow-up rewriting (spec component 6): "what about page 5?" becomes a standalone question.
+
+The first question of a chat has no history, so it is never sent to a model for rewriting. With
+history the small model is asked once, with temperature 0. Its answer is used only as the *search
+query* and as the question line of the prompt: it can never change which folders are searched
+(those come from the caller), and anything odd about it (empty, several lines, far longer than the
+question) makes the turn fall back to the user's own words. A failed rewrite is not a failed
+turn.
+"""
+
+import logging
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from app.adapters.llm.base import LlmClient, LlmError, LlmMessage, LlmRequest
+from app.core.chat_models import HistoryMessage
+from app.core.neutralize import strip_invisible
+from app.core.prompt_builder import PromptBuilder
+
+logger = logging.getLogger(__name__)
+
+REWRITE_MAX_OUTPUT_TOKENS = 200
+MAX_REWRITE_CHARS = 500
+_LABEL = re.compile(
+    r"^(?:the\s+)?(?:standalone|rewritten|rewrite|follow-up)\s+question\s*:\s*", re.IGNORECASE
+)
+_WRAPPING = "\"'`*_ "
+
+
+@dataclass(frozen=True, slots=True)
+class RewriteOutcome:
+    question: str
+    rewritten: bool
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+
+
+def needs_rewrite(history: Sequence[HistoryMessage]) -> bool:
+    """Only a question that follows earlier messages can be a follow-up."""
+    return bool(history)
+
+
+def parse_rewrite(raw: str, original: str) -> str:
+    """The model's rewrite, or `original` when it cannot be trusted as a question."""
+    lines = [line.strip() for line in strip_invisible(raw).strip().splitlines() if line.strip()]
+    if len(lines) != 1:
+        return original
+    text = _LABEL.sub("", lines[0]).strip(_WRAPPING)
+    if not text or len(text) > MAX_REWRITE_CHARS:
+        return original
+    return text
+
+
+async def rewrite_question(
+    *,
+    llm: LlmClient,
+    prompts: PromptBuilder,
+    history: Sequence[HistoryMessage],
+    question: str,
+) -> RewriteOutcome:
+    if not needs_rewrite(history):
+        return RewriteOutcome(question, rewritten=False)
+    request = LlmRequest(
+        task="rewrite",
+        messages=(LlmMessage("user", prompts.render_rewrite(history=history, question=question)),),
+        max_output_tokens=REWRITE_MAX_OUTPUT_TOKENS,
+        temperature=0.0,
+    )
+    try:
+        completion = await llm.complete(request)
+    except LlmError as error:
+        logger.warning(
+            "follow-up rewrite failed (%s): using the original question", type(error).__name__
+        )
+        return RewriteOutcome(question, rewritten=False)
+    rewritten = parse_rewrite(completion.text, question)
+    return RewriteOutcome(
+        rewritten,
+        rewritten=rewritten != question,
+        tokens_in=completion.tokens_in,
+        tokens_out=completion.tokens_out,
+    )
