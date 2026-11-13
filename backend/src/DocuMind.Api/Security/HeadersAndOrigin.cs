@@ -1,4 +1,5 @@
 using DocuMind.Api.Http;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Options;
 
 namespace DocuMind.Api.Security;
@@ -66,20 +67,22 @@ internal sealed class SecurityHeadersMiddleware(RequestDelegate next)
 /// already keeps the cookie off cross-site requests; this is the second layer (ADR-002). Requests without an Origin header
 /// (curl, server-to-server, tests) carry no ambient cookie and are not affected.
 /// </summary>
-internal sealed class SameOriginFilter(IOptions<SecurityOptions> options) : IEndpointFilter
+internal sealed class SameOriginFilter(IOptions<SecurityOptions> options) : IAsyncResourceFilter
 {
-    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         var request = context.HttpContext.Request;
         var origin = request.Headers.Origin.ToString();
 
         if (origin.Length > 0 && !IsAllowed(origin, request))
         {
-            return ProblemMapping.Problem(
-                StatusCodes.Status403Forbidden, "Forbidden", "Auth.ForeignOrigin", "This request is not allowed from that origin.");
+            context.Result = ProblemMapping.Problem(
+                StatusCodes.Status403Forbidden, "Forbidden", "Auth.ForeignOrigin", "This request is not allowed from that origin.")
+                .AsActionResult();
+            return;
         }
 
-        return await next(context);
+        await next();
     }
 
     private bool IsAllowed(string origin, HttpRequest request) =>

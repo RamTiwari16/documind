@@ -54,6 +54,7 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   `sentence-transformers` and `torch` are an optional `embeddings` extra (torch from the CPU wheel index: the default Linux wheel adds about 3 GB of CUDA
   libraries); Documents reaches Folders only through contracts (`IFolderAccessService` moved to `Contracts.Folders`, the folder authorization filter to
   `Api.Security`).
+- **ADR-009 (after M2): the HTTP layer is MVC controllers, not Minimal APIs.** Same URLs, bodies and status codes; the endpoint filters became resource filters/attributes; `IEndpointModule` is gone and test-only endpoints are probe controllers. Branch `refactor-api-controllers`.
 - Angular **22** (spec says 20+; 22 is current stable). TypeScript 6, Vitest, ESLint 10, `eslint-plugin-boundaries` 7.
 - xUnit **v2** (2.9.3) rather than v3: widest compatibility with coverlet and Testcontainers on the .NET 10 SDK.
 - `IClock` and `ICurrentUser` are deferred to M1 (first real use); M0 ships only what something uses. NSubstitute is

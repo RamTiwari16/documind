@@ -22,6 +22,12 @@ internal static class ProblemMapping
         return Results.Problem(problem);
     }
 
+    /// <summary>
+    /// Lets a controller or an MVC filter answer with one of the <see cref="IResult"/> problems above. The body is written by the
+    /// very same code as for middleware (ProblemDetails service, correlation id), so every error looks alike wherever it came from.
+    /// </summary>
+    public static IActionResult AsActionResult(this IResult result) => new ResultActionResult(result);
+
     public static IResult Problem(int status, string title, string code, string detail) =>
         Results.Problem(new ProblemDetails
         {
@@ -60,4 +66,12 @@ internal static class ProblemMapping
 
         return problem;
     }
+}
+
+/// <summary>Runs an <see cref="IResult"/> as an MVC action result.</summary>
+internal sealed class ResultActionResult(IResult result) : IActionResult
+{
+    public IResult Result { get; } = result;
+
+    public Task ExecuteResultAsync(ActionContext context) => Result.ExecuteAsync(context.HttpContext);
 }

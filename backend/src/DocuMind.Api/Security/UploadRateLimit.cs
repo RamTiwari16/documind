@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using DocuMind.Api.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Options;
 
 namespace DocuMind.Api.Security;
@@ -91,16 +93,30 @@ internal sealed class UploadRateLimiter(IOptions<RateLimitOptions> options) : ID
             : "address:" + RateLimitPolicies.ClientKey(http.Connection.RemoteIpAddress);
 }
 
-internal sealed class UploadRateLimitFilter(UploadRateLimiter limiter) : IEndpointFilter
+/// <summary>
+/// The upload limits as an MVC resource filter, so it runs before model binding and for the whole request (the lease is held
+/// until the response is written). Applied with <c>[ServiceFilter]</c> and an Order below the folder-access attribute's 0: the cheap
+/// per-user limit first, then folder access (a database read).
+/// </summary>
+internal sealed class UploadRateLimitFilter(UploadRateLimiter limiter) : IAsyncResourceFilter
 {
-    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         using var lease = limiter.Acquire(context.HttpContext);
         if (lease.IsAcquired)
         {
             // Held until the request ends: this is what bounds uploads in flight, however slowly their bodies arrive.
             using var inFlight = limiter.AcquireConcurrent(context.HttpContext);
-            return inFlight.IsAcquired ? await next(context) : TooManyUploads;
+            if (inFlight.IsAcquired)
+            {
+                await next();
+            }
+            else
+            {
+                context.Result = TooManyUploads;
+            }
+
+            return;
         }
 
         if (lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
@@ -108,10 +124,11 @@ internal sealed class UploadRateLimitFilter(UploadRateLimiter limiter) : IEndpoi
             context.HttpContext.Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
         }
 
-        return TooManyUploads;
+        context.Result = TooManyUploads;
     }
 
-    private static IResult TooManyUploads =>
+    private static IActionResult TooManyUploads =>
         ProblemMapping.Problem(
-            StatusCodes.Status429TooManyRequests, "Too many requests", "RateLimit.Exceeded", "Too many uploads. Please wait and try again.");
+            StatusCodes.Status429TooManyRequests, "Too many requests", "RateLimit.Exceeded", "Too many uploads. Please wait and try again.")
+            .AsActionResult();
 }

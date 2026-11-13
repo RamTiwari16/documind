@@ -169,17 +169,20 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
             .Replace("{circulars}", "{id}", StringComparison.Ordinal)
             .Replace("{policies}", "{id}", StringComparison.Ordinal);
 
+    // A controller route template has no leading slash ("api/auth/login"), a mapped endpoint's has one: compare them alike.
+    private static string RouteText(string raw) => "/" + raw.TrimStart('/');
+
     [SqlServerFact]
     public void Every_real_route_has_a_row_in_the_table_or_is_on_the_explicit_anonymous_list()
     {
         // Enumerates the routes the running app really exposes, so a new endpoint without a row cannot stay green.
         var routes = factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>()
             .Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText is { } text && (text.StartsWith("/api", StringComparison.Ordinal) || text.StartsWith("/health", StringComparison.Ordinal)))
+            .Where(e => e.RoutePattern.RawText is { } text && (RouteText(text).StartsWith("/api", StringComparison.Ordinal) || RouteText(text).StartsWith("/health", StringComparison.Ordinal)))
             .SelectMany(e =>
             {
                 var methods = e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods ?? ["GET"];
-                return methods.Select(m => $"{m} {Normalise(e.RoutePattern.RawText!)}");
+                return methods.Select(m => $"{m} {Normalise(RouteText(e.RoutePattern.RawText!))}");
             })
             .ToHashSet();
         var rows = Rows.Select(r => Normalise(r.Name)).ToHashSet();

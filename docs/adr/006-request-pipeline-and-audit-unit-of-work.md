@@ -51,5 +51,5 @@ audited, and an audit row that can be lost while the change it describes succeed
 
 - **MediatR pipeline behaviours:** MediatR v13+ is commercial and banned by the project rules; the custom decorator is about
   60 lines.
-- **Endpoint filters only:** do not protect handlers reached any other way.
+- **Endpoint/MVC filters only:** do not protect handlers reached any other way.
 - **Writing audit rows in a separate transaction:** simpler, but allows "change committed, audit lost".
