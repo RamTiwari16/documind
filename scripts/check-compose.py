@@ -128,6 +128,31 @@ def main(path: str) -> int:
                 found.add(v.split(":")[0])
         return found
 
+    def mounts(name: str) -> list[tuple[str, str]]:
+        """(source, target) of every volume of a service, for both the raw file and `docker compose config` output."""
+        found = []
+        for v in services[name].get("volumes", []):
+            if isinstance(v, dict):
+                found.append((str(v.get("source")), str(v.get("target"))))
+            else:
+                parts = str(v).split(":")
+                found.append((parts[0], parts[1] if len(parts) > 1 else ""))
+        return found
+
+    # The worker parses hostile files: it mounts the uploads (read-only) and the model cache, nothing else (no Docker socket, no host path).
+    check("the worker mounts only the uploads and the models volume",
+          {source for source, _ in mounts("ai-worker")} == {"files-data", "models"})
+    check("no service mounts the Docker socket or a host path of the Docker engine",
+          not any("docker.sock" in source or "docker.sock" in target for name in services for source, target in mounts(name)))
+    check("no service runs as root", all(str(services[name].get("user", "")).split(":")[0] not in ("root", "0") for name in services))
+
+    def broker_user(name: str) -> str:
+        env = {key: str(value) for key, value in environment(services[name]).items()}
+        return env.get("RabbitMq__UserName") or env.get("RABBITMQ_USER") or ""
+
+    check("the api and the worker never log in to the broker as guest",
+          all(broker_user(name) and broker_user(name).lower() != "guest" for name in ("api", "ai-worker")))
+
     check("the api and the worker share one uploads volume",
           volume_sources("api", "/data/files") == volume_sources("ai-worker", "/data/files") != set())
     models = next((v for v in services["ai-service"].get("volumes", []) if isinstance(v, dict) and v.get("target") == "/models"), {})

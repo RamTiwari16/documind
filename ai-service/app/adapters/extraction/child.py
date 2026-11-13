@@ -40,7 +40,10 @@ def main(argv: list[str]) -> int:
         result = {"error": error.code}
     except IngestionError:
         return 3
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    # ASCII only (every non-ASCII character becomes a \uXXXX escape), written as bytes: the text
+    # encoding of a pipe depends on the platform (cp1252 on Windows cannot carry Hindi) and no
+    # UTF-8 can carry a lone surrogate.
+    sys.stdout.buffer.write(json.dumps(result).encode("ascii"))
     sys.stdout.flush()
     return 0
 

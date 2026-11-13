@@ -47,7 +47,7 @@ def test_a_short_text_is_one_chunk_on_its_page() -> None:
     chunks = chunk_pages([PageText(3, "Leave policy. Employees get 20 days.")])
 
     assert chunks == [
-        Chunk(chunk_no=0, page=3, text="Leave policy. Employees get 20 days.", tokens=10)
+        Chunk(chunk_no=0, page=3, text="Leave policy. Employees get 20 days.", tokens=12)
     ]
 
 

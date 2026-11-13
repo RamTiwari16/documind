@@ -1,23 +1,27 @@
 """A local token estimate (no model download, no network).
 
-ASCII letters and spaces cost about a quarter of a token (English averages about four characters
-per token). Digits and punctuation cost about half a token: tables of figures (circulars, rate
-cards) split into many short pieces, as do Devanagari and other scripts, which cost the same as
-every other non-ASCII character. The estimate is deliberately on the high side, so a chunk "of
-about 500 tokens" stays under the 512-token limit of the e5 embedding model, which silently drops
-everything after it.
-Chunking uses it now; the context budget of M3 uses the same function.
+Measured against the real tokenizer of the e5 embedding model, which reads at most 512 tokens and
+silently drops everything after that. ASCII letters and spaces cost about a quarter of a token
+(English averages about four characters per token). Devanagari and other non-ASCII characters
+cost about half a token. ASCII digits and punctuation cost about one whole token each: a table of
+figures or a URL splits into many single-character pieces. The estimate is deliberately on the
+high side, so that a chunk "of about 500 tokens" stays under 512 even for rate tables and links:
+on generated English, Hindi, numeric-table, URL and mixed text no chunk exceeded 420 real tokens
+(before this, tables reached 569 and URLs 637). Chunking uses it now; the context budget of M3
+uses the same function.
 """
 
 QUARTERS_PER_TOKEN = 4
-ASCII_QUARTERS = 1
+LETTER_QUARTERS = 1
 OTHER_QUARTERS = 2
+SYMBOL_QUARTERS = 4
 
 
 def char_quarters(character: str) -> int:
     """Cost of one character in quarter tokens."""
-    cheap = character.isascii() and (character.isalpha() or character.isspace())
-    return ASCII_QUARTERS if cheap else OTHER_QUARTERS
+    if not character.isascii():
+        return OTHER_QUARTERS
+    return LETTER_QUARTERS if character.isalpha() or character.isspace() else SYMBOL_QUARTERS
 
 
 def text_quarters(text: str) -> int:
