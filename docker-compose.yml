@@ -26,28 +26,21 @@ x-hardening: &hardening
   cap_drop:
     - ALL
 
-x-ai-service: &ai-service
+# Shared by ai-service and ai-worker: the image, hardening and a read-only view of the uploads. NOT the secrets: the worker parses
+# untrusted PDFs, so it gets its own, smaller environment (no Gemini key, no internal API key, no ai-service/.env at all).
+x-ai-common: &ai-common
   <<: *hardening
   build: ./ai-service
-  env_file:
-    - path: ./ai-service/.env
-      required: true
-  environment:
-    # One source of truth: compose injects the shared key from the root .env (this overrides ai-service/.env).
-    INTERNAL_API_KEY: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
-    # Read by the Qdrant adapter from M2 on.
-    QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
-    HF_HOME: /models
-  volumes:
-    - models:/models
-    # Read-only view of the uploads. nocopy: only the api image may seed the volume's ownership (see backend/Dockerfile).
-    - type: volume
-      source: files-data
-      target: /data/files
-      read_only: true
-      volume:
-        nocopy: true
   restart: unless-stopped
+
+# Read-only view of the uploads. nocopy: only the api image may seed the volume's ownership (see backend/Dockerfile).
+x-uploads-readonly: &uploads-readonly
+  type: volume
+  source: files-data
+  target: /data/files
+  read_only: true
+  volume:
+    nocopy: true
 
 services:
   sqlserver:
@@ -150,6 +143,12 @@ services:
       ConnectionStrings__Default: Server=sqlserver,1433;Database=DocuMind;User Id=documind_app;Password=${MSSQL_APP_PASSWORD:?set MSSQL_APP_PASSWORD in .env};Encrypt=True;TrustServerCertificate=True
       Jwt__SigningKey: ${JWT_SIGNING_KEY:?set JWT_SIGNING_KEY in .env (64 hex characters)}
       Database__MigrateOnStartup: "true"
+      # Uploads land on the shared volume the worker reads (read-only there). The broker carries the outbox and the status events.
+      Storage__RootPath: /data/files
+      RabbitMq__Enabled: "true"
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in .env}
+      RabbitMq__Password: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in .env}
       # Demo users: passwords come from .env only (12+ characters, upper, lower, digit).
       Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?set SEED_ADMIN_PASSWORD in .env}
       Seed__ManagerPassword: ${SEED_MANAGER_PASSWORD:?set SEED_MANAGER_PASSWORD in .env}
@@ -172,7 +171,25 @@ services:
     restart: unless-stopped
 
   ai-service:
-    <<: *ai-service
+    <<: *ai-common
+    env_file:
+      - path: ./ai-service/.env
+        required: true
+    environment:
+      # One source of truth: compose injects the shared key from the root .env (this overrides ai-service/.env).
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env (at least 32 characters)}
+      # M3: the ai-service searches the chunks the worker wrote.
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+      QDRANT_URL: http://qdrant:6333
+      HF_HOME: /models
+    volumes:
+      # Read-only: the worker downloads the embedding model into this volume, and a compromised worker must not be able to
+      # replace the model the ai-service (which holds the Gemini key) loads. M3 runs the ai-service with the model cached.
+      - type: volume
+        source: models
+        target: /models
+        read_only: true
+      - *uploads-readonly
     command: ["uvicorn", "app.main:create_app_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000"]
     expose:
       - "8000"
@@ -188,8 +205,26 @@ services:
       start_period: 15s
 
   ai-worker:
-    <<: *ai-service
+    <<: *ai-common
     command: ["python", "-m", "app.worker"]
+    # Only what ai-service/worker.env.example lists. Deliberately NO env_file (ai-service/.env holds the Gemini key) and
+    # no INTERNAL_API_KEY: code running inside the PDF parser must not find either.
+    environment:
+      LOG_LEVEL: INFO
+      # Read by the Qdrant adapter: the worker writes the chunks.
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+      QDRANT_URL: http://qdrant:6333
+      HF_HOME: /models
+      # The worker consumes document.uploaded / document.deleted and publishes document.ingested / document.failed.
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in .env}
+      RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in .env}
+      FILES_ROOT: /data/files
+    volumes:
+      - models:/models
+      - *uploads-readonly
+    # The worker waits up to 30 s for the message it is working on (SHUTDOWN_GRACE_SECONDS); compose's default is 10 s.
+    stop_grace_period: 40s
     networks: [messaging, ingest]
     depends_on:
       qdrant:

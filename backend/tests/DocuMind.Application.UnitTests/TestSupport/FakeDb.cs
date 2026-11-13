@@ -1,8 +1,10 @@
 using System.Data;
 using DocuMind.Application.Abstractions;
 using DocuMind.Domain.Audit;
+using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
+using DocuMind.Domain.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using MockQueryable.NSubstitute;
@@ -25,10 +27,14 @@ internal sealed class FakeDb
         var folders = Set(Folders);
         var grants = Set(Grants);
         var auditLogs = Set(AuditLogs);
+        var documents = Set(Documents);
+        var outbox = Set(OutboxMessages);
         Context.RefreshTokens.Returns(refreshTokens);
         Context.Folders.Returns(folders);
         Context.FolderPermissions.Returns(grants);
         Context.AuditLogs.Returns(auditLogs);
+        Context.Documents.Returns(documents);
+        Context.OutboxMessages.Returns(outbox);
 
         Context.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(_ =>
         {
@@ -65,6 +71,10 @@ internal sealed class FakeDb
     public List<FolderGrant> Grants { get; } = [];
 
     public List<AuditLog> AuditLogs { get; } = [];
+
+    public List<Document> Documents { get; } = [];
+
+    public List<OutboxMessage> OutboxMessages { get; } = [];
 
     public List<IDbContextTransaction> Transactions { get; } = [];
 

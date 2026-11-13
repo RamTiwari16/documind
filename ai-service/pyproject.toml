@@ -3,10 +3,30 @@ name = "documind-ai-service"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "aio-pika>=10.2.3",
     "fastapi>=0.162.0",
     "pydantic-settings>=2.16.2",
+    "pypdf>=7.0.1",
+    "qdrant-client>=1.20.0",
     "uvicorn[standard]>=0.54.0",
 ]
+
+[project.optional-dependencies]
+# Heavy (pulls torch): installed by the Docker image, not needed for unit tests, which use the fake embedder.
+# torch is listed so that `tool.uv.sources` can send it to the CPU wheel index: the default Linux wheel drags in
+# about 3 GB of CUDA libraries that a CPU-only worker never uses.
+embeddings = [
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [dependency-groups]
 dev = [
@@ -15,6 +35,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=7.1.0",
+    "reportlab>=5.1.0",
     "ruff>=0.17.3",
 ]
 
@@ -41,6 +62,10 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers -m 'not integration'"
+filterwarnings = [
+    # qdrant-client's local (in-memory) mode used by the unit tests ignores payload indexes and says so.
+    "ignore:Payload indexes have no effect in the local Qdrant:UserWarning",
+]
 markers = [
     "integration: needs Docker services (Qdrant, RabbitMQ); run with `pytest -m integration`",
 ]

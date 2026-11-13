@@ -6,7 +6,9 @@ WORKDIR /app
 
 # Dependencies first, so this layer is cached until pyproject.toml or uv.lock change.
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-dev --no-install-project
+# The `embeddings` extra (sentence-transformers + torch from the CPU wheel index, see pyproject.toml) is only needed by the
+# worker, but one image serves both containers.
+RUN uv sync --frozen --no-dev --no-install-project --extra embeddings
 
 COPY app ./app
 

@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+from app.correlation import correlation_id_var
 from app.logging_config import UVICORN_LOGGERS, JsonFormatter, configure_logging
 
 
@@ -27,6 +28,20 @@ def test_log_line_is_valid_json_with_level_logger_and_message() -> None:
     assert payload["logger"] == "documind.test"
     assert payload["message"] == "hello"
     assert "timestamp" in payload
+
+
+def test_the_correlation_id_of_the_message_being_handled_is_in_the_log_line() -> None:
+    token = correlation_id_var.set("corr-42")
+    try:
+        line = JsonFormatter().format(_record("working"))
+    finally:
+        correlation_id_var.reset(token)
+
+    assert json.loads(line)["correlationId"] == "corr-42"
+
+
+def test_a_log_line_outside_any_message_has_no_correlation_id() -> None:
+    assert "correlationId" not in json.loads(JsonFormatter().format(_record("idle")))
 
 
 def test_log_line_is_a_single_line() -> None:

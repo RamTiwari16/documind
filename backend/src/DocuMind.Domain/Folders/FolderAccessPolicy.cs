@@ -1,11 +1,7 @@
+using DocuMind.Domain.Contracts.Folders;
 using DocuMind.Domain.Contracts.Identity;
 
 namespace DocuMind.Domain.Folders;
-
-public readonly record struct FolderAccess(bool CanRead, bool CanWrite)
-{
-    public static readonly FolderAccess None = new(false, false);
-}
 
 /// <summary>
 /// The single place that decides who may do what in a folder (ADR-003). Pure, so it is exhaustively unit-tested.
