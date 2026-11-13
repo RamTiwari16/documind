@@ -83,7 +83,7 @@ to hold: a committed upload is never lost, a message delivered twice does no har
   With two API instances publishing at once the sequence upload#1, upload#2 (read by both), delete#1 can re-publish the upload after the
   delete. M3's "cited document exists and is Ready" join covers the effect; a `UPDLOCK, READPAST` claim is the fix when the API is scaled out.
 - **One shared broker identity (accepted for M2, for the M7 threat model).** The API and the worker log in with the same broker user, which
-  is an administrator of the broker. Anyone holding it can publish `document.ingested`/`document.failed` for any document id, or replay a
+  is an administrator of the broker, and **the worker, which parses hostile files, holds it** (so does the API, which holds much more). Anyone holding it can publish `document.ingested`/`document.failed` for any document id, or replay a
   `document.uploaded` with a different `folderId`. Only 127.0.0.1 is published, and the credentials live in the `.env` files, but a
   compromised worker (it parses hostile PDFs) would own the broker. The fix is per-service broker users from a definitions file (API: write
   `document.uploaded|deleted`, read `documind.api.status`; worker: the reverse; neither administers), and for stronger assurance signing the

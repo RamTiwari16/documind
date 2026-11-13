@@ -16,6 +16,7 @@ from pypdf import PasswordType, PdfReader
 
 from app.core.chunking import PageText
 from app.core.errors import IngestionError, PermanentIngestionError
+from app.core.text import scrub_surrogates
 
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 
@@ -45,7 +46,7 @@ class PypdfExtractor:
         total = 0
         for number, page in enumerate(reader.pages, start=1):
             try:
-                text = page.extract_text() or ""
+                text = scrub_surrogates(page.extract_text() or "")
             except Exception:  # one corrupt page must not spoil the others
                 text = ""
             total += len(text)

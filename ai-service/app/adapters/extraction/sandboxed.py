@@ -17,6 +17,7 @@ from pathlib import Path
 
 from app.core.chunking import PageText
 from app.core.errors import MESSAGES, PermanentIngestionError, TransientIngestionError
+from app.core.text import scrub_surrogates
 
 # Where `app` can be imported from (the folder that contains the `app` package).
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -75,7 +76,9 @@ def _parse(output: bytes) -> list[PageText]:
             # API's database.
             code = result["error"]
             raise PermanentIngestionError(code if code in MESSAGES else "Pdf.Unreadable")
-        return [PageText(int(number), str(text)) for number, text in result["pages"]]
+        return [
+            PageText(int(number), scrub_surrogates(str(text))) for number, text in result["pages"]
+        ]
     except PermanentIngestionError:
         raise
     except (ValueError, KeyError, TypeError):

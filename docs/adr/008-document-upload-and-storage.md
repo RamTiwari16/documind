@@ -48,7 +48,14 @@ The upload is also the first endpoint that takes a large, untrusted body, and it
    minutes; a 140 KB file of 30 pages sharing one 70 MB stream took 5), a thread cannot be killed, and the worker handles one message at
    a time. The child gets the bytes on stdin, a nearly empty environment (no keys), a memory cap on Linux (`PDF_MEMORY_LIMIT_MB`, 2048)
    and is killed after `PDF_TIMEOUT_SECONDS` (60): the document fails permanently with `Pdf.TooComplex`. Whatever the child prints, only
-   error codes the worker defines are passed on.
+   error codes the worker defines are passed on. The child writes ASCII-escaped JSON as bytes: a pipe's text encoding depends on the
+   platform (cp1252 on Windows cannot carry Hindi) and no UTF-8 can carry a lone surrogate, which pypdf produces from a broken font
+   map; lone surrogates are replaced by U+FFFD where the text is extracted and again where it is read back (found in review round 2).
+   **This is a resource limit, not a security boundary.** The child runs as the same user as the worker: on Linux a parser that has been
+   taken over could read `/proc/<parent>/environ` (the broker password, the Qdrant key), reach the network and read files. It also has
+   no cap on what it prints (a child flooding stdout makes the parent buffer it), and a grandchild would survive the timeout kill (only
+   the direct child is killed; a process group would fix that). All of these need code execution inside pypdf. The real fixes are
+   per-service broker credentials (ADR-007) and a container per parse, which this milestone does not attempt.
 10. **The worker holds only what it needs.** `WorkerSettings` has no field for the Gemini key or the internal API key; compose gives the
     `ai-worker` its own `environment` and no `env_file` (`ai-service/.env` holds the Gemini key). The shared `models` volume is mounted
     read-only in the `ai-service`, so a compromised worker cannot replace the model it loads. `scripts/check-compose.py` asserts all of this.
@@ -65,6 +72,15 @@ The upload is also the first endpoint that takes a large, untrusted body, and it
 ## Consequences
 
 - The size and signature rules are enforced in the Application layer (handler), so no other caller of the use case can skip them.
+- A writer can still keep the single worker busy: each hostile upload now costs up to 60 s and a Manager may upload 20 a minute, so
+  the backlog grows faster than it drains and honest documents behind it can be failed as `Ingestion.TimedOut` by the sweeper (a
+  person can reprocess them). Lower the timeout (about 20 s), cap pending documents per user, or run a second worker.
+- The global cap of 16 uploads in flight can be used up by 6 accounts that hold write access, when talking to the API directly
+  (behind nginx the body timeout should prevent it; not run here). Kestrel's minimum data rate credits bytes already received.
+- Invisible characters other than the tag block (variation selectors, U+3164, U+2800) survive in names and chunk text, and a
+  chunk made only of tag characters becomes empty after stripping. M3 must strip invisible characters before building the prompt.
+- On Windows `subprocess.run(input=...)` does not enforce the timeout while the write to a child that never reads is blocked
+  (about 100 s measured); POSIX uses selectors and is unaffected, and the real child reads stdin first.
 - PDF parsing is now bounded by wall-clock time and memory (decision 9). A child process costs about a second of start-up per document
   (Python plus pypdf); acceptable next to embedding. It does not stop a PDF that is merely slow to *embed*: that is bounded by the page
   and character caps.
