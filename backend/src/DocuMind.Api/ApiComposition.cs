@@ -1,8 +1,5 @@
-using DocuMind.Api.Audit;
 using DocuMind.Api.Documents;
-using DocuMind.Api.Folders;
 using DocuMind.Api.Http;
-using DocuMind.Api.Identity;
 using DocuMind.Api.Security;
 using DocuMind.Application.Abstractions;
 using Microsoft.AspNetCore.Authorization;
@@ -24,11 +21,27 @@ public static class ApiComposition
         services.AddScoped<ICurrentUser, CurrentUser>();
         services.AddScoped<ICorrelationContext, CorrelationContext>();
 
-        services.ConfigureHttpJsonOptions(options =>
-        {
-            // Enums travel as their exact names ("Admin", "Write"): no numbers, no comma-separated lists (see StrictEnumConverter).
-            options.SerializerOptions.Converters.Add(new StrictEnumConverterFactory());
-        });
+        // Enums travel as their exact names ("Admin", "Write"): no numbers, no comma-separated lists (see StrictEnumConverter).
+        // MVC and the rest of the HTTP stack (ProblemDetails) keep separate JSON options, so the converter goes on both.
+        services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new StrictEnumConverterFactory()));
+
+        services.AddControllers(options =>
+            {
+                // The use-case validators decide what is required, with one error format; MVC must not add its own [Required] rules.
+                options.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true;
+            })
+            .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new StrictEnumConverterFactory()))
+            .ConfigureApiBehaviorOptions(options =>
+            {
+                // A body that is not valid JSON, an enum that is not one of its names, a query value of the wrong type: one
+                // ProblemDetails answer, with no framework or type names in it.
+                options.InvalidModelStateResponseFactory = _ => ProblemMapping.Problem(
+                    StatusCodes.Status400BadRequest,
+                    "Bad request",
+                    "Request.Malformed",
+                    "The request could not be read. Check the body and the query values.").AsActionResult();
+            });
+        services.AddUploadSizeLimit();
 
         // Every error body is ProblemDetails. Unexpected exceptions never carry exception text to the client.
         services.AddProblemDetails(options =>
@@ -65,16 +78,11 @@ public static class ApiComposition
         services.AddApiRateLimiting();
         services.AddSingleton<UploadRateLimiter>();
         services.AddSingleton<UploadRateLimitFilter>();
+        services.AddSingleton<SameOriginFilter>();
 
         ConfigureForwardedHeaders(services);
 
         services.AddHealthChecks();
-
-        services.AddSingleton<IEndpointModule, AuthEndpoints>();
-        services.AddSingleton<IEndpointModule, AdminUserEndpoints>();
-        services.AddSingleton<IEndpointModule, FolderEndpoints>();
-        services.AddSingleton<IEndpointModule, DocumentEndpoints>();
-        services.AddSingleton<IEndpointModule, AuditEndpoints>();
 
         return services;
     }
@@ -98,10 +106,7 @@ public static class ApiComposition
         app.UseAuthorization();
 
         app.MapHealthChecks("/health").AllowAnonymous();
-        foreach (var module in app.Services.GetServices<IEndpointModule>())
-        {
-            module.Map(app);
-        }
+        app.MapControllers();
 
         return app;
     }

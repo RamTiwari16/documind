@@ -1,6 +1,8 @@
+using System.Reflection;
 using System.Security.Cryptography;
-using DocuMind.Api.Http;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -16,7 +18,7 @@ namespace DocuMind.Api.IntegrationTests.Support;
 public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private SqlServerTestHost.TestDatabase? _database;
-    private readonly List<Type> _extraEndpointModules = [];
+    private readonly List<Type> _probeControllers = [];
     private readonly string _storageRoot = Path.Combine(Path.GetTempPath(), "documind-api-" + Guid.NewGuid().ToString("N"));
 
     public string AdminPassword { get; } = TestSecrets.Password();
@@ -45,9 +47,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     {
     }
 
-    /// <summary>Test-only endpoint modules mapped next to the real ones.</summary>
-    protected void AddEndpointModule<T>()
-        where T : class, IEndpointModule => _extraEndpointModules.Add(typeof(T));
+    /// <summary>A test-only controller served next to the real ones (only this factory's host sees it).</summary>
+    protected void AddProbeController<T>()
+        where T : ControllerBase => _probeControllers.Add(typeof(T));
 
     /// <summary>False for tests that only need the app to start (no database is created or contacted).</summary>
     protected virtual bool UseDatabase => true;
@@ -120,9 +122,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
         builder.ConfigureTestServices(services =>
         {
-            foreach (var module in _extraEndpointModules)
+            if (_probeControllers.Count > 0)
             {
-                services.AddSingleton(typeof(IEndpointModule), module);
+                services.AddControllers().PartManager.ApplicationParts.Add(new ProbeControllersPart(_probeControllers));
             }
 
             ConfigureExtraServices(services);
@@ -136,6 +138,14 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         AllowAutoRedirect = false,
         BaseAddress = new Uri("https://localhost"),
     }));
+}
+
+/// <summary>Exactly the listed controller types, so a probe controller is served only by the factory that asked for it.</summary>
+internal sealed class ProbeControllersPart(IEnumerable<Type> types) : ApplicationPart, IApplicationPartTypeProvider
+{
+    public override string Name => "DocuMind.Api.IntegrationTests.Probes";
+
+    public IEnumerable<TypeInfo> Types => types.Select(type => type.GetTypeInfo());
 }
 
 internal static class TestSecrets

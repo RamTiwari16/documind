@@ -5,6 +5,7 @@ using DocuMind.Domain.Common;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace DocuMind.Api.Security;
 
@@ -43,22 +44,33 @@ internal sealed class FolderPermissionHandler(IFolderAccessService access, IHttp
 }
 
 /// <summary>
-/// Guards a folder-scoped endpoint. A folder the caller cannot read answers 404, exactly like one that does not exist, so
+/// Guards a folder-scoped action. A folder the caller cannot read answers 404, exactly like one that does not exist, so
 /// folder ids cannot be probed; a readable folder without write access answers 403 (ADR-003). Which folder is meant comes
-/// from <paramref name="folderIdOf"/>: by default the {id} route value; a document route looks up the document's folder.
-/// A route whose target cannot be resolved (a malformed id, an unknown document) answers the same 404.
+/// from <see cref="FolderIdAsync"/>: the {id} route value here, the document's folder in the Documents module. A route whose
+/// target cannot be resolved (a malformed id, an unknown document) answers the same 404.
+/// It is a resource filter, so it runs before model binding: a caller who may not touch the folder never has a body parsed.
 /// </summary>
-internal sealed class FolderAccessFilter(string policy, Func<HttpContext, ValueTask<Guid?>>? folderIdOf = null, Error? notFound = null)
-    : IEndpointFilter
+public abstract class FolderAccessFilterAttribute(string policy) : Attribute, IAsyncResourceFilter
 {
-    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    /// <summary>The folder whose rules apply to this request; null when the route does not name one (a 404).</summary>
+    protected abstract ValueTask<Guid?> FolderIdAsync(HttpContext http);
+
+    /// <summary>What a caller is told when the folder is missing or hidden from them.</summary>
+    protected abstract Error NotFound { get; }
+
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         var http = context.HttpContext;
-        var folderId = folderIdOf is null ? RouteFolderId(http) : await folderIdOf(http);
+        var folderId = await FolderIdAsync(http);
 
-        var missing = notFound ?? FolderAccessErrors.NotFound;
-        var denied = folderId is { } id ? await DeniedAsync(http, id, policy, missing) : missing.ToProblem();
-        return denied ?? await next(context);
+        var denied = folderId is { } id ? await DeniedAsync(http, id, policy, NotFound) : NotFound.ToProblem();
+        if (denied is not null)
+        {
+            context.Result = denied.AsActionResult();
+            return;
+        }
+
+        await next();
     }
 
     /// <summary>Null when the caller may proceed, otherwise the ready-made 404 or 403.</summary>
@@ -79,19 +91,14 @@ internal sealed class FolderAccessFilter(string policy, Func<HttpContext, ValueT
 
         return null;
     }
-
-    private static Guid? RouteFolderId(HttpContext http) =>
-        Guid.TryParse(http.GetRouteValue("id")?.ToString(), out var folderId) ? folderId : null;
 }
 
-public static class FolderAccessEndpointExtensions
+/// <summary>Requires the folder policy (<see cref="Policies.CanReadFolder"/> or <see cref="Policies.CanWriteFolder"/>) for the {id} route value.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class RequireFolderAccessAttribute(string policy) : FolderAccessFilterAttribute(policy)
 {
-    /// <summary>Requires the folder policy for the {id} route value. Use CanReadFolder or CanWriteFolder.</summary>
-    public static RouteHandlerBuilder RequireFolderAccess(this RouteHandlerBuilder builder, string policy) =>
-        builder.AddEndpointFilter(new FolderAccessFilter(policy));
+    protected override Error NotFound => FolderAccessErrors.NotFound;
 
-    /// <summary>The same rule for a route whose {id} is not a folder: <paramref name="folderIdOf"/> finds the folder.</summary>
-    internal static RouteHandlerBuilder RequireFolderAccess(
-        this RouteHandlerBuilder builder, string policy, Func<HttpContext, ValueTask<Guid?>> folderIdOf, Error notFound) =>
-        builder.AddEndpointFilter(new FolderAccessFilter(policy, folderIdOf, notFound));
+    protected override ValueTask<Guid?> FolderIdAsync(HttpContext http) =>
+        ValueTask.FromResult(Guid.TryParse(http.GetRouteValue("id")?.ToString(), out var folderId) ? (Guid?)folderId : null);
 }
