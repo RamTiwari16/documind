@@ -3,7 +3,8 @@ from typing import Protocol
 
 
 class EmbeddingModel(Protocol):
-    """Document-side embeddings. The adapter adds the model's own prefix (e5: `passage: `)."""
+    """Embeddings for both sides of a search. The adapter adds the model's own prefix
+    (e5: `passage: ` for documents, `query: ` for questions)."""
 
     @property
     def model_name(self) -> str: ...
@@ -12,3 +13,5 @@ class EmbeddingModel(Protocol):
     def dimension(self) -> int: ...
 
     async def embed_passages(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+    async def embed_queries(self, texts: Sequence[str]) -> list[list[float]]: ...

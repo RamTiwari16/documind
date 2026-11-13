@@ -1,0 +1,11 @@
+<documents>
+{% for chunk in chunks %}
+<document n="{{ chunk.n }}" name="{{ chunk.file_name }}" page="{{ chunk.page }}">
+{{ chunk.text }}
+</document>
+{% endfor %}
+</documents>
+
+Answer the question using only the documents above, and cite every fact with [n].
+
+Question: {{ question }}

@@ -9,6 +9,7 @@ class FakeEmbedder:
         self._dimension = dimension
         self._model_name = model_name
         self.calls: list[list[str]] = []
+        self.query_calls: list[list[str]] = []
 
     @property
     def model_name(self) -> str:
@@ -20,6 +21,11 @@ class FakeEmbedder:
 
     async def embed_passages(self, texts: Sequence[str]) -> list[list[float]]:
         self.calls.append(list(texts))
+        return [self._vector(text) for text in texts]
+
+    async def embed_queries(self, texts: Sequence[str]) -> list[list[float]]:
+        # The same vector as a passage with the same text, so a test can ask for a chunk's own text.
+        self.query_calls.append(list(texts))
         return [self._vector(text) for text in texts]
 
     def _vector(self, text: str) -> list[float]:

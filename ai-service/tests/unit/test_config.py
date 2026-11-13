@@ -91,10 +91,9 @@ def test_the_worker_has_no_setting_for_the_gemini_or_internal_api_key() -> None:
     assert not {"GEMINI_API_KEY", "INTERNAL_API_KEY"} & set(
         _env_example_values("worker.env.example")
     )
-    # ... and the AI service holds no broker login, no Qdrant key
-    assert not any(
-        name.upper().startswith(("RABBITMQ", "QDRANT")) for name in Settings.model_fields
-    )
+    # ... and the AI service holds no broker login. Since M3 it does hold the Qdrant URL and key:
+    # it searches the chunks (use Qdrant's read-only key), the worker is the one that writes.
+    assert not any(name.upper().startswith("RABBITMQ") for name in Settings.model_fields)
 
 
 def test_the_worker_starts_without_the_internal_api_key(monkeypatch: pytest.MonkeyPatch) -> None:

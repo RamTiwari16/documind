@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from app.adapters.embeddings.fake import FakeEmbedder
 from app.adapters.embeddings.local_e5 import LocalE5Embedder
 
 
@@ -108,3 +109,46 @@ def test_a_missing_library_says_which_extra_to_install(monkeypatch: pytest.Monke
 
     with pytest.raises(RuntimeError, match="embeddings"):
         _ = embedder.dimension
+
+
+async def test_queries_get_the_e5_query_prefix_not_the_passage_prefix(
+    fake_library: type[_FakeModel],
+) -> None:
+    embedder = LocalE5Embedder("intfloat/multilingual-e5-small", batch_size=8)
+
+    vectors = await embedder.embed_queries(["what is the leave policy?"])
+
+    [model] = fake_library.instances
+    [call] = model.encode_calls
+    assert call["texts"] == ["query: what is the leave policy?"]
+    assert call["normalize_embeddings"] is True
+    assert vectors == [[len("query: what is the leave policy?") * 1.0, 0.0, 1.0]]
+
+
+async def test_queries_and_passages_share_one_loaded_model(fake_library: type[_FakeModel]) -> None:
+    embedder = LocalE5Embedder("m")
+
+    await embedder.embed_passages(["a"])
+    await embedder.embed_queries(["b"])
+
+    assert len(fake_library.instances) == 1
+    assert [c["texts"] for c in fake_library.instances[0].encode_calls] == [
+        ["passage: a"],
+        ["query: b"],
+    ]
+
+
+async def test_nothing_is_loaded_for_an_empty_query_batch(fake_library: type[_FakeModel]) -> None:
+    assert await LocalE5Embedder("m").embed_queries([]) == []
+    assert fake_library.instances == []
+
+
+async def test_the_fake_embedder_gives_a_query_the_vector_of_the_same_passage_text() -> None:
+    embedder = FakeEmbedder(dimension=6)
+
+    [passage] = await embedder.embed_passages(["leave policy"])
+    [query] = await embedder.embed_queries(["leave policy"])
+
+    assert query == passage
+    assert embedder.query_calls == [["leave policy"]]
+    assert embedder.calls == [["leave policy"]]

@@ -1,0 +1,121 @@
+"""Wires the chat turn for the HTTP container (the only place besides `worker.py` that names
+concrete adapters).
+
+The ingestion worker never imports this module: it must not receive the Gemini key or the internal
+API key, and this is where the Gemini client is built.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+
+from qdrant_client import AsyncQdrantClient
+
+from app.adapters.embeddings.base import EmbeddingModel
+from app.adapters.embeddings.fake import FakeEmbedder
+from app.adapters.embeddings.local_e5 import LocalE5Embedder
+from app.adapters.llm.base import LlmClient
+from app.adapters.llm.gemini import GeminiClient
+from app.adapters.llm.ollama import OllamaClient
+from app.adapters.llm.resilient import ResilientLlmClient
+from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
+from app.config import Settings
+from app.core.context_budget import BudgetLimits
+from app.services.chat_orchestrator import ChatConfig, ChatOrchestrator
+
+logger = logging.getLogger(__name__)
+
+FAKE_EMBEDDING_DIMENSION = 384  # the size of multilingual-e5-small, as in the worker
+
+
+def build_embedder(settings: Settings) -> EmbeddingModel:
+    if settings.embedding_backend == "fake":
+        return FakeEmbedder(dimension=FAKE_EMBEDDING_DIMENSION)
+    return LocalE5Embedder(settings.embedding_model)
+
+
+def build_chat_config(settings: Settings) -> ChatConfig:
+    return ChatConfig(
+        top_k=settings.retrieval_top_k,
+        score_threshold=settings.retrieval_score_threshold,
+        limits=BudgetLimits(
+            system=settings.budget_system_tokens,
+            user_context=settings.budget_user_context_tokens,
+            memories=settings.budget_memories_tokens,
+            history=settings.budget_history_tokens,
+            documents=settings.budget_documents_tokens,
+            answer=settings.budget_answer_tokens,
+        ),
+        temperature=settings.llm_temperature,
+    )
+
+
+@dataclass
+class ChatRuntime:
+    orchestrator: ChatOrchestrator
+    closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+
+    async def aclose(self) -> None:
+        for close in self.closers:
+            await close()
+
+
+def build_llm(settings: Settings, closers: list[Callable[[], Awaitable[None]]]) -> LlmClient:
+    """Gemini first (retried with backoff), Ollama as the fallback. Without a Gemini key Ollama is
+    the only model and is treated as the primary one (`fallbackUsed` stays false)."""
+    gemini: GeminiClient | None = None
+    key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else ""
+    if key and settings.llm_model_main and settings.llm_model_small:
+        gemini = GeminiClient(
+            api_key=key,
+            model_main=settings.llm_model_main,
+            model_small=settings.llm_model_small,
+            timeout_seconds=settings.llm_timeout_seconds,
+            thinking_budget=settings.llm_thinking_budget,
+        )
+        closers.append(gemini.aclose)
+    ollama: OllamaClient | None = None
+    if settings.ollama_model:
+        ollama = OllamaClient(
+            base_url=settings.ollama_url,
+            model=settings.ollama_model,
+            timeout_seconds=settings.ollama_timeout_seconds,
+            num_ctx=settings.ollama_num_ctx,
+        )
+        closers.append(ollama.aclose)
+    if gemini is None and ollama is None:
+        logger.warning("no LLM is configured (no GEMINI_API_KEY, no OLLAMA_MODEL): chats will fail")
+
+    primary, fallback = (gemini, ollama) if gemini else (ollama, None)
+    return ResilientLlmClient(
+        primary,
+        fallback,
+        max_retries=settings.llm_max_retries,
+        backoff_base_seconds=settings.llm_backoff_base_seconds,
+        backoff_cap_seconds=settings.llm_backoff_cap_seconds,
+        primary_timeout_seconds=(
+            settings.llm_timeout_seconds if gemini else settings.ollama_timeout_seconds
+        ),
+        fallback_timeout_seconds=settings.ollama_timeout_seconds,
+    )
+
+
+async def build_chat_runtime(settings: Settings) -> ChatRuntime:
+    closers: list[Callable[[], Awaitable[None]]] = []
+    embedder = build_embedder(settings)
+    # Loads the model now: a missing library or model fails start-up, not the first question.
+    await asyncio.to_thread(lambda: embedder.dimension)
+
+    qdrant = AsyncQdrantClient(
+        url=settings.qdrant_url,
+        api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
+    )
+    closers.append(qdrant.close)
+    orchestrator = ChatOrchestrator(
+        embedder=embedder,
+        store=QdrantVectorStore(qdrant, collection=settings.qdrant_collection),
+        llm=build_llm(settings, closers),
+        config=build_chat_config(settings),
+    )
+    return ChatRuntime(orchestrator, closers)
