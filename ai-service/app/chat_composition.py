@@ -20,7 +20,7 @@ from app.adapters.llm.gemini import GeminiClient
 from app.adapters.llm.ollama import OllamaClient
 from app.adapters.llm.resilient import ResilientLlmClient
 from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
-from app.config import Settings
+from app.config import STREAM_IDLE_LIMIT_SECONDS, Settings
 from app.core.context_budget import BudgetLimits
 from app.services.chat_orchestrator import ChatConfig, ChatOrchestrator
 
@@ -118,11 +118,27 @@ def build_llm(settings: Settings, closers: list[Callable[[], Awaitable[None]]]) 
             settings.llm_timeout_seconds if gemini else settings.ollama_timeout_seconds
         ),
         fallback_timeout_seconds=settings.ollama_timeout_seconds,
-        rewrite_timeout_seconds=settings.llm_rewrite_timeout_seconds,
+        rewrite_timeout_seconds=settings.rewrite_timeout_seconds,
     )
 
 
+def warn_if_silence_can_exceed_the_relay_limit(settings: Settings) -> None:
+    """The .NET relay cuts a silent AI service off after `STREAM_IDLE_LIMIT_SECONDS` (its default).
+    Settings whose worst case is longer (Ollama alone, or a long Gemini timeout plus Ollama) can be
+    cut off while still working: say so at start-up."""
+    worst = settings.worst_case_first_token_seconds
+    if worst > STREAM_IDLE_LIMIT_SECONDS:
+        logger.warning(
+            "the longest silence before the first answer event is %.0f s with these settings, "
+            "above the %.0f s the API waits (Ai__StreamIdleTimeout): lower the LLM timeouts or "
+            "retries, or raise that setting",
+            worst,
+            STREAM_IDLE_LIMIT_SECONDS,
+        )
+
+
 async def build_chat_runtime(settings: Settings) -> ChatRuntime:
+    warn_if_silence_can_exceed_the_relay_limit(settings)
     closers: list[Callable[[], Awaitable[None]]] = []
     embedder = build_embedder(settings)
 

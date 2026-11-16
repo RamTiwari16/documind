@@ -139,8 +139,8 @@ class ChatOrchestrator:
         turn.tokens_in += rewrite.tokens_in or 0
         turn.tokens_out += rewrite.tokens_out or 0
         question = rewrite.question
-        if rewrite.suspected:
-            turn.flag(guardrails.REWRITE_INJECTION_SUSPECTED)
+        if rewrite.flag:
+            turn.flag(rewrite.flag)
 
         retrieved = await retrieve(
             embedder=self._embedder,

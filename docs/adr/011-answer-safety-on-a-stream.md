@@ -66,8 +66,8 @@ permission filtering must happen before any text reaches the LLM, and an empty a
   homoglyph forms are not caught. It is a leak alarm for a prompt that holds nothing secret (rules plus the user's own name, role
   and department), not a secret store.
 - The filter removes images, HTML, links with a scheme and `//host` targets; **e-mail autolinks, `mailto:` text and bare domains such
-  as `evil.com/x` can still pass.** The Angular renderer (M4) must therefore sanitise with DOMPurify, allow only `https`/`http` link
-  schemes, open links with `rel="noopener noreferrer"`, and never rewrite `[n]` markers by string replacement.
+  as `evil.com/x` can still pass.** The Angular renderer (M4) must therefore sanitise with DOMPurify, allow only links whose href, once trimmed, starts with `https://` or `http://`
+  (a check through `new URL(href, base).protocol` lets protocol-relative `//host` and `\host` through), open links with `rel="noopener noreferrer"`, and never rewrite `[n]` markers by string replacement.
 - Stored assistant messages and their citations stay readable by the chat's owner after a folder grant is revoked: the permission
   model covers retrieval, not history. Recorded for the M7 threat model.
 
@@ -90,3 +90,8 @@ permission filtering must happen before any text reaches the LLM, and an empty a
     length, makes the turn use the user's own words and sets `rewrite_injection_suspected`.
 13. **Missing is not the same as hidden.** A cited document in a folder the caller cannot read is a permission violation (denied, audited as
     such, wins); one that does not exist is a broken answer (failure). Both block the answer and both ids go to the audit row.
+14. **A citation that loses its target is followed by a space** (found in review round 2). `[1](a)(//host/x)` became `[1](//host/x)`: the
+    filter removed `(a)`, wrote `[1]`, and the next parenthesis joined it into a working link. Every removal that leaves a `]` or a
+    `[n]` behind now separates it from what follows, and a dense bracket-and-parenthesis fuzz plus the CommonMark oracle check it.
+15. **Lengths.** The question limit counts UTF-16 units on the .NET side and code points in the AI service, so a question of 1,001 to
+    2,000 emoji can be refused by .NET first: the safe direction. A bare address is read up to 2,048 characters; the rest stays text.

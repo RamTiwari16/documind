@@ -213,7 +213,7 @@ public sealed class DocumentCatalog(IAppDbContext db) : IDocumentCatalog
         }
 
         return await db.Documents
-            .Where(d => documentIds.Contains(d.Id))
+            .Where(d => documentIds.Contains(d.Id) && d.Status == DocumentStatus.Ready)
             .ToDictionaryAsync(d => d.Id, d => d.FolderId, cancellationToken);
     }
 }

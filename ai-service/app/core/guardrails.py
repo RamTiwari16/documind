@@ -19,6 +19,7 @@ MAX_QUESTION_CHARS = 2000
 # Flags a turn can carry (they travel in `done.guardrailFlags`; the audit log stores them).
 INPUT_INJECTION_SUSPECTED = "input_injection_suspected"
 REWRITE_INJECTION_SUSPECTED = "rewrite_injection_suspected"
+REWRITE_DISCARDED = "rewrite_discarded"  # a runaway-long rewrite: the user's words were used
 NO_RELEVANT_CHUNKS = "no_relevant_chunks"
 CHUNK_INJECTION_SUSPECTED = "retrieved_chunk_injection_suspected"
 RETRIEVAL_FILTER_VIOLATION = "retrieval_filter_violation"

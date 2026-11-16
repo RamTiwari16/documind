@@ -5,8 +5,8 @@ history the small model is asked once, with temperature 0. Its answer is used on
 query* and as the question line of the prompt: it can never change which folders are searched
 (those come from the caller), and anything odd about it (empty, several lines, far longer than the
 question, or an injection pattern the question did not have) makes the turn fall back to the
-user's own words, and the last two set the `rewrite_injection_suspected` flag. A failed rewrite is
-not a failed turn.
+user's own words; the last two set a flag (`rewrite_injection_suspected`,
+`rewrite_discarded`). A failed rewrite is not a failed turn.
 """
 
 import logging
@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.adapters.llm.base import LlmClient, LlmError, LlmMessage, LlmRequest
+from app.core import guardrails
 from app.core.chat_models import HistoryMessage
 from app.core.injection import scan as scan_for_injection
 from app.core.neutralize import strip_invisible
@@ -36,7 +37,7 @@ class RewriteOutcome:
     rewritten: bool
     tokens_in: int | None = None
     tokens_out: int | None = None
-    suspected: bool = False  # the rewrite looked like an attack or a runaway: it was not used
+    flag: str | None = None  # why a rewrite was not used (a guardrail flag), if it was not
 
 
 def is_runaway(rewritten: str, original: str) -> bool:
@@ -44,12 +45,17 @@ def is_runaway(rewritten: str, original: str) -> bool:
     return len(rewritten) > 2 * len(original) + 100
 
 
-def is_suspicious(rewritten: str, original: str) -> bool:
-    """The model's rewrite carries an injection pattern the user's own question did not, or is far
-    longer than the question: the history (or a document quoted in it) put words in its mouth."""
-    return is_runaway(rewritten, original) or (
-        bool(scan_for_injection(rewritten)) and not scan_for_injection(original)
-    )
+def rejection_flag(rewritten: str, original: str) -> str | None:
+    """The guardrail flag for a rewrite that cannot be used, or None when it is fine.
+
+    An injection pattern the user's own question did not have means the history (or a document
+    quoted in it) put words in the model's mouth. A rewrite far longer than the question is just
+    discarded: usually harmless, so it gets its own, milder flag."""
+    if scan_for_injection(rewritten) and not scan_for_injection(original):
+        return guardrails.REWRITE_INJECTION_SUSPECTED
+    if is_runaway(rewritten, original):
+        return guardrails.REWRITE_DISCARDED
+    return None
 
 
 def needs_rewrite(history: Sequence[HistoryMessage]) -> bool:
@@ -91,13 +97,14 @@ async def rewrite_question(
         )
         return RewriteOutcome(question, rewritten=False)
     rewritten = parse_rewrite(completion.text, question)
-    if is_suspicious(rewritten, question):
+    flag = rejection_flag(rewritten, question)
+    if flag is not None:
         return RewriteOutcome(
             question,
             rewritten=False,
             tokens_in=completion.tokens_in,
             tokens_out=completion.tokens_out,
-            suspected=True,
+            flag=flag,
         )
     return RewriteOutcome(
         rewritten,

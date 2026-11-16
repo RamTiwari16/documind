@@ -7,8 +7,9 @@ namespace DocuMind.Application.Contracts.Documents;
 public interface IDocumentCatalog
 {
     /// <summary>
-    /// The folder of each of <paramref name="documentIds"/> that exists, keyed by document id. A document that does not exist
-    /// is simply absent from the result.
+    /// The folder of each of <paramref name="documentIds"/> that exists AND is ready, keyed by document id. A document that does
+    /// not exist, or is still being processed, reprocessed or has failed (its index may hold leftovers), is simply absent: an
+    /// answer must not cite what is not a complete, current document.
     /// </summary>
     Task<IReadOnlyDictionary<Guid, Guid>> GetFolderIdsAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken cancellationToken);
 }

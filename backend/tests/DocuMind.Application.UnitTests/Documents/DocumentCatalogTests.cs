@@ -1,5 +1,6 @@
 using DocuMind.Application.Documents;
 using DocuMind.Application.UnitTests.TestSupport;
+using DocuMind.Domain.Documents;
 
 namespace DocuMind.Application.UnitTests.Documents;
 
@@ -33,6 +34,21 @@ public class DocumentCatalogTests
 
         folders.ContainsKey(unknown).ShouldBeFalse();
         folders.ContainsKey(known.Id).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(DocumentStatus.Pending)]
+    [InlineData(DocumentStatus.Processing)]
+    [InlineData(DocumentStatus.Failed)]
+    public async Task A_document_that_is_not_ready_is_absent_too(DocumentStatus status)
+    {
+        var notReady = _w.AddDocument(status);
+        var ready = _w.AddDocument();
+
+        var folders = await new DocumentCatalog(_w.Db.Context).GetFolderIdsAsync([notReady.Id, ready.Id], CancellationToken.None);
+
+        folders.ContainsKey(notReady.Id).ShouldBeFalse();
+        folders.ContainsKey(ready.Id).ShouldBeTrue();
     }
 
     [Fact]

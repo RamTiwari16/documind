@@ -115,7 +115,8 @@ internal abstract class PerUserRateLimitFilter(PerUserRateLimiter limiter, strin
     {
         // In flight first: a request turned away because the user already has one running must not also use up one of their
         // per-minute permits (the lease is held until the request ends, so this is what bounds requests in flight, however
-        // slowly they arrive or stream).
+        // slowly they arrive or stream). A request turned away here is cheap (one 429 after authentication), so it is not metered
+        // against the per-minute allowance either.
         using var inFlight = limiter.AcquireConcurrent(context.HttpContext);
         if (!inFlight.IsAcquired)
         {
