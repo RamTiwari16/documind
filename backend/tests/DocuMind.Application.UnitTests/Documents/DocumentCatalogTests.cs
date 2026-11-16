@@ -40,15 +40,23 @@ public class DocumentCatalogTests
     [InlineData(DocumentStatus.Pending)]
     [InlineData(DocumentStatus.Processing)]
     [InlineData(DocumentStatus.Failed)]
-    public async Task A_document_that_is_not_ready_is_absent_too(DocumentStatus status)
+    public async Task A_document_that_is_not_ready_still_has_its_folder_but_is_listed_as_not_ready(DocumentStatus status)
     {
         var notReady = _w.AddDocument(status);
         var ready = _w.AddDocument();
+        var catalog = new DocumentCatalog(_w.Db.Context);
 
-        var folders = await new DocumentCatalog(_w.Db.Context).GetFolderIdsAsync([notReady.Id, ready.Id], CancellationToken.None);
+        var folders = await catalog.GetFolderIdsAsync([notReady.Id, ready.Id], CancellationToken.None);
+        var notReadyIds = await catalog.GetNotReadyIdsAsync([notReady.Id, ready.Id, Guid.NewGuid()], CancellationToken.None);
 
-        folders.ContainsKey(notReady.Id).ShouldBeFalse();
-        folders.ContainsKey(ready.Id).ShouldBeTrue();
+        folders.ContainsKey(notReady.Id).ShouldBeTrue();
+        notReadyIds.ShouldBe([notReady.Id]);
+    }
+
+    [Fact]
+    public async Task Asking_which_are_not_ready_with_nothing_returns_nothing()
+    {
+        (await new DocumentCatalog(_w.Db.Context).GetNotReadyIdsAsync([], CancellationToken.None)).ShouldBeEmpty();
     }
 
     [Fact]
