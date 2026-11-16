@@ -33,6 +33,7 @@ public sealed partial class ChatStreamProcessor(
     private const int MaxFlags = 20;
     private const string PermissionLeakFlag = "permission_leak_blocked";
     private const string CitationDocumentMissingFlag = "citation_document_missing";
+    private const string CitationDocumentNotReadyFlag = "citation_document_not_ready";
     private const string AllowedFoldersTruncatedFlag = "allowed_folders_truncated";
     private const string UnknownLabel = "unknown";
 
@@ -149,9 +150,9 @@ public sealed partial class ChatStreamProcessor(
                                 ChatFallbackText.NotAnswered(language),
                                 null,
                                 AiChatErrorCodes.AnswerBlocked,
-                                [leaked ? PermissionLeakFlag : CitationDocumentMissingFlag],
+                                [leaked ? PermissionLeakFlag : check.Missing.Count > 0 ? CitationDocumentMissingFlag : CitationDocumentNotReadyFlag],
                                 CancellationToken.None,
-                                [.. check.Unreadable, .. check.Missing]);
+                                [.. check.Unreadable, .. check.Missing, .. check.NotReady]);
                             settled = true;
                             yield return new AiErrorEvent(AiChatErrorCodes.AnswerBlocked, ErrorText(AiChatErrorCodes.AnswerBlocked));
                             yield break;
@@ -240,21 +241,23 @@ public sealed partial class ChatStreamProcessor(
 
     /// <summary>
     /// Which cited documents the caller may not rely on. Fail closed either way (the citations are not forwarded), but the two cases
-    /// are told apart for the audit trail: <c>Unreadable</c> exists in a folder the caller cannot read (a permission violation),
-    /// <c>Missing</c> is not known at all (deleted meanwhile, or an id the AI service made up).
+    /// are told apart for the audit trail: <c>Unreadable</c> exists in a folder the caller cannot read, whatever its status (a
+    /// permission violation, and it wins); <c>Missing</c> is not known at all (deleted meanwhile, or an id the AI service made up);
+    /// <c>NotReady</c> is readable but being processed or failed, so its chunks may be stale or partial.
     /// </summary>
     private async Task<CitationCheck> CheckCitationsAsync(IReadOnlyList<AiCitation> citations, HashSet<Guid> readable, CancellationToken cancellationToken)
     {
         var ids = citations.Select(c => c.DocumentId).Distinct().ToList();
         if (ids.Count == 0)
         {
-            return new CitationCheck([], []);
+            return new CitationCheck([], [], []);
         }
 
         var folders = await documents.GetFolderIdsAsync(ids, cancellationToken);
         var missing = ids.Where(id => !folders.ContainsKey(id)).ToList();
         var unreadable = ids.Where(id => folders.TryGetValue(id, out var folderId) && !readable.Contains(folderId)).ToList();
-        return new CitationCheck(missing, unreadable);
+        var notReady = (await documents.GetNotReadyIdsAsync(ids, cancellationToken)).Where(id => !unreadable.Contains(id)).ToList();
+        return new CitationCheck(missing, unreadable, notReady);
     }
 
     private Task<Result<CompletedChatTurn>> FinishAsync(
@@ -329,9 +332,9 @@ public sealed partial class ChatStreamProcessor(
 
     private sealed record Step(AiChatEvent? Event, string? FailureCode);
 
-    private sealed record CitationCheck(IReadOnlyList<Guid> Missing, IReadOnlyList<Guid> Unreadable)
+    private sealed record CitationCheck(IReadOnlyList<Guid> Missing, IReadOnlyList<Guid> Unreadable, IReadOnlyList<Guid> NotReady)
     {
-        public bool AllReadable => Missing.Count == 0 && Unreadable.Count == 0;
+        public bool AllReadable => Missing.Count == 0 && Unreadable.Count == 0 && NotReady.Count == 0;
     }
 
     /// <summary>What a turn has collected so far.</summary>

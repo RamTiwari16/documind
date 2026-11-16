@@ -213,8 +213,21 @@ public sealed class DocumentCatalog(IAppDbContext db) : IDocumentCatalog
         }
 
         return await db.Documents
-            .Where(d => documentIds.Contains(d.Id) && d.Status == DocumentStatus.Ready)
+            .Where(d => documentIds.Contains(d.Id))
             .ToDictionaryAsync(d => d.Id, d => d.FolderId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyCollection<Guid>> GetNotReadyIdsAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken cancellationToken)
+    {
+        if (documentIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await db.Documents
+            .Where(d => documentIds.Contains(d.Id) && d.Status != DocumentStatus.Ready)
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
     }
 }
 

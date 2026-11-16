@@ -69,6 +69,8 @@ internal sealed class ChatWorld
         Folders.GetReadableFolderIdsAsync(UserId, role, Arg.Any<CancellationToken>()).Returns([FolderA]);
         Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<IReadOnlyCollection<Guid>>().ToDictionary(id => id, _ => FolderA));
+        Documents.GetNotReadyIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<Guid>());
     }
 
     public FakeDb Db { get; } = new();

@@ -215,6 +215,42 @@ public class ChatStreamProcessorTests
     }
 
     [Fact]
+    public async Task A_cited_document_that_is_still_being_processed_blocks_the_answer_with_its_own_flag()
+    {
+        var reprocessing = Guid.NewGuid();
+        _w.Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, Guid> { [reprocessing] = _w.FolderA });
+        _w.Documents.GetNotReadyIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>()).Returns([reprocessing]);
+        var turn = _w.Turn();
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(ScriptedAiClient.Meta(), Token("x"), new AiCitationsEvent([ChatWorld.Cite(reprocessing)]), ScriptedAiClient.Done());
+
+        var (_, events) = await RunAsync(turn);
+
+        events.OfType<AiCitationsEvent>().ShouldBeEmpty();
+        var entry = _w.Audit.Entries.Single();
+        entry.Action.ShouldBe(AuditActions.ChatMessageFailed);
+        entry.Ai!.GuardrailFlags.ShouldBe("citation_document_not_ready");
+        entry.Details!.ShouldContain($";blocked={reprocessing}");
+    }
+
+    [Fact]
+    public async Task A_document_in_a_folder_the_caller_cannot_read_is_a_permission_violation_even_while_it_is_being_processed()
+    {
+        var hiddenAndReprocessing = Guid.NewGuid();
+        _w.Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, Guid> { [hiddenAndReprocessing] = _w.FolderB });
+        _w.Documents.GetNotReadyIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>()).Returns([hiddenAndReprocessing]);
+        var turn = _w.Turn(allowedFolders: [_w.FolderA]);
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(ScriptedAiClient.Meta(), Token("x"), new AiCitationsEvent([ChatWorld.Cite(hiddenAndReprocessing)]), ScriptedAiClient.Done());
+
+        await RunAsync(turn);
+
+        var entry = _w.Audit.Entries.Single();
+        entry.Action.ShouldBe(AuditActions.ChatPermissionLeakBlocked);
+        entry.Ai!.GuardrailFlags.ShouldBe("permission_leak_blocked");
+    }
+
+    [Fact]
     public async Task A_hidden_document_wins_over_a_missing_one_and_both_ids_are_recorded_without_names()
     {
         var ghost = Guid.NewGuid();

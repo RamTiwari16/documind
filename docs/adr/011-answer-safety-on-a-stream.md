@@ -88,8 +88,12 @@ permission filtering must happen before any text reaches the LLM, and an empty a
     `Settings.worst_case_first_token_seconds` adds the whole chain up and a test keeps it below the .NET idle limit.
 12. **A rewrite is untrusted too.** Its text is scanned like a question: an injection pattern the question did not have, or a runaway
     length, makes the turn use the user's own words and sets `rewrite_injection_suspected`.
-13. **Missing is not the same as hidden.** A cited document in a folder the caller cannot read is a permission violation (denied, audited as
-    such, wins); one that does not exist is a broken answer (failure). Both block the answer and both ids go to the audit row.
+13. **Missing, not ready and hidden are three different things.** A cited document in a folder the caller cannot read is a permission
+    violation whatever its status (denied, audited as such, wins). One that does not exist (`citation_document_missing`) or exists but is
+    pending, processing or failed (`citation_document_not_ready`: a reprocess leaves the old chunks searchable) is a broken answer (failure).
+    All block the answer and every id goes to the audit row. While a document is being reprocessed, a question whose best chunks come from
+    it is blocked rather than answered from the others: fail closed. The better fix is for the AI service to skip documents that are not
+    ready (a status in the Qdrant payload); recorded as a follow-up.
 14. **A citation that loses its target is followed by a space** (found in review round 2). `[1](a)(//host/x)` became `[1](//host/x)`: the
     filter removed `(a)`, wrote `[1]`, and the next parenthesis joined it into a working link. Every removal that leaves a `]` or a
     `[n]` behind now separates it from what follows, and a dense bracket-and-parenthesis fuzz plus the CommonMark oracle check it.
