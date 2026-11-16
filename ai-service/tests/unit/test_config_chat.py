@@ -201,7 +201,7 @@ def test_the_worst_case_has_no_fallback_term_without_ollama_and_no_retries_witho
     only_ollama = settings_with(ollama_model="llama")
 
     assert only_gemini.worst_case_first_token_seconds == 10 + 5 + 3 * 30 + 3
-    assert only_ollama.worst_case_first_token_seconds == 10 + 5 + 3 * 120 + 3
+    assert only_ollama.worst_case_first_token_seconds == 30 + 5 + 3 * 120 + 3
 
 
 def test_the_worst_case_grows_with_the_rewrite_timeout() -> None:
@@ -238,3 +238,17 @@ def test_the_window_is_not_checked_when_there_is_no_ollama_model() -> None:
 def test_a_nonsense_rewrite_timeout_is_rejected(seconds: float) -> None:
     with pytest.raises(ValidationError):
         settings_with(llm_rewrite_timeout_seconds=seconds)
+
+
+def test_the_rewrite_on_ollama_alone_gets_at_least_thirty_seconds_for_a_cold_model() -> None:
+    assert settings_with(ollama_model="llama").rewrite_timeout_seconds == 30
+    slower = settings_with(ollama_model="llama", llm_rewrite_timeout_seconds=45)
+    assert slower.rewrite_timeout_seconds == 45
+
+
+def test_the_rewrite_on_gemini_keeps_the_configured_timeout() -> None:
+    settings = settings_with(
+        gemini_api_key="g" * 20, llm_model_main="m", llm_model_small="s", ollama_model="llama"
+    )
+
+    assert settings.rewrite_timeout_seconds == 10

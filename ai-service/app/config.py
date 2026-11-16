@@ -15,6 +15,11 @@ _COMMON = SettingsConfigDict(
 
 CONTEXT_HEADROOM = 1.2  # the token estimate is rough: Ollama's window must beat the budget by 20%
 EMBED_AND_SEARCH_ALLOWANCE_SECONDS = 5.0  # embedding the question and one Qdrant search
+# The .NET relay gives up on a silent AI service after this long (`AiService:StreamIdleTimeout`,
+# ADR-010).
+STREAM_IDLE_LIMIT_SECONDS = 240.0
+# A local model that has to load first is slow to answer: its rewrite gets at least this long.
+OLLAMA_REWRITE_MIN_SECONDS = 30.0
 
 
 class Settings(BaseSettings):
@@ -119,6 +124,15 @@ class Settings(BaseSettings):
         )
 
     @property
+    def rewrite_timeout_seconds(self) -> float:
+        """The rewrite's time limit: `LLM_REWRITE_TIMEOUT_SECONDS`, but not under 30 s when the
+        rewrite runs on Ollama (no Gemini key), whose first call may have to load the model."""
+        has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
+        if has_gemini or not self.ollama_model:
+            return self.llm_rewrite_timeout_seconds
+        return max(self.llm_rewrite_timeout_seconds, OLLAMA_REWRITE_MIN_SECONDS)
+
+    @property
     def worst_case_first_token_seconds(self) -> float:
         """The longest the service can stay silent before its first SSE event (`meta`), when every
         model call takes as long as it is allowed to: the rewrite, the embedding and search
@@ -132,7 +146,7 @@ class Settings(BaseSettings):
             for attempt in range(max(0, attempts - 1))
         )
         fallback = self.ollama_timeout_seconds if has_gemini and self.ollama_model else 0.0
-        rewrite = self.llm_rewrite_timeout_seconds
+        rewrite = self.rewrite_timeout_seconds
         return (
             rewrite
             + EMBED_AND_SEARCH_ALLOWANCE_SECONDS

@@ -21,8 +21,8 @@ public sealed class AiServiceOptions
     /// <summary>
     /// How long the AI service may be silent, before the first byte and between two events. A connection that goes quiet must not
     /// hold a request, a stream slot and a database scope for ever. The default (4 minutes) outlasts the longest legitimate silence
-    /// of the AI service with its default settings, about 223 seconds before the first event: the query rewrite (10 s), three Gemini
-    /// attempts (3 x 30 s) with their back-off (3 s), then the Ollama fallback (120 s). A shorter limit would cut the fallback off.
+    /// of the AI service with its default settings, about 228 seconds before the first event: the query rewrite (10 s), the search (5 s allowance), three
+    /// Gemini attempts (3 x 30 s) with their back-off (3 s), then the Ollama fallback (120 s). A shorter limit would cut the fallback off.
     /// </summary>
     public TimeSpan StreamIdleTimeout { get; set; } = TimeSpan.FromMinutes(4);
 

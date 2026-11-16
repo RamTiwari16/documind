@@ -227,3 +227,37 @@ async def test_the_runtime_starts_the_warm_up_in_the_background_and_cancels_it_o
     await runtime.aclose()
     await asyncio.sleep(0)
     assert runtime.warm_up.done()
+
+
+async def test_settings_that_can_stay_silent_longer_than_the_api_waits_are_warned_about(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    StubQdrant.instances = []
+    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+
+    runtime = await build_chat_runtime(
+        make_settings(embedding_backend="fake", ollama_model="llama")
+    )
+    await runtime.aclose()
+
+    assert any("the API waits" in record.getMessage() for record in caplog.records)
+
+
+async def test_the_default_gemini_settings_do_not_trigger_that_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    StubQdrant.instances = []
+    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+
+    runtime = await build_chat_runtime(
+        make_settings(
+            embedding_backend="fake",
+            gemini_api_key="g" * 20,
+            llm_model_main="m",
+            llm_model_small="s",
+            ollama_model="llama",
+        )
+    )
+    await runtime.aclose()
+
+    assert not any("the API waits" in record.getMessage() for record in caplog.records)

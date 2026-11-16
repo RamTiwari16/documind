@@ -20,7 +20,8 @@ still become something forbidden is held back until it is clear:
 Result: the same text gives the same output however it is cut into pieces, one character at a time
 included (property tests feed it every way). That works because the scanner commits to a decision
 at a position only when the characters it needs are there; every construct has a bounded look-ahead
-(a label 200 characters, a target 2,048, a tag 1,000), so a held-back tail is always short.
+(a label 200 characters, a target or a bare address 2,048, a tag 1,000), so a held-back tail is
+always short.
 
 At the end `finish()` flushes the held-back text and judges the answer as a whole:
 
@@ -279,9 +280,15 @@ class OutputFilter:
             head = window[: len(prefix)]
             if head == prefix:
                 body_start = i + len(prefix)
-                end = _ADDRESS_END.search(buffer, body_start)
-                j = end.start() if end else size
-                if j == size and not final:
+                window_end = body_start + TARGET_MAX + 1  # an address is read up to this long
+                end = _ADDRESS_END.search(buffer, body_start, window_end)
+                if end:
+                    j = end.start()
+                elif size >= window_end:
+                    j = body_start + TARGET_MAX  # longer than any address: the rest stays text
+                elif final:
+                    j = size
+                else:
                     return NEED_MORE  # the address may go on
                 while j > body_start and buffer[j - 1] in _TRAILING_PUNCTUATION:
                     j -= 1
@@ -380,7 +387,16 @@ class OutputFilter:
                 return NEED_MORE
             if length is None:
                 return _Bracket(plain.kind, plain.consumed, label, break_after=True)
-            return _Bracket("citation" if is_citation else "link", after + length - i, label, True)
+            # A citation that swallowed its `(target)` is written as `[n]`: if another `(` follows,
+            # the output would read `[n](...)` again, a link made of the filter's own leftovers.
+            # So a space always follows it (`break_after`).
+            return _Bracket(
+                "citation" if is_citation else "link",
+                after + length - i,
+                label,
+                True,
+                break_after=is_citation,
+            )
         if following == "[":
             ref = self._reference_length(buffer, after, final)
             if isinstance(ref, _NeedMore):
