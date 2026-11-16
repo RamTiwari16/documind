@@ -309,6 +309,60 @@ public class StartupGuardTests
     }
 
     [Fact]
+    public void The_AI_service_defaults_outlast_the_longest_silence_of_the_AI_service_and_bound_one_turn()
+    {
+        var defaults = new DocuMind.Infrastructure.Chats.AiServiceOptions();
+
+        // The AI service can be silent for about 223 s before its first event with its default settings (rewrite 10 s, three Gemini
+        // attempts of 30 s with 3 s of back-off, then the Ollama fallback at 120 s): the idle limit must not cut that off.
+        defaults.StreamIdleTimeout.ShouldBe(TimeSpan.FromMinutes(4));
+        defaults.StreamIdleTimeout.ShouldBeGreaterThan(TimeSpan.FromSeconds(223));
+        defaults.MaxStreamBytes.ShouldBe(1024 * 1024);
+        defaults.MaxEvents.ShouldBe(10_000);
+        defaults.MaxTurnDuration.ShouldBe(TimeSpan.FromMinutes(10));
+        defaults.MaxTurnDuration.ShouldBeGreaterThan(defaults.StreamIdleTimeout);
+    }
+
+    [Theory]
+    [InlineData("AiService:StreamIdleTimeout", "00:10:00")]
+    [InlineData("AiService:StreamIdleTimeout", "00:04:00")]
+    [InlineData("AiService:MaxStreamBytes", "1024")]
+    [InlineData("AiService:MaxStreamBytes", "67108864")]
+    [InlineData("AiService:MaxEvents", "1")]
+    [InlineData("AiService:MaxTurnDuration", "01:00:00")]
+    public async Task The_edges_of_the_allowed_AI_service_ranges_are_accepted(string key, string value)
+    {
+        var settings = new Dictionary<string, string?> { [key] = value };
+        if (key == "AiService:StreamIdleTimeout")
+        {
+            settings["AiService:MaxTurnDuration"] = "00:30:00"; // the deadline must exceed the idle limit
+        }
+
+        using var host = BuildHost(settings);
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("AiService:StreamIdleTimeout", "00:10:01")]
+    [InlineData("AiService:MaxStreamBytes", "1023")]
+    [InlineData("AiService:MaxStreamBytes", "67108865")]
+    [InlineData("AiService:MaxEvents", "0")]
+    [InlineData("AiService:MaxEvents", "1000001")]
+    [InlineData("AiService:MaxTurnDuration", "00:04:00")] // not longer than the idle limit
+    [InlineData("AiService:MaxTurnDuration", "00:03:00")]
+    [InlineData("AiService:MaxTurnDuration", "01:00:01")]
+    public async Task Values_outside_the_allowed_AI_service_ranges_stop_the_host_and_name_the_setting(string key, string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { [key] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain(key);
+    }
+
+    [Fact]
     public async Task The_AI_client_is_a_plain_typed_client_without_a_retry_or_total_timeout_handler()
     {
         using var host = BuildHost(new Dictionary<string, string?> { ["AiService:ConnectTimeout"] = "00:00:03" });
@@ -332,6 +386,32 @@ public class StartupGuardTests
         var primary = chain[^1].ShouldBeOfType<SocketsHttpHandler>();
         primary.ConnectTimeout.ShouldBe(TimeSpan.FromSeconds(3));
         primary.AutomaticDecompression.ShouldBe(System.Net.DecompressionMethods.None);
+        await host.StopAsync();
+    }
+
+    // --- the chat cap (M3) -----------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public async Task A_chat_cap_below_one_stops_the_host_and_names_the_setting(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Chats:MaxPerUser"] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain("Chats:MaxPerUser");
+    }
+
+    [Fact]
+    public async Task A_chat_cap_of_one_is_accepted_and_the_default_is_500()
+    {
+        new DocuMind.Infrastructure.Chats.ChatOptions().MaxPerUser.ShouldBe(500);
+        using var host = BuildHost(new Dictionary<string, string?> { ["Chats:MaxPerUser"] = "1" });
+
+        await host.StartAsync();
+
+        host.Services.GetRequiredService<DocuMind.Application.Chats.IChatSettings>().MaxChatsPerUser.ShouldBe(1);
         await host.StopAsync();
     }
 

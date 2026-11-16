@@ -176,3 +176,65 @@ def test_no_model_name_is_written_into_the_code() -> None:
     ]
 
     assert offenders == []
+
+
+def settings_with(**changes: object) -> Settings:
+    return Settings(_env_file=None, internal_api_key=TEST_API_KEY, **changes)  # type: ignore[arg-type]
+
+
+def test_with_the_default_settings_the_service_is_never_silent_for_four_minutes() -> None:
+    # Gemini (3 tries, 1 s + 2 s apart) then Ollama, with a 10 s rewrite and 5 s of search first.
+    # The .NET relay's idle limit defaults to 4 minutes (ADR-010) and must stay above this.
+    settings = settings_with(
+        gemini_api_key="g" * 20,
+        llm_model_main="main",
+        llm_model_small="small",
+        ollama_model="llama",
+    )
+
+    assert settings.worst_case_first_token_seconds == 10 + 5 + 3 * 30 + (1 + 2) + 120
+    assert settings.worst_case_first_token_seconds <= 230
+
+
+def test_the_worst_case_has_no_fallback_term_without_ollama_and_no_retries_without_gemini() -> None:
+    only_gemini = settings_with(gemini_api_key="g" * 20, llm_model_main="m", llm_model_small="s")
+    only_ollama = settings_with(ollama_model="llama")
+
+    assert only_gemini.worst_case_first_token_seconds == 10 + 5 + 3 * 30 + 3
+    assert only_ollama.worst_case_first_token_seconds == 10 + 5 + 3 * 120 + 3
+
+
+def test_the_worst_case_grows_with_the_rewrite_timeout() -> None:
+    quick = settings_with(llm_rewrite_timeout_seconds=1)
+    slow = settings_with(llm_rewrite_timeout_seconds=60)
+
+    assert slow.worst_case_first_token_seconds - quick.worst_case_first_token_seconds == 59
+
+
+def test_the_default_ollama_window_fits_the_default_token_budget_with_headroom() -> None:
+    settings = settings_with(ollama_model="llama")
+
+    assert settings.budget_total_tokens == 7_700
+    assert settings.ollama_num_ctx >= 1.2 * settings.budget_total_tokens
+
+
+def test_an_ollama_window_smaller_than_the_budget_stops_the_service_from_starting() -> None:
+    with pytest.raises(ValidationError, match="OLLAMA_NUM_CTX"):
+        settings_with(ollama_model="llama", ollama_num_ctx=8192)
+
+
+def test_raising_the_budget_without_raising_the_window_is_caught() -> None:
+    with pytest.raises(ValidationError, match="OLLAMA_NUM_CTX"):
+        settings_with(ollama_model="llama", budget_documents_tokens=9_000)
+
+
+def test_the_window_is_not_checked_when_there_is_no_ollama_model() -> None:
+    settings = settings_with(ollama_num_ctx=2048)
+
+    assert settings.ollama_num_ctx == 2048
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 61])
+def test_a_nonsense_rewrite_timeout_is_rejected(seconds: float) -> None:
+    with pytest.raises(ValidationError):
+        settings_with(llm_rewrite_timeout_seconds=seconds)

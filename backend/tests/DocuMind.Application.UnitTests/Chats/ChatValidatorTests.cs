@@ -38,6 +38,35 @@ public class ChatValidatorTests
         Accepts(content).ShouldBeFalse();
     }
 
+    [Theory]
+    [InlineData("​")]
+    [InlineData("​‍﻿")]
+    [InlineData(" ⁠ ­ ")]
+    [InlineData("‮")]
+    [InlineData("\u0001\u0002")]
+    [InlineData("️")]
+    [InlineData("ㅤ⠀")]
+    [InlineData("")]
+    public void A_question_with_nothing_but_invisible_characters_is_refused_here_not_by_the_AI_service(string content)
+    {
+        Accepts(content).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("a​")]
+    [InlineData("​x​")]
+    [InlineData("क्‍ष")]
+    public void A_question_with_a_visible_character_among_invisible_ones_is_accepted(string content)
+    {
+        Accepts(content).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void A_question_of_only_invisible_characters_in_the_tag_block_is_refused()
+    {
+        Accepts(char.ConvertFromUtf32(0xE0041) + char.ConvertFromUtf32(0xE0042)).ShouldBeFalse();
+    }
+
     [Fact]
     public void The_failure_names_the_content_field()
     {

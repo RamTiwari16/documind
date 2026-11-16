@@ -7,6 +7,10 @@ public static class ChatErrors
     /// <summary>For a chat that does not exist and for one that belongs to somebody else alike (no existence oracle; Admin included).</summary>
     public static readonly Error NotFound = Error.NotFound("Chat.NotFound", "The chat was not found.");
 
+    /// <summary>The user already has the most chats they may keep (<c>Chats:MaxPerUser</c>). Nothing is deleted for them: they choose what to delete.</summary>
+    public static readonly Error LimitReached =
+        Error.Conflict("Chat.LimitReached", "You have reached the maximum number of chats. Delete a chat you no longer need to start a new one.");
+
     /// <summary>The AI service could not be reached or answered with a failure before a single byte of the answer was streamed.</summary>
     public static readonly Error AiUnavailable =
         Error.BadGateway("Chat.AiUnavailable", "The answer service is not available right now. Please try again in a moment.");

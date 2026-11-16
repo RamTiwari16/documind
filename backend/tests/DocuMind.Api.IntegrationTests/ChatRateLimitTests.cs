@@ -143,6 +143,38 @@ public class ChatRateLimitTests(ChatLimitsApiFactory factory) : IClassFixture<Ch
         await Sse.ReadAllAsync(after);
     }
 
+    [SqlServerFact]
+    public async Task Requests_turned_away_because_an_answer_is_still_streaming_do_not_use_up_the_per_minute_allowance()
+    {
+        var caller = await NewCallerAsync();
+        var second = await Client.PostAsync("/api/chats", new CreateChatRequest(null), caller.Token);
+        var secondChat = (await ApiClient.ReadAsync<ChatSummary>(second)).Id;
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.AiClient.Script = (_, token) =>
+            FakeAiChatClient.EventsThenWait(sent, release.Task, [FakeAiChatClient.Meta(), new AiTokenEvent("slow")], [FakeAiChatClient.Done()], token);
+
+        using var first = await Ask(caller);
+        await sent.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        for (var i = 0; i < 12; i++)
+        {
+            // More than the eight a minute: if these used permits, the loop below could not get its seven.
+            using var refused = await Ask(caller, secondChat);
+            refused.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        }
+
+        release.SetResult();
+        await Sse.ReadAllAsync(first);
+        factory.AiClient.Script = FakeAiChatClient.DefaultScript;
+
+        for (var i = 0; i < 7; i++)
+        {
+            using var ok = await WaitForSlotAsync(caller, secondChat);
+            ok.StatusCode.ShouldBe(HttpStatusCode.OK);
+            await Sse.ReadAllAsync(ok);
+        }
+    }
+
     /// <summary>The lease is released when the request ends, which can be just after the client read the last byte: give it a moment.</summary>
     private async Task<HttpResponseMessage> WaitForSlotAsync(Caller caller, Guid chat)
     {

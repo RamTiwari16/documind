@@ -50,6 +50,11 @@ internal sealed class ScriptedAiClient : IAiChatClient
         new() { TokensIn = 100, TokensOut = 10, FallbackUsed = false, GuardrailFlags = flags };
 }
 
+internal sealed class FixedChatSettings(int maxChatsPerUser) : IChatSettings
+{
+    public int MaxChatsPerUser { get; } = maxChatsPerUser;
+}
+
 /// <summary>
 /// The common set-up of the chat tests: lists for a database, a signed-in user with a role, the contracts of the other modules
 /// as substitutes, and the real handlers on top of them.
@@ -93,6 +98,11 @@ internal sealed class ChatWorld
 
     public CompleteChatTurnCommandHandler Complete() => new(CurrentUser, Db.Context, Audit, Clock);
 
+    /// <summary>How many chats one user may keep in this world (the production default is 500).</summary>
+    public int MaxChatsPerUser { get; set; } = 500;
+
+    public CreateChatCommandHandler Create() => new(CurrentUser, Db.Context, Clock, new FixedChatSettings(MaxChatsPerUser));
+
     public ChatStreamProcessor Processor() => new(Ai, Documents, Complete());
 
     public Chat AddChat(Guid? owner = null, string? title = null)
@@ -127,7 +137,7 @@ internal sealed class ChatWorld
             [],
             new AiChatHistory(null, []),
             null);
-        return new ChatTurn(chat.Id, Guid.NewGuid(), Clock.UtcNow, request);
+        return new ChatTurn(chat.Id, Clock.UtcNow, request, AllowedFoldersTruncated: false);
     }
 
     public static AiCitation Cite(Guid documentId, int n = 1, string fileName = "Leave policy.pdf", int page = 3) => new(n, documentId, fileName, page);

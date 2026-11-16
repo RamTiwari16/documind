@@ -10,8 +10,9 @@ Calls used (checked against the installed 3.3.0 sources and https://googleapis.g
   (thought parts are skipped), `chunk.usage_metadata.prompt_token_count / candidates_token_count /
   thoughts_token_count` count tokens, and `chunk.candidates[0].finish_reason` says why it stopped.
 * A blocked *prompt* shows as `chunk.prompt_feedback.block_reason`; a blocked *answer* as a
-  `finish_reason` of SAFETY, BLOCKLIST, PROHIBITED_CONTENT, SPII, RECITATION and the like. Both
-  become `LlmSafetyBlockedError` (a polite refusal, spec 17).
+  `finish_reason` of SAFETY, BLOCKLIST, PROHIBITED_CONTENT, SPII and the like. Both become
+  `LlmSafetyBlockedError` (a polite refusal, spec 17). RECITATION (the reply quotes a source at
+  length) is not a refusal: it ends the answer early, so it is reported as truncated.
 * Failures raise `google.genai.errors.APIError` with `.code` (the HTTP status); the message is
   never logged or passed on because it may quote the request.
 
@@ -45,7 +46,6 @@ logger = logging.getLogger(__name__)
 _BLOCKING_FINISH_REASONS = frozenset(
     {
         types.FinishReason.SAFETY,
-        types.FinishReason.RECITATION,
         types.FinishReason.BLOCKLIST,
         types.FinishReason.PROHIBITED_CONTENT,
         types.FinishReason.SPII,
@@ -156,8 +156,13 @@ def _raise_if_blocked(chunk: types.GenerateContentResponse) -> None:
 
 
 def _hit_the_limit(chunk: types.GenerateContentResponse) -> bool:
+    """The answer stopped before its end. RECITATION counts: Gemini stops a reply that quotes a
+    source at length, and quoting documents is what this service is for, so what was already
+    streamed is a cut-short answer (flag `answer_truncated`), not a refusal."""
     return bool(
-        chunk.candidates and chunk.candidates[0].finish_reason == types.FinishReason.MAX_TOKENS
+        chunk.candidates
+        and chunk.candidates[0].finish_reason
+        in (types.FinishReason.MAX_TOKENS, types.FinishReason.RECITATION)
     )
 
 

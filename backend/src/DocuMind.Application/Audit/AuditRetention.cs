@@ -18,6 +18,9 @@ public sealed class AuditRetentionPurger(IAppDbContext db, IClock clock, IAuditS
 {
     public const int BatchSize = 500;
 
+    /// <summary>How far ahead of "now" the newest audit row may be before the clock is considered unreliable (servers drift a little).</summary>
+    public static readonly TimeSpan ClockTolerance = TimeSpan.FromMinutes(5);
+
     /// <summary>Removes one batch of the oldest expired rows and returns how many it removed. A full batch means there may be more.</summary>
     public async Task<int> PurgeAsync(CancellationToken cancellationToken)
     {
@@ -26,7 +29,17 @@ public sealed class AuditRetentionPurger(IAppDbContext db, IClock clock, IAuditS
             return 0;
         }
 
-        var cutoff = clock.UtcNow - retention;
+        var now = clock.UtcNow;
+
+        // A clock that reads EARLIER than the newest row is not to be trusted (it was reset, or it jumped back): the cutoff computed
+        // from it would be wrong, and a purge cannot be undone. Skip this round; the next one checks again.
+        var newest = await db.AuditLogs.MaxAsync(a => (DateTimeOffset?)a.OccurredAt, cancellationToken);
+        if (newest is { } latest && latest > now + ClockTolerance)
+        {
+            return 0;
+        }
+
+        var cutoff = now - retention;
         var expired = await db.AuditLogs
             .Where(a => a.OccurredAt < cutoff)
             .OrderBy(a => a.OccurredAt)

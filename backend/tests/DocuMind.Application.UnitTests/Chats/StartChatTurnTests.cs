@@ -31,7 +31,6 @@ public class StartChatTurnTests
         saved.Content.ShouldBe("What is the notice period?");
         saved.ChatId.ShouldBe(chat.Id);
         saved.CreatedAt.ShouldBe(_w.Clock.UtcNow);
-        result.Value.UserMessageId.ShouldBe(saved.Id);
         _w.Db.SaveCalls.ShouldBe(1);
     }
 
@@ -66,7 +65,7 @@ public class StartChatTurnTests
 
         var request = (await Start(chat.Id)).Value.Request;
 
-        request.AllowedFolderIds.ShouldBe([_w.FolderA, _w.FolderB]);
+        request.AllowedFolderIds.ShouldBe([_w.FolderA, _w.FolderB], ignoreOrder: true);
     }
 
     [Fact]
@@ -100,9 +99,32 @@ public class StartChatTurnTests
         _w.Folders.GetReadableFolderIdsAsync(_w.UserId, Role.Viewer, Arg.Any<CancellationToken>()).Returns(many);
         var chat = _w.AddChat();
 
+        var turn = (await Start(chat.Id)).Value;
+
+        turn.Request.AllowedFolderIds.ShouldBe(many.Take(ChatLimits.MaxAllowedFolders));
+        turn.AllowedFoldersTruncated.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task The_first_folders_are_the_same_whatever_order_the_folder_module_lists_them_in()
+    {
+        var many = Enumerable.Range(0, ChatLimits.MaxAllowedFolders + 25).Select(_ => Guid.NewGuid()).ToList();
+        _w.Folders.GetReadableFolderIdsAsync(_w.UserId, Role.Viewer, Arg.Any<CancellationToken>()).Returns(many.AsEnumerable().Reverse().ToList());
+        var chat = _w.AddChat();
+
         var request = (await Start(chat.Id)).Value.Request;
 
-        request.AllowedFolderIds.ShouldBe(many.Take(ChatLimits.MaxAllowedFolders));
+        request.AllowedFolderIds.ShouldBe(many.Order().Take(ChatLimits.MaxAllowedFolders));
+    }
+
+    [Fact]
+    public async Task A_user_with_exactly_the_most_folders_is_not_marked_truncated()
+    {
+        var exact = Enumerable.Range(0, ChatLimits.MaxAllowedFolders).Select(_ => Guid.NewGuid()).ToList();
+        _w.Folders.GetReadableFolderIdsAsync(_w.UserId, Role.Viewer, Arg.Any<CancellationToken>()).Returns(exact);
+        var chat = _w.AddChat();
+
+        (await Start(chat.Id)).Value.AllowedFoldersTruncated.ShouldBeFalse();
     }
 
     [Fact]

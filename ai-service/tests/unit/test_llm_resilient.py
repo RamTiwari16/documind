@@ -299,3 +299,47 @@ def test_the_first_provider_is_the_one_whose_model_is_reported() -> None:
     assert client.model_for("answer") == "gem-main"
     assert client.model_for("rewrite") == "gem-small"
     assert chain(None, None, FakeClock()).model_for("answer") == "none"
+
+
+async def test_a_rewrite_gets_one_quick_attempt_on_the_primary_and_never_the_fallback() -> None:
+    clock = FakeClock()
+    primary = FakeLlmClient(responder=lambda _: fail(LlmRateLimitedError()))
+    fallback = FakeLlmClient([reply("never used")])
+    client = chain(primary, fallback, clock, max_retries=2)
+    request = LlmRequest(task="rewrite", messages=(LlmMessage("user", "hi"),), max_output_tokens=50)
+
+    with pytest.raises(LlmRateLimitedError):
+        [event async for event in client.stream(request)]
+
+    assert primary.calls == 1
+    assert fallback.calls == 0
+    assert clock.sleeps == []
+
+
+async def test_a_slow_rewrite_is_cut_off_at_the_rewrite_timeout_not_the_answer_timeout() -> None:
+    async def slow(_: LlmRequest) -> AsyncGenerator[LlmEvent, None]:
+        await asyncio.sleep(5)
+        yield TextDelta("late")
+
+    primary = SlowClient(slow)
+    client = ResilientLlmClient(
+        primary,  # type: ignore[arg-type]
+        None,
+        primary_timeout_seconds=30.0,
+        rewrite_timeout_seconds=0.05,
+    )
+    request = LlmRequest(task="rewrite", messages=(LlmMessage("user", "hi"),), max_output_tokens=50)
+
+    with pytest.raises(LlmTimeoutError):
+        [event async for event in client.stream(request)]
+
+
+class SlowClient:
+    def __init__(self, behaviour: object) -> None:
+        self._behaviour = behaviour
+
+    def model_for(self, task: str) -> str:
+        return "slow"
+
+    def stream(self, request: LlmRequest) -> AsyncGenerator[LlmEvent, None]:
+        return self._behaviour(request)  # type: ignore[operator, no-any-return]

@@ -113,20 +113,20 @@ internal abstract class PerUserRateLimitFilter(PerUserRateLimiter limiter, strin
 {
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
+        // In flight first: a request turned away because the user already has one running must not also use up one of their
+        // per-minute permits (the lease is held until the request ends, so this is what bounds requests in flight, however
+        // slowly they arrive or stream).
+        using var inFlight = limiter.AcquireConcurrent(context.HttpContext);
+        if (!inFlight.IsAcquired)
+        {
+            context.Result = TooMany(detail);
+            return;
+        }
+
         using var lease = limiter.Acquire(context.HttpContext);
         if (lease.IsAcquired)
         {
-            // Held until the request ends: this is what bounds requests in flight, however slowly they arrive or stream.
-            using var inFlight = limiter.AcquireConcurrent(context.HttpContext);
-            if (inFlight.IsAcquired)
-            {
-                await next();
-            }
-            else
-            {
-                context.Result = TooMany(detail);
-            }
-
+            await next();
             return;
         }
 

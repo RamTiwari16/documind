@@ -10,7 +10,13 @@ prompt, and both are handled here:
 2. *Delimiters.* The prompt wraps chunks in `<documents>`; a chunk containing `</documents>`
    could end the data section early and make the rest read like instructions. Every angle bracket
    (and its full-width and small-form look-alikes) is replaced by a single guillemet, so no chunk
-   can contain a tag at all. Prose that mentions `<` or `>` stays readable.
+   can contain a tag at all. Prose that mentions `<` or `>` stays readable, but it is changed on
+   purpose: a chunk that says `a < b` reaches the model with a single guillemet (U+2039) in
+   place of the `<`, and code or comparisons quoted from a document lose their exact characters.
+   That is the price of making a forged `</documents>` impossible; answers about such text may
+   quote the guillemet.
+
+Zero-width (non-)joiners are kept between Indic letters, where they are part of the spelling.
 
 Nothing here decides who may see what: permissions are applied before retrieval, outside the LLM.
 
@@ -38,6 +44,9 @@ _ASCII_CONTROLS = re.compile(
 )
 _VARIATION_SELECTORS = re.compile(f"[{chr(0xFE00)}-{chr(0xFE0F)}{chr(0xE0100)}-{chr(0xE01EF)}]")
 
+ZWNJ = chr(0x200C)  # zero width non-joiner
+ZWJ = chr(0x200D)  # zero width joiner
+
 OPENING_GUILLEMET = chr(0x2039)
 CLOSING_GUILLEMET = chr(0x203A)
 
@@ -53,16 +62,36 @@ def _is_invisible(character: str) -> bool:
     return category in ("Cf", "Cs", "Co")
 
 
-def strip_invisible(text: str) -> str:
-    """The text without invisible characters; line separators become a plain newline."""
+def _is_indic(character: str) -> bool:
+    return 0x0900 <= ord(character) <= 0x0DFF  # Devanagari to Malayalam
+
+
+def _is_joiner_inside_a_word(text: str, index: int) -> bool:
+    """ZWNJ and ZWJ between two Indic characters change how the word is drawn and spelt (Hindi
+    conjuncts and half forms); stripped, a Hindi chunk reads wrong. Between anything else they
+    hide nothing worth keeping, so they go with the other format characters."""
+    if text[index] not in (ZWNJ, ZWJ) or index == 0 or index + 1 >= len(text):
+        return False
+    return _is_indic(text[index - 1]) and _is_indic(text[index + 1])
+
+
+def strip_invisible(text: str, *, keep_indic_joiners: bool = False) -> str:
+    """The text without invisible characters; line separators become a plain newline.
+
+    `keep_indic_joiners` keeps ZWNJ/ZWJ between Indic letters. It is for text that is shown to the
+    model (documents, history). It is off for the model's own output: the output filter must give
+    the same result however the text is cut into pieces, and "is the next character Indic" is not
+    known at the end of a piece."""
     if text.isascii() and not _ASCII_CONTROLS.search(text):
         return text  # the common case (English answers) needs no character-by-character walk
     kept: list[str] = []
-    for character in text:
+    for index, character in enumerate(text):
         replacement = _LINE_SEPARATORS.get(character)
         if replacement is not None:
             kept.append(replacement)
-        elif not _is_invisible(character):
+        elif (keep_indic_joiners and _is_joiner_inside_a_word(text, index)) or not _is_invisible(
+            character
+        ):
             kept.append(character)
     return _VARIATION_SELECTORS.sub("", "".join(kept))
 
@@ -92,7 +121,7 @@ def defuse_tags(text: str) -> str:
 
 def neutralize_text(text: str) -> str:
     """Multi-line untrusted text (a chunk, a history message) for the body of a prompt."""
-    return defuse_tags(strip_invisible(text))
+    return defuse_tags(strip_invisible(text, keep_indic_joiners=True))
 
 
 def single_line(text: str, max_chars: int) -> str:

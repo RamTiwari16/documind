@@ -31,11 +31,16 @@ public sealed partial class ChatStreamProcessor(
     private static readonly TimeSpan SettleTimeout = TimeSpan.FromSeconds(10);
 
     private const int MaxFlags = 20;
-    private const int MaxErrorMessageLength = 300;
     private const string PermissionLeakFlag = "permission_leak_blocked";
+    private const string CitationDocumentMissingFlag = "citation_document_missing";
+    private const string AllowedFoldersTruncatedFlag = "allowed_folders_truncated";
+    private const string UnknownLabel = "unknown";
 
     [GeneratedRegex("^[a-z0-9_.-]{1,50}$")]
     private static partial Regex SafeName();
+
+    [GeneratedRegex("^[A-Za-z0-9_.:/-]{1,100}$")]
+    private static partial Regex SafeLabelPattern();
 
     /// <summary>
     /// Calls the AI service and waits for the first event. A failure up to that point is returned as a result (the caller answers
@@ -94,15 +99,17 @@ public sealed partial class ChatStreamProcessor(
                     var failure = SafeCode(step.FailureCode);
                     await FinishAsync(turn, run, ChatTurnOutcome.Failed, ChatFallbackText.Unavailable(language), null, failure, [], CancellationToken.None);
                     settled = true;
-                    yield return new AiErrorEvent(failure, "The answer could not be completed.");
+                    yield return new AiErrorEvent(failure, ErrorText(failure));
                     yield break;
                 }
 
                 switch (step.Event)
                 {
                     case AiMetaEvent meta:
-                        run.Meta = meta;
-                        yield return meta;
+                        // Only plain labels get through: they are shown to the client and stored with the message.
+                        var safeMeta = new AiMetaEvent(SafeLabel(meta.Intent), SafeLabel(meta.Model), SafeLabel(meta.TemplateVersion));
+                        run.Meta = safeMeta;
+                        yield return safeMeta;
                         break;
 
                     case AiTokenEvent token:
@@ -112,7 +119,7 @@ public sealed partial class ChatStreamProcessor(
                             // A runaway stream is not an answer. Not stored, not forwarded further.
                             await FinishAsync(turn, run, ChatTurnOutcome.Failed, ChatFallbackText.Unavailable(language), null, AiChatErrorCodes.InternalError, [], CancellationToken.None);
                             settled = true;
-                            yield return new AiErrorEvent(AiChatErrorCodes.InternalError, "The answer could not be completed.");
+                            yield return new AiErrorEvent(AiChatErrorCodes.InternalError, ErrorText(AiChatErrorCodes.InternalError));
                             yield break;
                         }
 
@@ -124,19 +131,29 @@ public sealed partial class ChatStreamProcessor(
                         {
                             await FinishAsync(turn, run, ChatTurnOutcome.Failed, ChatFallbackText.Unavailable(language), null, AiChatErrorCodes.InternalError, [], CancellationToken.None);
                             settled = true;
-                            yield return new AiErrorEvent(AiChatErrorCodes.InternalError, "The answer could not be completed.");
+                            yield return new AiErrorEvent(AiChatErrorCodes.InternalError, ErrorText(AiChatErrorCodes.InternalError));
                             yield break;
                         }
 
-                        if (!await AllReadableAsync(citations.Citations, readable, cancellationToken))
+                        var check = await CheckCitationsAsync(citations.Citations, readable, cancellationToken);
+                        if (!check.AllReadable)
                         {
                             // The citations event is NOT forwarded. Text that was already streamed cannot be recalled, which is why
-                            // an error after tokens means "discard what was streamed".
+                            // an error after tokens means "discard what was streamed". A document in a folder the caller may not read
+                            // is a permission violation and wins; a document that does not exist is a broken answer, not an attack.
+                            var leaked = check.Unreadable.Count > 0;
                             await FinishAsync(
-                                turn, run, ChatTurnOutcome.PermissionLeakBlocked, ChatFallbackText.NotAnswered(language), null,
-                                AiChatErrorCodes.AnswerBlocked, [PermissionLeakFlag], CancellationToken.None);
+                                turn,
+                                run,
+                                leaked ? ChatTurnOutcome.PermissionLeakBlocked : ChatTurnOutcome.Failed,
+                                ChatFallbackText.NotAnswered(language),
+                                null,
+                                AiChatErrorCodes.AnswerBlocked,
+                                [leaked ? PermissionLeakFlag : CitationDocumentMissingFlag],
+                                CancellationToken.None,
+                                [.. check.Unreadable, .. check.Missing]);
                             settled = true;
-                            yield return new AiErrorEvent(AiChatErrorCodes.AnswerBlocked, "The answer was blocked.");
+                            yield return new AiErrorEvent(AiChatErrorCodes.AnswerBlocked, ErrorText(AiChatErrorCodes.AnswerBlocked));
                             yield break;
                         }
 
@@ -154,7 +171,7 @@ public sealed partial class ChatStreamProcessor(
                             settled = true;
                             if (saved.IsFailure)
                             {
-                                yield return new AiErrorEvent(AiChatErrorCodes.InternalError, "The answer could not be saved.");
+                                yield return new AiErrorEvent(AiChatErrorCodes.InternalError, ErrorText(AiChatErrorCodes.InternalError));
                                 yield break;
                             }
 
@@ -172,7 +189,7 @@ public sealed partial class ChatStreamProcessor(
                                 blocked ? ChatFallbackText.NotAnswered(language) : ChatFallbackText.Unavailable(language),
                                 null, code, [], CancellationToken.None);
                             settled = true;
-                            yield return new AiErrorEvent(code, Clip(error.Message));
+                            yield return new AiErrorEvent(code, ErrorText(code));
                             yield break;
                         }
 
@@ -221,17 +238,23 @@ public sealed partial class ChatStreamProcessor(
         }
     }
 
-    private async Task<bool> AllReadableAsync(IReadOnlyList<AiCitation> citations, HashSet<Guid> readable, CancellationToken cancellationToken)
+    /// <summary>
+    /// Which cited documents the caller may not rely on. Fail closed either way (the citations are not forwarded), but the two cases
+    /// are told apart for the audit trail: <c>Unreadable</c> exists in a folder the caller cannot read (a permission violation),
+    /// <c>Missing</c> is not known at all (deleted meanwhile, or an id the AI service made up).
+    /// </summary>
+    private async Task<CitationCheck> CheckCitationsAsync(IReadOnlyList<AiCitation> citations, HashSet<Guid> readable, CancellationToken cancellationToken)
     {
         var ids = citations.Select(c => c.DocumentId).Distinct().ToList();
         if (ids.Count == 0)
         {
-            return true;
+            return new CitationCheck([], []);
         }
 
-        // A document that cannot be found is as unverifiable as one in a hidden folder: fail closed.
         var folders = await documents.GetFolderIdsAsync(ids, cancellationToken);
-        return ids.All(id => folders.TryGetValue(id, out var folderId) && readable.Contains(folderId));
+        var missing = ids.Where(id => !folders.ContainsKey(id)).ToList();
+        var unreadable = ids.Where(id => folders.TryGetValue(id, out var folderId) && !readable.Contains(folderId)).ToList();
+        return new CitationCheck(missing, unreadable);
     }
 
     private Task<Result<CompletedChatTurn>> FinishAsync(
@@ -242,7 +265,8 @@ public sealed partial class ChatStreamProcessor(
         AiDoneEvent? done,
         string? errorCode,
         IReadOnlyList<string> flags,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        IReadOnlyList<Guid>? blockedDocumentIds = null) =>
         complete.Handle(
             new CompleteChatTurnCommand(
                 turn.ChatId,
@@ -256,8 +280,9 @@ public sealed partial class ChatStreamProcessor(
                 done?.TokensIn,
                 done?.TokensOut,
                 done?.FallbackUsed ?? false,
-                flags,
-                errorCode),
+                turn.AllowedFoldersTruncated && !flags.Contains(AllowedFoldersTruncatedFlag) ? [.. flags, AllowedFoldersTruncatedFlag] : flags,
+                errorCode,
+                blockedDocumentIds),
             cancellationToken);
 
     private async Task SettleAbortedAsync(ChatTurn turn, Run run)
@@ -283,14 +308,31 @@ public sealed partial class ChatStreamProcessor(
         _ => AiChatErrorCodes.InternalError,
     };
 
-    private static string Clip(string? message) =>
-        string.IsNullOrEmpty(message) ? string.Empty : message.Length <= MaxErrorMessageLength ? message : message[..MaxErrorMessageLength];
+    /// <summary>
+    /// The text that goes with an error code. Fixed here: whatever the AI service wrote in its own <c>message</c> is never passed on
+    /// (it could carry anything, and the client only needs to know what kind of failure it was).
+    /// </summary>
+    private static string ErrorText(string code) => code switch
+    {
+        AiChatErrorCodes.LlmUnavailable => "The answer service is unavailable. Please try again.",
+        AiChatErrorCodes.LlmTimeout => "The answer service took too long. Please try again.",
+        AiChatErrorCodes.AnswerBlocked or AiChatErrorCodes.CanaryLeaked => "The answer was blocked.",
+        _ => "The answer could not be completed.",
+    };
+
+    /// <summary>A model, intent or template name: letters, digits and <c>._:/-</c> only, short. Anything else becomes "unknown".</summary>
+    private static string SafeLabel(string? value) => value is not null && SafeLabelPattern().IsMatch(value) ? value : UnknownLabel;
 
     /// <summary>Flag names are recorded and sent on, so only plain names get through (the AI service is trusted, not blindly).</summary>
     private static List<string> SafeFlags(IReadOnlyList<string>? flags) =>
         (flags ?? []).Where(flag => flag is not null && SafeName().IsMatch(flag)).Distinct().Take(MaxFlags).ToList();
 
     private sealed record Step(AiChatEvent? Event, string? FailureCode);
+
+    private sealed record CitationCheck(IReadOnlyList<Guid> Missing, IReadOnlyList<Guid> Unreadable)
+    {
+        public bool AllReadable => Missing.Count == 0 && Unreadable.Count == 0;
+    }
 
     /// <summary>What a turn has collected so far.</summary>
     private sealed class Run
