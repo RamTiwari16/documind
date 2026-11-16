@@ -44,6 +44,32 @@ public class AuditRetentionPurgerTests
     }
 
     [Fact]
+    public async Task Nothing_is_purged_while_the_clock_reads_earlier_than_the_newest_row()
+    {
+        // The clock was reset to the past: the newest row is an hour "in the future". Every row would look old or young by
+        // the wrong measure, and a purge cannot be undone.
+        var old = Add(TimeSpan.FromDays(400));
+        Add(-TimeSpan.FromHours(1));
+
+        var purged = await Purger(retentionDays: 90).PurgeAsync(CancellationToken.None);
+
+        purged.ShouldBe(0);
+        _db.AuditLogs.ShouldContain(old);
+        _db.SaveCalls.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_little_clock_drift_between_servers_does_not_stop_the_purge()
+    {
+        Add(TimeSpan.FromDays(400));
+        Add(-TimeSpan.FromMinutes(2));
+
+        var purged = await Purger(retentionDays: 90).PurgeAsync(CancellationToken.None);
+
+        purged.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task A_row_exactly_as_old_as_the_retention_is_kept()
     {
         var boundary = Add(TimeSpan.FromDays(90));

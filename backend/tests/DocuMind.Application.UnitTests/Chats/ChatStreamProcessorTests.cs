@@ -195,7 +195,7 @@ public class ChatStreamProcessorTests
     }
 
     [Fact]
-    public async Task A_cited_document_that_does_not_exist_is_as_unverifiable_as_a_hidden_one()
+    public async Task A_cited_document_that_does_not_exist_blocks_the_answer_but_is_audited_as_a_failure_not_a_leak()
     {
         var ghost = Guid.NewGuid();
         _w.Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>()).Returns(new Dictionary<Guid, Guid>());
@@ -205,7 +205,67 @@ public class ChatStreamProcessorTests
         var (_, events) = await RunAsync(turn);
 
         Names(events).ShouldBe("meta,token,error");
-        _w.Audit.Entries.Single().Action.ShouldBe(AuditActions.ChatPermissionLeakBlocked);
+        events.OfType<AiCitationsEvent>().ShouldBeEmpty();
+        _w.Db.ChatMessages.Single().Content.ShouldBe(ChatFallbackText.NotAnswered("en"));
+        var entry = _w.Audit.Entries.Single();
+        entry.Action.ShouldBe(AuditActions.ChatMessageFailed);
+        entry.Outcome.ShouldBe(AuditOutcome.Failure);
+        entry.Ai!.GuardrailFlags.ShouldBe("citation_document_missing");
+        entry.Details!.ShouldContain($";blocked={ghost}");
+    }
+
+    [Fact]
+    public async Task A_hidden_document_wins_over_a_missing_one_and_both_ids_are_recorded_without_names()
+    {
+        var ghost = Guid.NewGuid();
+        var hidden = Guid.NewGuid();
+        _w.Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, Guid> { [hidden] = _w.FolderB });
+        var turn = _w.Turn(allowedFolders: [_w.FolderA]);
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(
+            ScriptedAiClient.Meta(), Token("x"), new AiCitationsEvent([ChatWorld.Cite(ghost), ChatWorld.Cite(hidden, 2, "Salaries.pdf")]), ScriptedAiClient.Done());
+
+        await RunAsync(turn);
+
+        var entry = _w.Audit.Entries.Single();
+        entry.Action.ShouldBe(AuditActions.ChatPermissionLeakBlocked);
+        entry.Ai!.GuardrailFlags.ShouldBe("permission_leak_blocked");
+        entry.Details!.ShouldContain(hidden.ToString());
+        entry.Details!.ShouldContain(ghost.ToString());
+        entry.Details!.ShouldNotContain("Salaries");
+    }
+
+    [Fact]
+    public async Task A_user_who_can_read_more_folders_than_the_AI_service_takes_has_it_noted_on_the_audit_row()
+    {
+        var turn = _w.Turn() with { AllowedFoldersTruncated = true };
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(ScriptedAiClient.Meta(), Token("Days"), ScriptedAiClient.Done());
+
+        await RunAsync(turn);
+
+        _w.Audit.Entries.Single().Ai!.GuardrailFlags!.ShouldContain("allowed_folders_truncated");
+    }
+
+    [Fact]
+    public async Task The_truncation_note_is_also_on_a_failed_turn()
+    {
+        var turn = _w.Turn() with { AllowedFoldersTruncated = true };
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(new AiErrorEvent(AiChatErrorCodes.LlmUnavailable, "down"));
+
+        await RunAsync(turn);
+
+        _w.Audit.Entries.Single().Ai!.GuardrailFlags.ShouldBe("allowed_folders_truncated");
+    }
+
+    [Fact]
+    public async Task A_turn_that_was_not_truncated_carries_no_such_note()
+    {
+        var turn = _w.Turn();
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(ScriptedAiClient.Meta(), Token("Days"), ScriptedAiClient.Done());
+
+        await RunAsync(turn);
+
+        (_w.Audit.Entries.Single().Ai?.GuardrailFlags ?? string.Empty).ShouldNotContain("allowed_folders_truncated");
     }
 
     [Fact]
@@ -379,7 +439,7 @@ public class ChatStreamProcessorTests
     }
 
     [Fact]
-    public async Task An_error_code_the_chat_does_not_know_becomes_an_internal_error_and_its_text_is_cut()
+    public async Task An_error_code_the_chat_does_not_know_becomes_an_internal_error_with_fixed_text()
     {
         var turn = _w.Turn();
         _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(new AiErrorEvent("Traceback: secret", new string('x', 5000)));
@@ -388,7 +448,41 @@ public class ChatStreamProcessorTests
 
         var error = (AiErrorEvent)events.Single();
         error.Code.ShouldBe(AiChatErrorCodes.InternalError);
-        error.Message.Length.ShouldBeLessThanOrEqualTo(300);
+        error.Message.ShouldBe("The answer could not be completed.");
+    }
+
+    [Theory]
+    [InlineData(AiChatErrorCodes.LlmUnavailable, "The answer service is unavailable. Please try again.")]
+    [InlineData(AiChatErrorCodes.LlmTimeout, "The answer service took too long. Please try again.")]
+    [InlineData(AiChatErrorCodes.AnswerBlocked, "The answer was blocked.")]
+    [InlineData(AiChatErrorCodes.CanaryLeaked, "The answer was blocked.")]
+    public async Task What_the_AI_service_wrote_in_its_error_message_is_never_passed_on(string code, string expected)
+    {
+        var turn = _w.Turn();
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(new AiErrorEvent(code, "<script>alert(1)</script> internal host db01.corp"));
+
+        var (_, events) = await RunAsync(turn);
+
+        ((AiErrorEvent)events.Single()).Message.ShouldBe(expected);
+    }
+
+    [Theory]
+    [InlineData("gemini-2.5-flash", "gemini-2.5-flash")]
+    [InlineData("none", "none")]
+    [InlineData("models/some-model:latest", "models/some-model:latest")]
+    [InlineData("<img src=x onerror=alert(1)>", "unknown")]
+    [InlineData("two words", "unknown")]
+    [InlineData("", "unknown")]
+    public async Task The_model_and_template_names_sent_to_the_client_and_stored_are_plain_labels(string sent, string expected)
+    {
+        var turn = _w.Turn();
+        _w.Ai.Script = (_, _) => ScriptedAiClient.Stream(new AiMetaEvent("rag_answer", sent, sent), Token("Days"), ScriptedAiClient.Done());
+
+        var (_, events) = await RunAsync(turn);
+
+        var meta = events.OfType<AiMetaEvent>().Single();
+        (meta.Model, meta.TemplateVersion).ShouldBe((expected, expected));
+        _w.Db.ChatMessages.Single().Model.ShouldBe(expected);
     }
 
     [Fact]

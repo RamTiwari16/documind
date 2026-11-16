@@ -19,11 +19,24 @@ public sealed class AiServiceOptions
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// How long the AI service may be silent, before the first byte and between two events. The whole answer has NO time limit
-    /// (a long answer is not a failure), but a connection that goes quiet must not hold a request, a stream slot and a database
-    /// scope for ever. Generous: retries, the fallback model and a slow first token all happen inside it.
+    /// How long the AI service may be silent, before the first byte and between two events. A connection that goes quiet must not
+    /// hold a request, a stream slot and a database scope for ever. The default (4 minutes) outlasts the longest legitimate silence
+    /// of the AI service with its default settings, about 223 seconds before the first event: the query rewrite (10 s), three Gemini
+    /// attempts (3 x 30 s) with their back-off (3 s), then the Ollama fallback (120 s). A shorter limit would cut the fallback off.
     /// </summary>
-    public TimeSpan StreamIdleTimeout { get; set; } = TimeSpan.FromMinutes(2);
+    public TimeSpan StreamIdleTimeout { get; set; } = TimeSpan.FromMinutes(4);
+
+    /// <summary>
+    /// The most bytes one turn may read from the AI service. The idle limit only bounds silence, so on its own a stream that never
+    /// pauses (or one enormous line) could use memory for as long as it likes. Exceeding it is a protocol failure.
+    /// </summary>
+    public long MaxStreamBytes { get; set; } = 1024 * 1024;
+
+    /// <summary>The most events one turn may receive (empty ones included: a flood of them would keep the idle timer alive for ever).</summary>
+    public int MaxEvents { get; set; } = 10_000;
+
+    /// <summary>The longest a whole turn may take, however steadily events arrive. Must be longer than <see cref="StreamIdleTimeout"/>.</summary>
+    public TimeSpan MaxTurnDuration { get; set; } = TimeSpan.FromMinutes(10);
 }
 
 internal sealed class AiServiceOptionsValidator : IValidateOptions<AiServiceOptions>
@@ -54,9 +67,24 @@ internal sealed class AiServiceOptionsValidator : IValidateOptions<AiServiceOpti
             failures.Add("AiService:ConnectTimeout must be between 100 ms and one minute.");
         }
 
-        if (options.StreamIdleTimeout < TimeSpan.FromSeconds(1) || options.StreamIdleTimeout > TimeSpan.FromMinutes(30))
+        if (options.StreamIdleTimeout < TimeSpan.FromSeconds(1) || options.StreamIdleTimeout > TimeSpan.FromMinutes(10))
         {
-            failures.Add("AiService:StreamIdleTimeout must be between one second and 30 minutes.");
+            failures.Add("AiService:StreamIdleTimeout must be between one second and 10 minutes.");
+        }
+
+        if (options.MaxStreamBytes is < 1024 or > 64L * 1024 * 1024)
+        {
+            failures.Add("AiService:MaxStreamBytes must be between 1 KiB and 64 MiB.");
+        }
+
+        if (options.MaxEvents is < 1 or > 1_000_000)
+        {
+            failures.Add("AiService:MaxEvents must be between 1 and 1,000,000.");
+        }
+
+        if (options.MaxTurnDuration <= options.StreamIdleTimeout || options.MaxTurnDuration > TimeSpan.FromHours(1))
+        {
+            failures.Add("AiService:MaxTurnDuration must be longer than AiService:StreamIdleTimeout and at most one hour.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);

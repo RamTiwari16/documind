@@ -135,16 +135,20 @@ public class HttpAiChatClientTests
         return response;
     }
 
-    private static HttpAiChatClient Client(
-        FakeHandler handler, TimeSpan? idle = null) => new(
-        new HttpClient(handler) { BaseAddress = new Uri("http://ai-service.invalid:8000/"), Timeout = Timeout.InfiniteTimeSpan },
-        Options.Create(new AiServiceOptions
+    private static HttpAiChatClient Client(FakeHandler handler, TimeSpan? idle = null, Action<AiServiceOptions>? configure = null)
+    {
+        var settings = new AiServiceOptions
         {
             BaseUrl = "http://ai-service.invalid:8000",
             InternalApiKey = Key,
             StreamIdleTimeout = idle ?? TimeSpan.FromSeconds(30),
-        }),
-        NullLogger<HttpAiChatClient>.Instance);
+        };
+        configure?.Invoke(settings);
+        return new HttpAiChatClient(
+            new HttpClient(handler) { BaseAddress = new Uri("http://ai-service.invalid:8000/"), Timeout = Timeout.InfiniteTimeSpan },
+            Options.Create(settings),
+            NullLogger<HttpAiChatClient>.Instance);
+    }
 
     private static async Task<List<AiChatEvent>> ReadAllAsync(HttpAiChatClient client, CancellationToken cancellationToken = default)
     {
@@ -450,5 +454,170 @@ public class HttpAiChatClientTests
         });
 
         await Should.ThrowAsync<OperationCanceledException>(() => ReadAllAsync(Client(handler), cancel.Token));
+    }
+
+    // --- volume limits: a service that does not stop -------------------------------------------------------------------------
+
+    /// <summary>A body that starts with the given text and then never ends: it serves 'a' for ever, and counts what it served.</summary>
+    private sealed class EndlessStream(string prefix) : Stream
+    {
+        private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
+        private int _prefixSent;
+
+        public long BytesServed { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var count = Math.Min(buffer.Length, 4096);
+            var fromPrefix = Math.Min(count, _prefix.Length - _prefixSent);
+            _prefix.AsMemory(_prefixSent, fromPrefix).CopyTo(buffer);
+            _prefixSent += fromPrefix;
+            buffer.Span[fromPrefix..count].Fill((byte)'a');
+            BytesServed += count;
+            return ValueTask.FromResult(count);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public async Task One_endless_line_without_a_line_break_is_cut_at_the_byte_limit_and_the_response_is_closed()
+    {
+        var body = new EndlessStream("event: token\ndata: {\"text\":\"");
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(body)));
+        var client = Client(handler, configure: options => options.MaxStreamBytes = 64 * 1024);
+
+        var failure = await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(client)).WaitAsync(TimeSpan.FromSeconds(20));
+
+        failure.Message.ShouldContain("65536");
+        body.BytesServed.ShouldBeLessThan(4 * 64 * 1024); // memory stayed bounded: nowhere near the 300 MB a client could be fed
+        body.Disposed.ShouldBeTrue(); // the upstream call is closed
+    }
+
+    [Fact]
+    public async Task A_stream_within_the_byte_limit_is_read_in_full()
+    {
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, Token, Done)), configure: options => options.MaxStreamBytes = 1024));
+
+        events.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task More_empty_token_events_than_the_limit_are_a_protocol_failure_and_stop_at_the_limit()
+    {
+        var empty = Frame("token", """{"text":""}""");
+        var body = new PiecesStream(Whole(Meta, string.Concat(Enumerable.Repeat(empty, 500))));
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(body)));
+        var received = new List<AiChatEvent>();
+
+        await Should.ThrowAsync<AiChatProtocolException>(async () =>
+        {
+            await foreach (var chatEvent in Client(handler, configure: options => options.MaxEvents = 100).StreamAsync(Request(), CancellationToken.None))
+            {
+                received.Add(chatEvent);
+            }
+        });
+
+        received.Count.ShouldBe(100); // the 101st event is the one that was refused
+        body.Disposed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Events_that_are_skipped_count_towards_the_limit_too()
+    {
+        var unknown = "event: surprise\ndata: 1\n\n";
+        var handler = Serving(Whole(string.Concat(Enumerable.Repeat(unknown, 50))));
+
+        await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(Client(handler, configure: options => options.MaxEvents = 10)));
+    }
+
+    [Fact]
+    public async Task A_stream_that_never_pauses_still_ends_at_the_turn_deadline_as_a_protocol_failure()
+    {
+        // An event every 100 ms keeps the idle timer (400 ms) quiet for ever; only the deadline (800 ms) can end it.
+        var pieces = Enumerable.Range(0, 200).Select(_ => Encoding.UTF8.GetBytes(Token)).Prepend(Encoding.UTF8.GetBytes(Meta));
+        var body = new PiecesStream(pieces, delayBeforeEachPiece: TimeSpan.FromMilliseconds(100));
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(body)));
+        var client = Client(handler, TimeSpan.FromMilliseconds(400), options => options.MaxTurnDuration = TimeSpan.FromMilliseconds(800));
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        var failure = await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(client)).WaitAsync(TimeSpan.FromSeconds(15));
+
+        started.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(10)); // not the 20 seconds the stream would have taken
+        failure.Message.ShouldContain("longer");
+        body.Disposed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Silence_is_still_an_unavailable_timeout_not_a_protocol_failure_when_the_deadline_is_far_away()
+    {
+        var handler = new FakeHandler((_, _) => Task.FromResult(Stream(new PiecesStream(Whole(Meta), atEnd: token => Task.Delay(Timeout.Infinite, token)))));
+        var client = Client(handler, TimeSpan.FromMilliseconds(300), options => options.MaxTurnDuration = TimeSpan.FromMinutes(5));
+
+        var failure = await Should.ThrowAsync<AiChatUnavailableException>(() => ReadAllAsync(client)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        failure.IsTimeout.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_citation_with_a_file_name_longer_than_260_characters_is_a_protocol_failure()
+    {
+        var name = new string('n', 261);
+        var citations = Frame("citations", $$"""{"citations":[{"n":1,"documentId":"3f2c0c3a-0000-4000-8000-000000000001","fileName":"{{name}}","page":1}]}""");
+
+        var failure = await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(Client(Serving(Whole(Meta, citations)))));
+
+        failure.Message.ShouldNotContain(name);
+    }
+
+    [Fact]
+    public async Task A_citation_with_an_empty_file_name_is_a_protocol_failure()
+    {
+        var citations = Frame("citations", """{"citations":[{"n":1,"documentId":"3f2c0c3a-0000-4000-8000-000000000001","fileName":"","page":1}]}""");
+
+        await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(Client(Serving(Whole(Meta, citations)))));
+    }
+
+    [Fact]
+    public async Task A_citation_with_a_file_name_of_exactly_260_characters_is_accepted()
+    {
+        var name = new string('n', 260);
+        var citations = Frame("citations", $$"""{"citations":[{"n":1,"documentId":"3f2c0c3a-0000-4000-8000-000000000001","fileName":"{{name}}","page":1}]}""");
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, citations, Done))));
+
+        events.OfType<AiCitationsEvent>().Single().Citations.Single().FileName.ShouldBe(name);
     }
 }

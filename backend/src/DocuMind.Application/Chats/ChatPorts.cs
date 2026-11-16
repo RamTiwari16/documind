@@ -17,6 +17,12 @@ public interface IAiChatClient
     IAsyncEnumerable<AiChatEvent> StreamAsync(AiChatRequest request, CancellationToken cancellationToken);
 }
 
+public interface IChatSettings
+{
+    /// <summary>The most chats one user may have at once (<c>Chats:MaxPerUser</c>).</summary>
+    int MaxChatsPerUser { get; }
+}
+
 /// <summary>The AI service could not be reached, answered with an error status, ran into a timeout, or the stream was cut.</summary>
 public sealed class AiChatUnavailableException : Exception
 {

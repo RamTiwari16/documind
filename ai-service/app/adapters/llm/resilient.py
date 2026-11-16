@@ -9,6 +9,8 @@ Rules, all about *when* a failure may be retried:
 * After the first token nothing is retried or switched: the consumer has already seen text, so a
   second model would splice a different answer into the first. The error is raised as it is.
 * A safety block is an answer, not an outage: it is never retried and never sent to the fallback.
+* The follow-up rewrite (task `rewrite`) is optional work: one attempt on the primary model with a
+  short timeout, no retries, no fallback. If it fails the caller uses the user's own words.
 * If every provider failed, the error is `LlmTimeoutError` when all of them timed out, otherwise
   `LlmUnavailableError`; nothing from a provider's message is passed on.
 
@@ -61,8 +63,12 @@ class ResilientLlmClient:
         backoff_cap_seconds: float = 8.0,
         primary_timeout_seconds: float = 30.0,
         fallback_timeout_seconds: float = 120.0,
+        rewrite_timeout_seconds: float = 10.0,
         sleep: Sleep = asyncio.sleep,
     ) -> None:
+        self._rewrite_provider = (
+            _Provider(primary, False, 1, rewrite_timeout_seconds) if primary else None
+        )
         self._providers = [
             *(
                 [_Provider(primary, False, 1 + max(0, max_retries), primary_timeout_seconds)]
@@ -84,7 +90,14 @@ class ResilientLlmClient:
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmEvent, None]:
         errors: list[LlmError] = []
-        for provider in self._providers:
+        # A follow-up rewrite is optional: one quick attempt on the primary model, no retries and
+        # no local fallback, so it can cost the turn only `rewrite_timeout_seconds`.
+        providers = (
+            [self._rewrite_provider]
+            if request.task == "rewrite" and self._rewrite_provider
+            else self._providers
+        )
+        for provider in providers:
             for attempt in range(provider.attempts):
                 started = False
                 try:

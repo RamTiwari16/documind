@@ -142,6 +142,8 @@ permissive HPND-style licence).
 | cffi / pycparser | 2.1.1 / 3.12 | MIT / BSD-3-Clause | runtime (via cryptography) |
 | pyasn1 / pyasn1-modules | 0.6.5 / 0.4.2 | BSD-2-Clause / BSD | runtime (via google-auth) |
 | respx | 0.23.1 | BSD-3-Clause | dev |
+| markdown-it-py | 4.3.0 | MIT | dev (pinned in the dev group in M3: the output filter's tests ask a CommonMark parser whether the filtered text still renders a link or image; it was already locked as a transitive of the `embeddings` extra) |
+| mdurl | 0.1.2 | MIT | dev (via markdown-it-py) |
 
 .NET: M3 added no NuGet package (SSE is read with `System.Net.ServerSentEvents`, part of the .NET 10 shared framework).
 

@@ -117,14 +117,15 @@ public class ChatEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
     // --- C11: chats are private --------------------------------------------------------------------------------------------
 
     [SqlServerFact]
-    public async Task Creating_a_chat_returns_201_with_its_location_and_the_default_title()
+    public async Task Creating_a_chat_returns_201_with_the_chat_and_no_location_because_no_route_reads_a_single_chat()
     {
         var response = await Client.PostAsync("/api/chats", new { }, _world.Viewer.Token);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Created);
         var chat = await ApiClient.ReadAsync<ChatSummary>(response);
-        response.Headers.Location!.ToString().ShouldBe($"/api/chats/{chat.Id}");
+        response.Headers.Location.ShouldBeNull();
         chat.Title.ShouldBe("New chat");
+        chat.Id.ShouldNotBe(Guid.Empty);
     }
 
     [SqlServerFact]
@@ -499,7 +500,7 @@ public class ChatEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
     }
 
     [SqlServerFact]
-    public async Task A_cited_document_that_does_not_exist_is_blocked_the_same_way()
+    public async Task A_cited_document_that_does_not_exist_blocks_the_answer_and_is_audited_as_a_failure()
     {
         var chat = await CreateChatAsync(_world.Viewer.Token);
         Ai.Reset();
@@ -510,7 +511,7 @@ public class ChatEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
         var events = await Sse.ReadAllAsync(response);
 
         Sse.Names(events).ShouldBe("meta,token,error");
-        await WaitForAuditAsync(chat, AuditActions.ChatPermissionLeakBlocked);
+        await WaitForAuditAsync(chat, AuditActions.ChatMessageFailed);
     }
 
     [SqlServerFact]

@@ -9,7 +9,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DocuMind.Application.Chats;
 
-public sealed class CreateChatCommandHandler(ICurrentUser currentUser, IAppDbContext db, IClock clock)
+/// <summary>
+/// A user may keep at most <see cref="IChatSettings.MaxChatsPerUser"/> chats, so a signed-in user cannot fill the table by looping
+/// this call. At the limit the answer is a 409 and nothing is deleted. Two creations that race can overshoot by a chat or two: the
+/// limit protects the table from bloat, it is not a quota that must be exact.
+/// </summary>
+public sealed class CreateChatCommandHandler(ICurrentUser currentUser, IAppDbContext db, IClock clock, IChatSettings settings)
     : ICommandHandler<CreateChatCommand, ChatSummary>
 {
     public async Task<Result<ChatSummary>> Handle(CreateChatCommand command, CancellationToken cancellationToken)
@@ -17,6 +22,11 @@ public sealed class CreateChatCommandHandler(ICurrentUser currentUser, IAppDbCon
         if (!currentUser.TryGetActor(out var userId, out _))
         {
             return Result.Failure<ChatSummary>(CommonErrors.NotSignedIn);
+        }
+
+        if (await db.Chats.CountAsync(c => c.UserId == userId, cancellationToken) >= settings.MaxChatsPerUser)
+        {
+            return Result.Failure<ChatSummary>(ChatErrors.LimitReached);
         }
 
         var chat = Chat.Create(userId, command.Title, clock.UtcNow);

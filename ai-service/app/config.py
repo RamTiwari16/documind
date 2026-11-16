@@ -13,6 +13,10 @@ _COMMON = SettingsConfigDict(
 )
 
 
+CONTEXT_HEADROOM = 1.2  # the token estimate is rough: Ollama's window must beat the budget by 20%
+EMBED_AND_SEARCH_ALLOWANCE_SECONDS = 5.0  # embedding the question and one Qdrant search
+
+
 class Settings(BaseSettings):
     """Configuration of the AI service (the HTTP container). Every field must also appear in
     `.env.example`.
@@ -41,13 +45,17 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=2, ge=0, le=2)
     llm_backoff_base_seconds: float = Field(default=1.0, ge=0.0)
     llm_backoff_cap_seconds: float = Field(default=8.0, ge=0.0)
+    # The follow-up rewrite is optional, so it gets one quick attempt on the primary model only (no
+    # retries, no Ollama): a slow rewrite must not eat the time the answer needs.
+    llm_rewrite_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
 
     # Ollama: the offline model and the fallback when Gemini fails. No model = no fallback.
     ollama_url: str = "http://localhost:11434"
     ollama_model: str | None = Field(default=None, min_length=1)
     ollama_timeout_seconds: float = Field(default=120.0, gt=0.0)
-    # Ollama drops the OLDEST tokens of a prompt longer than this, which is the system prompt.
-    ollama_num_ctx: int = Field(default=8192, ge=2048, le=131072)
+    # Ollama drops the OLDEST tokens of a prompt longer than this, which is the system prompt. The
+    # default fits the default token budget below with room to spare (checked at start-up).
+    ollama_num_ctx: int = Field(default=12288, ge=2048, le=131072)
 
     # --- Retrieval (spec component 2) ---
     retrieval_top_k: int = Field(default=6, ge=1, le=20)
@@ -90,7 +98,48 @@ class Settings(BaseSettings):
             )
         if self.llm_backoff_cap_seconds < self.llm_backoff_base_seconds:
             raise ValueError("LLM_BACKOFF_CAP_SECONDS must not be below LLM_BACKOFF_BASE_SECONDS")
+        if self.ollama_model and self.ollama_num_ctx < self.budget_total_tokens * CONTEXT_HEADROOM:
+            # Ollama silently drops the oldest tokens, which is the system prompt with the rules.
+            raise ValueError(
+                "OLLAMA_NUM_CTX must be at least "
+                f"{CONTEXT_HEADROOM} times the sum of the BUDGET_* settings "
+                f"({self.budget_total_tokens} tokens)"
+            )
         return self
+
+    @property
+    def budget_total_tokens(self) -> int:
+        return (
+            self.budget_system_tokens
+            + self.budget_user_context_tokens
+            + self.budget_memories_tokens
+            + self.budget_history_tokens
+            + self.budget_documents_tokens
+            + self.budget_answer_tokens
+        )
+
+    @property
+    def worst_case_first_token_seconds(self) -> float:
+        """The longest the service can stay silent before its first SSE event (`meta`), when every
+        model call takes as long as it is allowed to: the rewrite, the embedding and search
+        (allowance), then the answer on the primary model (attempts, backoff) and on the fallback.
+        The .NET relay's idle timeout must be longer than this (ADR-010)."""
+        has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
+        primary_timeout = self.llm_timeout_seconds if has_gemini else self.ollama_timeout_seconds
+        attempts = 1 + self.llm_max_retries if (has_gemini or self.ollama_model) else 0
+        backoff = sum(
+            min(self.llm_backoff_cap_seconds, self.llm_backoff_base_seconds * 2.0**attempt)
+            for attempt in range(max(0, attempts - 1))
+        )
+        fallback = self.ollama_timeout_seconds if has_gemini and self.ollama_model else 0.0
+        rewrite = self.llm_rewrite_timeout_seconds
+        return (
+            rewrite
+            + EMBED_AND_SEARCH_ALLOWANCE_SECONDS
+            + attempts * primary_timeout
+            + backoff
+            + fallback
+        )
 
 
 class WorkerSettings(BaseSettings):

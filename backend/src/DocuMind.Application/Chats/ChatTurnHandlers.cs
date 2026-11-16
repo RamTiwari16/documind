@@ -46,9 +46,10 @@ public sealed class StartChatTurnCommandHandler(
         }
 
         var question = command.Content.Trim();
-        var allowedFolders = (await readableFolders.GetReadableFolderIdsAsync(userId, role, cancellationToken))
-            .Take(ChatLimits.MaxAllowedFolders)
-            .ToList();
+        // In a fixed order, so the same user always gets the same first folders when they can read more than the AI service takes.
+        var readable = (await readableFolders.GetReadableFolderIdsAsync(userId, role, cancellationToken)).Order().ToList();
+        var allowedFoldersTruncated = readable.Count > ChatLimits.MaxAllowedFolders;
+        var allowedFolders = readable.Take(ChatLimits.MaxAllowedFolders).ToList();
 
         // The newest messages of this chat only, then oldest first. Read BEFORE the new question is added.
         var recent = await db.ChatMessages
@@ -83,7 +84,7 @@ public sealed class StartChatTurnCommandHandler(
                 recent.Select(m => new AiChatHistoryMessage(m.Role == ChatRole.User ? "user" : "assistant", m.Content)).ToList()),
             ContextToken: null);
 
-        return new ChatTurn(chat.Id, userMessage.Id, now, request);
+        return new ChatTurn(chat.Id, now, request, allowedFoldersTruncated);
     }
 }
 
@@ -94,6 +95,8 @@ public sealed class StartChatTurnCommandHandler(
 public sealed class CompleteChatTurnCommandHandler(ICurrentUser currentUser, IAppDbContext db, IAuditTrail audit, IClock clock)
     : ICommandHandler<CompleteChatTurnCommand, CompletedChatTurn>
 {
+    private const int MaxBlockedIds = 10;
+
     public async Task<Result<CompletedChatTurn>> Handle(CompleteChatTurnCommand command, CancellationToken cancellationToken)
     {
         if (!currentUser.TryGetActor(out var userId, out _))
@@ -128,7 +131,9 @@ public sealed class CompleteChatTurnCommandHandler(ICurrentUser currentUser, IAp
 
         var sources = command.Citations.Select(c => c.DocumentId).Distinct().ToList();
         var (action, outcome) = Classify(command.Outcome);
-        var details = $"chat={command.ChatId};sources={sources.Count}" + (command.ErrorCode is null ? string.Empty : $";error={command.ErrorCode}");
+        var details = $"chat={command.ChatId};sources={sources.Count}"
+            + (command.ErrorCode is null ? string.Empty : $";error={command.ErrorCode}")
+            + (command.BlockedDocumentIds is { Count: > 0 } blocked ? $";blocked={string.Join(',', blocked.Take(MaxBlockedIds))}" : string.Empty);
         audit.Record(new AuditEntry(
             action,
             outcome,

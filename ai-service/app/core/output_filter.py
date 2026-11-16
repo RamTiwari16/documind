@@ -390,7 +390,11 @@ class OutputFilter:
             if is_citation and not image:
                 return plain  # "[1][2]" is two citations, not a reference link
             return _Bracket("link", after + ref - i, label, True)
-        if following == ":" and line_start and not image:
+        # A definition wherever markdown can start one. A citation label is the case that matters:
+        # "[1]: //host/x" after a quote or list marker ("> ", "- ", "1. ") is still a definition to
+        # a CommonMark renderer, and a later "[1]" or "![1]" then links to it. Other labels are
+        # caught by `_match_closing_bracket` ("]:" gets a space).
+        if following == ":" and not image and (line_start or is_citation):
             return _Bracket("refdef", after + 1 - i, label)
         return plain
 

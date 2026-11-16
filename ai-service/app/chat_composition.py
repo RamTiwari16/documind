@@ -55,10 +55,30 @@ def build_chat_config(settings: Settings) -> ChatConfig:
 class ChatRuntime:
     orchestrator: ChatOrchestrator
     closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    warm_up: asyncio.Task[None] | None = None
 
     async def aclose(self) -> None:
+        if self.warm_up is not None and not self.warm_up.done():
+            self.warm_up.cancel()
         for close in self.closers:
             await close()
+
+
+async def warm_up_embedder(embedder: EmbeddingModel) -> None:
+    """Loads the embedding model in the background, best effort.
+
+    The model is downloaded by the ingestion worker into a volume this service reads (offline), so
+    on a fresh `docker compose up` it may not be there yet. Failing to start for that would restart
+    the container in a loop; instead the service is up at once (`/health` answers), the first
+    question that needs the model fails as `internal_error`, and the next one finds it. Nothing
+    caches a failure: every question retries the load."""
+    try:
+        await asyncio.to_thread(lambda: embedder.dimension)
+    except Exception as exc:
+        logger.warning(
+            "the embedding model is not available yet (%s): questions fail until it is",
+            type(exc).__name__,
+        )
 
 
 def build_llm(settings: Settings, closers: list[Callable[[], Awaitable[None]]]) -> LlmClient:
@@ -98,14 +118,13 @@ def build_llm(settings: Settings, closers: list[Callable[[], Awaitable[None]]]) 
             settings.llm_timeout_seconds if gemini else settings.ollama_timeout_seconds
         ),
         fallback_timeout_seconds=settings.ollama_timeout_seconds,
+        rewrite_timeout_seconds=settings.llm_rewrite_timeout_seconds,
     )
 
 
 async def build_chat_runtime(settings: Settings) -> ChatRuntime:
     closers: list[Callable[[], Awaitable[None]]] = []
     embedder = build_embedder(settings)
-    # Loads the model now: a missing library or model fails start-up, not the first question.
-    await asyncio.to_thread(lambda: embedder.dimension)
 
     qdrant = AsyncQdrantClient(
         url=settings.qdrant_url,
@@ -118,4 +137,6 @@ async def build_chat_runtime(settings: Settings) -> ChatRuntime:
         llm=build_llm(settings, closers),
         config=build_chat_config(settings),
     )
-    return ChatRuntime(orchestrator, closers)
+    return ChatRuntime(
+        orchestrator, closers, warm_up=asyncio.create_task(warm_up_embedder(embedder))
+    )

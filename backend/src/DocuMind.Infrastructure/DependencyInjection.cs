@@ -85,16 +85,19 @@ public static class DependencyInjection
 
     /// <summary>
     /// Chat (ADR-010, ADR-011). The AI client is a plain typed HttpClient: NO retry, circuit-breaker or total-timeout handler, because
-    /// a retry after streaming has started would repeat words the user has already read. Only the connection attempt and the silence
-    /// between events are bounded (see <see cref="AiServiceOptions"/>).
+    /// a retry after streaming has started would repeat words the user has already read. The connection attempt, the silence between
+    /// events and the size, event count and duration of one turn are bounded by the client itself (see <see cref="AiServiceOptions"/>).
     /// </summary>
     private static void AddChat(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IValidateOptions<AiServiceOptions>, AiServiceOptionsValidator>();
         services.AddOptions<AiServiceOptions>().Bind(configuration.GetSection(AiServiceOptions.SectionName)).ValidateOnStart();
 
+        services.AddSingleton<IValidateOptions<ChatOptions>, ChatOptionsValidator>();
+        services.AddOptions<ChatOptions>().Bind(configuration.GetSection(ChatOptions.SectionName)).ValidateOnStart();
+        services.AddSingleton<IChatSettings, ChatSettings>();
+
         services.AddScoped<IDocumentCatalog, DocumentCatalog>();
-        services.AddScoped<ChatStreamProcessor>();
         services
             .AddHttpClient<IAiChatClient, HttpAiChatClient>((provider, client) =>
             {

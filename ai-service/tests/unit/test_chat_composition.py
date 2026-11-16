@@ -1,5 +1,6 @@
 """Wiring of the chat turn for the HTTP container (no network: nothing is called)."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import ClassVar
 
@@ -16,6 +17,7 @@ from app.chat_composition import (
     build_chat_runtime,
     build_embedder,
     build_llm,
+    warm_up_embedder,
 )
 from app.config import Settings
 from app.main import create_app
@@ -174,3 +176,54 @@ def test_a_service_given_to_the_app_is_used_and_nothing_is_built(
 
     with TestClient(app):
         assert app.state.chat_service is service
+
+
+class FlakyEmbedder:
+    """Fails to load the model the first `failures` times: a cold start before the download."""
+
+    model_name = "flaky"
+
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.loads = 0
+
+    @property
+    def dimension(self) -> int:
+        self.loads += 1
+        if self.loads <= self.failures:
+            raise OSError("model files are not there yet")
+        return 384
+
+
+async def test_a_missing_embedding_model_does_not_stop_the_service_from_starting(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    embedder = FlakyEmbedder(failures=1)
+
+    await warm_up_embedder(embedder)  # type: ignore[arg-type]
+
+    assert embedder.loads == 1
+    assert any("not available yet (OSError)" in record.getMessage() for record in caplog.records)
+    assert "model files" not in caplog.text  # only the type of the error is logged
+
+
+async def test_a_failed_warm_up_is_not_cached_so_the_next_load_can_succeed() -> None:
+    embedder = FlakyEmbedder(failures=1)
+
+    await warm_up_embedder(embedder)  # type: ignore[arg-type]
+
+    assert embedder.dimension == 384
+
+
+async def test_the_runtime_starts_the_warm_up_in_the_background_and_cancels_it_on_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    StubQdrant.instances = []
+    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+
+    runtime = await build_chat_runtime(make_settings(embedding_backend="fake"))
+
+    assert runtime.warm_up is not None
+    await runtime.aclose()
+    await asyncio.sleep(0)
+    assert runtime.warm_up.done()

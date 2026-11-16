@@ -8,7 +8,11 @@ only add noise for the model. What is untrusted is neutralised *before* it reach
 (`neutralize.py`): chunk text, file names, the user's strings and the conversation.
 
 Each request gets its own random canary (rule 4 of the system prompt). If the model ever prints it
-the answer is blocked: it can only have come from the system prompt.
+the answer is blocked: it can only have come from the system prompt. What this covers is narrow: a
+model that repeats the system prompt *with* the canary line. A model that paraphrases the rules, or
+repeats them without that line, is not caught by it. The rules are not secret (they are in this
+repository); the canary is a tripwire for "the model is dumping its prompt", not a confidentiality
+control.
 """
 
 import secrets

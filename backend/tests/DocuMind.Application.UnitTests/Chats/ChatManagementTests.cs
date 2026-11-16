@@ -18,8 +18,7 @@ public class ChatManagementTests
     [Fact]
     public async Task A_new_chat_belongs_to_the_caller_and_is_called_New_chat_until_the_first_question()
     {
-        var result = await new CreateChatCommandHandler(_w.CurrentUser, _w.Db.Context, _w.Clock)
-            .Handle(new CreateChatCommand(null), CancellationToken.None);
+        var result = await _w.Create().Handle(new CreateChatCommand(null), CancellationToken.None);
 
         var chat = _w.Db.Chats.ShouldHaveSingleItem();
         chat.UserId.ShouldBe(_w.UserId);
@@ -31,10 +30,64 @@ public class ChatManagementTests
     [Fact]
     public async Task A_chat_can_be_created_with_a_title()
     {
-        var result = await new CreateChatCommandHandler(_w.CurrentUser, _w.Db.Context, _w.Clock)
-            .Handle(new CreateChatCommand("Leave policy"), CancellationToken.None);
+        var result = await _w.Create().Handle(new CreateChatCommand("Leave policy"), CancellationToken.None);
 
         result.Value.Title.ShouldBe("Leave policy");
+    }
+
+    [Fact]
+    public async Task At_the_limit_a_new_chat_is_a_conflict_nothing_is_created_and_nothing_is_deleted()
+    {
+        _w.MaxChatsPerUser = 3;
+        var existing = new[] { _w.AddChat(), _w.AddChat(), _w.AddChat() };
+
+        var result = await _w.Create().Handle(new CreateChatCommand("one too many"), CancellationToken.None);
+
+        result.Error.ShouldBe(ChatErrors.LimitReached);
+        result.Error.Type.ShouldBe(ErrorType.Conflict);
+        result.Error.Code.ShouldBe("Chat.LimitReached");
+        _w.Db.Chats.ShouldBe(existing, ignoreOrder: true); // no chat was added, and none was removed to make room
+        _w.Db.SaveCalls.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Just_below_the_limit_a_chat_can_still_be_created()
+    {
+        _w.MaxChatsPerUser = 3;
+        _w.AddChat();
+        _w.AddChat();
+
+        var result = await _w.Create().Handle(new CreateChatCommand(null), CancellationToken.None);
+
+        result.IsSuccess.ShouldBeTrue();
+        _w.Db.Chats.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task Only_my_own_chats_count_towards_my_limit()
+    {
+        _w.MaxChatsPerUser = 2;
+        _w.AddChat(owner: Guid.NewGuid());
+        _w.AddChat(owner: Guid.NewGuid());
+        _w.AddChat(owner: Guid.NewGuid());
+        _w.AddChat();
+
+        var result = await _w.Create().Handle(new CreateChatCommand(null), CancellationToken.None);
+
+        result.IsSuccess.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Deleting_a_chat_makes_room_for_a_new_one()
+    {
+        _w.MaxChatsPerUser = 1;
+        var chat = _w.AddChat();
+        (await _w.Create().Handle(new CreateChatCommand(null), CancellationToken.None)).Error.ShouldBe(ChatErrors.LimitReached);
+
+        await Delete(_w, chat.Id);
+        var again = await _w.Create().Handle(new CreateChatCommand(null), CancellationToken.None);
+
+        again.IsSuccess.ShouldBeTrue();
     }
 
     // --- list ------------------------------------------------------------------------------------------------------------
@@ -219,7 +272,6 @@ public class ChatManagementTests
         (await List(anonymous)).Error.ShouldBe(CommonErrors.NotSignedIn);
         (await Messages(anonymous, Guid.NewGuid())).Error.ShouldBe(CommonErrors.NotSignedIn);
         (await Delete(anonymous, Guid.NewGuid())).Error.ShouldBe(CommonErrors.NotSignedIn);
-        (await new CreateChatCommandHandler(anonymous.CurrentUser, anonymous.Db.Context, anonymous.Clock)
-            .Handle(new CreateChatCommand(null), CancellationToken.None)).Error.ShouldBe(CommonErrors.NotSignedIn);
+        (await anonymous.Create().Handle(new CreateChatCommand(null), CancellationToken.None)).Error.ShouldBe(CommonErrors.NotSignedIn);
     }
 }

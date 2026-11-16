@@ -128,3 +128,23 @@ def test_a_single_line_value_is_cut_to_its_length() -> None:
 
 def test_a_single_line_value_has_no_tags() -> None:
     assert "<" not in single_line("<b>Asha</b>", 50)
+
+
+def test_joiners_inside_a_hindi_word_are_kept_for_text_shown_to_the_model() -> None:
+    word = "क" + chr(0x094D) + chr(0x200D) + "ष"  # a conjunct written with a zero width joiner
+    non_joined = "क" + chr(0x094D) + chr(0x200C) + "ष"
+
+    assert neutralize_text(word) == word
+    assert neutralize_text(non_joined) == non_joined
+
+
+def test_joiners_between_other_characters_are_still_removed() -> None:
+    assert neutralize_text("ab" + chr(0x200D) + "cd") == "abcd"
+    assert neutralize_text("क" + chr(0x200D) + " x") == "क x"
+    assert neutralize_text(chr(0x200D) + "क") == "क"
+
+
+def test_the_model_s_own_output_never_keeps_a_joiner() -> None:
+    word = "क" + chr(0x094D) + chr(0x200D) + "ष"
+
+    assert chr(0x200D) not in strip_invisible(word)

@@ -4,8 +4,9 @@ The first question of a chat has no history, so it is never sent to a model for 
 history the small model is asked once, with temperature 0. Its answer is used only as the *search
 query* and as the question line of the prompt: it can never change which folders are searched
 (those come from the caller), and anything odd about it (empty, several lines, far longer than the
-question) makes the turn fall back to the user's own words. A failed rewrite is not a failed
-turn.
+question, or an injection pattern the question did not have) makes the turn fall back to the
+user's own words, and the last two set the `rewrite_injection_suspected` flag. A failed rewrite is
+not a failed turn.
 """
 
 import logging
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 
 from app.adapters.llm.base import LlmClient, LlmError, LlmMessage, LlmRequest
 from app.core.chat_models import HistoryMessage
+from app.core.injection import scan as scan_for_injection
 from app.core.neutralize import strip_invisible
 from app.core.prompt_builder import PromptBuilder
 
@@ -34,6 +36,20 @@ class RewriteOutcome:
     rewritten: bool
     tokens_in: int | None = None
     tokens_out: int | None = None
+    suspected: bool = False  # the rewrite looked like an attack or a runaway: it was not used
+
+
+def is_runaway(rewritten: str, original: str) -> bool:
+    """A rewrite is the question made standalone: a few words longer, not an essay."""
+    return len(rewritten) > 2 * len(original) + 100
+
+
+def is_suspicious(rewritten: str, original: str) -> bool:
+    """The model's rewrite carries an injection pattern the user's own question did not, or is far
+    longer than the question: the history (or a document quoted in it) put words in its mouth."""
+    return is_runaway(rewritten, original) or (
+        bool(scan_for_injection(rewritten)) and not scan_for_injection(original)
+    )
 
 
 def needs_rewrite(history: Sequence[HistoryMessage]) -> bool:
@@ -75,6 +91,14 @@ async def rewrite_question(
         )
         return RewriteOutcome(question, rewritten=False)
     rewritten = parse_rewrite(completion.text, question)
+    if is_suspicious(rewritten, question):
+        return RewriteOutcome(
+            question,
+            rewritten=False,
+            tokens_in=completion.tokens_in,
+            tokens_out=completion.tokens_out,
+            suspected=True,
+        )
     return RewriteOutcome(
         rewritten,
         rewritten=rewritten != question,

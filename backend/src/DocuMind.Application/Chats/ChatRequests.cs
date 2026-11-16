@@ -51,6 +51,7 @@ public sealed record StartChatTurnCommand(Guid ChatId, string Content);
 /// <param name="StartedAt">When the turn began, for the latency in the audit row.</param>
 /// <param name="AnswerText">What the assistant message says: the streamed text, or the fixed fallback when the stream broke.</param>
 /// <param name="ErrorCode">Why the turn failed or was blocked; one of the codes of <see cref="AiChatErrorCodes"/> (sanitised).</param>
+/// <param name="BlockedDocumentIds">The cited documents that were missing or unreadable, for the audit row (ids only, never names).</param>
 [RequiresAuthentication]
 public sealed record CompleteChatTurnCommand(
     Guid ChatId,
@@ -65,7 +66,8 @@ public sealed record CompleteChatTurnCommand(
     int? TokensOut,
     bool FallbackUsed,
     IReadOnlyList<string> GuardrailFlags,
-    string? ErrorCode);
+    string? ErrorCode,
+    IReadOnlyList<Guid>? BlockedDocumentIds = null);
 
 /// <summary>The one request of the streaming use case: ask a question in a chat and get the answer as events.</summary>
 [RequiresAuthentication]
@@ -95,7 +97,9 @@ public enum ChatTurnOutcome
 public sealed record CompletedChatTurn(Guid? MessageId);
 
 /// <summary>What <see cref="StartChatTurnCommand"/> hands to the AI call.</summary>
-public sealed record ChatTurn(Guid ChatId, Guid UserMessageId, DateTimeOffset StartedAt, AiChatRequest Request);
+/// <param name="AllowedFoldersTruncated">The caller can read more folders than <see cref="ChatLimits.MaxAllowedFolders"/>, so the answer
+/// could only draw on the first ones; the audit row says so (a user who finds documents "missing" has the explanation).</param>
+public sealed record ChatTurn(Guid ChatId, DateTimeOffset StartedAt, AiChatRequest Request, bool AllowedFoldersTruncated);
 
 /// <summary>Limits of the chat that the AI service's contract (and a sane server) impose.</summary>
 public static class ChatLimits

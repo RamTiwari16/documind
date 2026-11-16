@@ -180,6 +180,15 @@ async def test_hitting_the_output_limit_is_reported_as_truncated() -> None:
     assert events[-1] == Usage(5, 7, True)
 
 
+async def test_a_reply_stopped_for_quoting_a_source_is_a_cut_short_answer_not_a_refusal() -> None:
+    models = StubModels([piece("As the circular says: ", finish=types.FinishReason.RECITATION)])
+
+    events = await events_of(client_with(models))
+
+    assert events[0] == TextDelta("As the circular says: ")
+    assert events[-1] == Usage(None, None, True)
+
+
 async def test_chunks_without_text_are_skipped() -> None:
     models = StubModels([piece(usage=(4, None, None)), piece("hi")])
 
@@ -194,7 +203,6 @@ async def test_chunks_without_text_are_skipped() -> None:
         piece(block=types.BlockedReason.SAFETY),
         piece(block=types.BlockedReason.PROHIBITED_CONTENT),
         piece("partial", finish=types.FinishReason.SAFETY),
-        piece(finish=types.FinishReason.RECITATION),
         piece(finish=types.FinishReason.BLOCKLIST),
         piece(finish=types.FinishReason.SPII),
     ],

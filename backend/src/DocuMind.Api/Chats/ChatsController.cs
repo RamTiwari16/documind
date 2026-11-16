@@ -28,7 +28,9 @@ public sealed class ChatsController : ApiControllerBase
         CancellationToken cancellationToken)
     {
         var result = await handler.Handle(new CreateChatCommand(body?.Title), cancellationToken);
-        return result.IsFailure ? ProblemFor(result.Error) : Created($"/api/chats/{result.Value.Id}", result.Value);
+        // 201 with the chat and NO Location header: there is no route that reads a single chat (its messages are at /messages),
+        // so a Location would point at a URL that does not exist.
+        return result.IsFailure ? ProblemFor(result.Error) : StatusCode(StatusCodes.Status201Created, result.Value);
     }
 
     [HttpGet(Name = "ListMyChats")]

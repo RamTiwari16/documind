@@ -12,8 +12,11 @@ namespace DocuMind.Infrastructure.Chats;
 /// <summary>
 /// Calls <c>POST /v1/chat</c> of the AI service and reads its server-sent events (spec 4.2, ADR-010). The call is NOT inside any
 /// retry or total-timeout pipeline: it answers with <c>ResponseHeadersRead</c>, so the first event is available as soon as it is sent,
-/// and a retry after streaming had started would repeat words the user has already read. Only silence is bounded
-/// (<see cref="AiServiceOptions.StreamIdleTimeout"/>), not the length of the answer.
+/// and a retry after streaming had started would repeat words the user has already read. What IS bounded: the silence between
+/// events (<see cref="AiServiceOptions.StreamIdleTimeout"/>) and, so that a stream which never pauses cannot go on for ever, the
+/// bytes (<see cref="AiServiceOptions.MaxStreamBytes"/>), the number of events (<see cref="AiServiceOptions.MaxEvents"/>) and the
+/// duration (<see cref="AiServiceOptions.MaxTurnDuration"/>) of one turn. Passing any of those three is an
+/// <see cref="AiChatProtocolException"/>: the service is not behaving, and the upstream call is closed.
 /// A failure before the first event is an <see cref="AiChatUnavailableException"/>, so the controller can still answer with a 502.
 /// What the logs get is the kind of failure (a status code, an exception type), never text from the question or the answer.
 /// </summary>
@@ -30,13 +33,19 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
 
     public async IAsyncEnumerable<AiChatEvent> StreamAsync(AiChatRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var idleTimeout = options.Value.StreamIdleTimeout;
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var settings = options.Value;
+        var idleTimeout = settings.StreamIdleTimeout;
 
-        using var response = await OpenAsync(request, idle, idleTimeout, cancellationToken);
-        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
+        // Two clocks: the whole turn (however steadily events arrive) and the silence between two events.
+        using var turn = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        turn.CancelAfter(settings.MaxTurnDuration);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(turn.Token);
+
+        using var response = await OpenAsync(request, idle, turn, idleTimeout, cancellationToken);
+        await using var body = new LimitedReadStream(await response.Content.ReadAsStreamAsync(cancellationToken), settings.MaxStreamBytes);
         await using var events = SseParser.Create(body).EnumerateAsync(idle.Token).GetAsyncEnumerator(idle.Token);
 
+        var received = 0;
         while (true)
         {
             AiChatEvent? next;
@@ -49,12 +58,19 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
                 }
 
                 idle.CancelAfter(Timeout.InfiniteTimeSpan);
+
+                // Every event counts, the ones that are skipped and the empty ones too: they must not keep the idle timer alive for ever.
+                if (++received > settings.MaxEvents)
+                {
+                    LogTooMany();
+                    throw new AiChatProtocolException($"The AI service sent more than the {settings.MaxEvents} events one answer may have.");
+                }
+
                 next = Parse(events.Current);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                LogSilent();
-                throw new AiChatUnavailableException("The AI service went silent.", isTimeout: true);
+                throw Silent(turn);
             }
             catch (Exception exception) when (exception is HttpRequestException or IOException)
             {
@@ -69,8 +85,24 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
         }
     }
 
+    /// <summary>
+    /// What a cancellation that the caller did not ask for means: the turn ran past its deadline (a protocol failure: the answer
+    /// service is not behaving) or the service went silent (an unavailable failure with the timeout flag).
+    /// </summary>
+    private Exception Silent(CancellationTokenSource turn)
+    {
+        if (turn.IsCancellationRequested)
+        {
+            LogTooLong();
+            return new AiChatProtocolException("The answer took longer than one turn may.");
+        }
+
+        LogSilent();
+        return new AiChatUnavailableException("The AI service went silent.", isTimeout: true);
+    }
+
     private async Task<HttpResponseMessage> OpenAsync(
-        AiChatRequest request, CancellationTokenSource idle, TimeSpan idleTimeout, CancellationToken cancellationToken)
+        AiChatRequest request, CancellationTokenSource idle, CancellationTokenSource turn, TimeSpan idleTimeout, CancellationToken cancellationToken)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, "v1/chat")
         {
@@ -89,8 +121,7 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            LogSilent();
-            throw new AiChatUnavailableException("The AI service did not answer in time.", isTimeout: true);
+            throw Silent(turn);
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
@@ -127,7 +158,11 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
         _ => null,
     };
 
-    private static bool IsComplete(AiCitation citation) => citation is { FileName: not null, N: > 0 } && citation.DocumentId != Guid.Empty;
+    /// <summary>The longest file name a document can have (Document.MaxFileNameLength is 255; a little room for the path-less ".pdf").</summary>
+    internal const int MaxFileNameLength = 260;
+
+    private static bool IsComplete(AiCitation citation) =>
+        citation is { FileName: { Length: > 0 and <= MaxFileNameLength }, N: > 0 } && citation.DocumentId != Guid.Empty;
 
     /// <summary>Reads one event and checks that every field the contract requires is there (a missing field deserialises as null or 0).</summary>
     private static T Read<T>(SseItem<string> item, Func<T, bool> hasRequiredFields)
@@ -161,4 +196,10 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The stream from the AI service was cut ({Reason}).")]
     private partial void LogCut(string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The AI service sent more events than one answer may have.")]
+    private partial void LogTooMany();
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "An answer from the AI service ran past the longest time one turn may take.")]
+    private partial void LogTooLong();
 }
