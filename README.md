@@ -18,7 +18,7 @@ or personal data.
 
 ```bash
 cp .env.example .env                        # secrets are EMPTY on purpose: fill in every one
-cp ai-service/.env.example ai-service/.env  # add your Gemini key here, and only here
+cp ai-service/.env.example ai-service/.env  # add your Gemini key here, and only here (see "Choose the models" below)
 # generate a strong secret (64 hex chars) for each one:
 uv run python -c "import secrets; print(secrets.token_hex(32))"
 # MSSQL_SA_PASSWORD and MSSQL_APP_PASSWORD must mix upper, lower, digit and symbol, so use 'Aa1!' + 24 hex chars:
@@ -32,6 +32,19 @@ docker compose --profile local-llm up -d --build   # also start Ollama
 ```
 
 The cookie endpoints check the browser's origin against the address you browse, so `http://localhost:4200` and `http://127.0.0.1:4200` both work.
+
+### Choose the models (required before the chat answers)
+
+Model names are configuration only, so there is no default in the code. In `ai-service/.env`:
+
+- With `GEMINI_API_KEY` set, **both** `LLM_MODEL_MAIN` (answers) and `LLM_MODEL_SMALL` (rewrites follow-up questions) must be set,
+  or the AI service refuses to start. Pick names from Google's current list: <https://ai.google.dev/gemini-api/docs/models>.
+- For the Ollama fallback (or Ollama on its own, with no Gemini key) start the `local-llm` profile, run `ollama pull <model>`, and set
+  `OLLAMA_MODEL` to that name. An empty `OLLAMA_MODEL` means no fallback.
+- `RETRIEVAL_SCORE_THRESHOLD` (default 0.78) decides when a chunk counts as relevant. It is a starting value, not a measurement;
+  the evaluation in milestone M7 tunes it.
+- The first question after a fresh `docker compose up` can fail until the ingestion worker has downloaded the embedding model
+  (about 470 MB, once); ask again in a minute.
 
 ### Deploying behind HTTPS (operational requirements)
 

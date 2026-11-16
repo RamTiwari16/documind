@@ -181,7 +181,11 @@ services:
       # M3: the ai-service searches the chunks the worker wrote.
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
       QDRANT_URL: http://qdrant:6333
+      # The Ollama fallback (compose profile `local-llm`); only used when OLLAMA_MODEL is set in ai-service/.env.
+      OLLAMA_URL: http://ollama:11434
       HF_HOME: /models
+      # The worker downloads the embedding model into the (here read-only) volume: this service must only load it, never fetch.
+      HF_HUB_OFFLINE: "1"
     volumes:
       # Read-only: the worker downloads the embedding model into this volume, and a compromised worker must not be able to
       # replace the model the ai-service (which holds the Gemini key) loads. M3 runs the ai-service with the model cached.

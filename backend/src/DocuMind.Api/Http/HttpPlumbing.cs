@@ -6,12 +6,6 @@ using Serilog.Context;
 
 namespace DocuMind.Api.Http;
 
-/// <summary>An area of endpoints. Registered in DI and mapped by Program, so tests can add their own test-only endpoints.</summary>
-public interface IEndpointModule
-{
-    void Map(IEndpointRouteBuilder app);
-}
-
 /// <summary>The caller, read from the validated access token's claims (never from the request body or query).</summary>
 internal sealed class CurrentUser(IHttpContextAccessor accessor) : ICurrentUser
 {

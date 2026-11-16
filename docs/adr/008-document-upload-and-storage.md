@@ -37,7 +37,7 @@ The upload is also the first endpoint that takes a large, untrusted body, and it
    the error code of a failed document (they can act on it). **Only the Admin** sees `injectionFlagged`. The two fields are absent
    from the JSON, not null, for everyone else. A document in a folder you cannot read is `Document.NotFound`, exactly like a document
    that does not exist.
-8. **Upload rate limit** (`RateLimiting:UploadPerMinute`, default 20) is per signed-in user and implemented as an endpoint filter, not
+8. **Upload rate limit** (`RateLimiting:UploadPerMinute`, default 20) is per signed-in user and implemented as a filter on the upload action (an endpoint filter when written, an MVC resource filter since ADR-009), not
    in the global rate-limiter middleware, which runs before authentication and could only key on the address. It is per API process,
    like the login gate (ADR-002).
 9. **Parsing untrusted PDFs** happens only in the worker (a non-root container, read-only files, all capabilities dropped, no inbound

@@ -1,3 +1,4 @@
+using DocuMind.Api.Chats;
 using DocuMind.Api.Folders;
 using DocuMind.Api.Identity;
 using DocuMind.Domain.Contracts.Identity;
@@ -20,8 +21,27 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         {
             _world = await SeededWorld.LoadAsync(factory);
             await SeedDocumentsAsync();
+            await SeedChatsAsync();
         }
     }
+
+    /// <summary>Chats of every caller: ids to read and ask in (kept), and one per caller to delete (used up).</summary>
+    private async Task SeedChatsAsync()
+    {
+        foreach (var caller in new[] { "viewer", "manager", "admin" })
+        {
+            foreach (var name in new[] { "read", "ask", "delete" })
+            {
+                var response = await _world.Client.PostAsync("/api/chats", new CreateChatRequest($"{caller} {name}"), _world.TokenFor(caller));
+                response.StatusCode.ShouldBe(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+                _world.Chats.Add(caller, name, (await ApiClient.ReadAsync<Application.Chats.ChatSummary>(response)).Id);
+            }
+        }
+    }
+
+    /// <summary>A chat that belongs to somebody else than the caller: the Viewer meets the Manager's, everybody else the Viewer's.</summary>
+    private static Guid SomebodyElsesChat(SeededWorld world, string caller) =>
+        world.Chats.Peek(caller == "viewer" ? "manager" : "viewer", "read");
 
     /// <summary>Ready documents for the rows above: one per read-only row, and four (one per caller) for each row that uses one up.</summary>
     private async Task SeedDocumentsAsync()
@@ -52,7 +72,8 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         HttpStatusCode Anonymous,
         HttpStatusCode Viewer,
         HttpStatusCode Manager,
-        HttpStatusCode Admin);
+        HttpStatusCode Admin,
+        Func<SeededWorld, string, string>? UrlForCaller = null);
 
     private static readonly Row[] Rows =
     [
@@ -127,6 +148,41 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         new("POST /api/documents/{policies}/reprocess", HttpMethod.Post, w => $"/api/documents/{w.Docs.Take("reprocess-policies")}/reprocess", _ => null,
             HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Accepted),
 
+        // --- chat (M3). A chat is private: every role may use its OWN chats, and somebody else's chat (an Admin's view included) is a
+        // 404, exactly like an id that does not exist. The URL depends on the caller, so each one meets a chat of their own.
+
+        new("POST /api/chats", HttpMethod.Post, _ => "/api/chats", _ => new CreateChatRequest("Matrix chat"),
+            HttpStatusCode.Unauthorized, HttpStatusCode.Created, HttpStatusCode.Created, HttpStatusCode.Created),
+
+        new("GET /api/chats", HttpMethod.Get, _ => "/api/chats", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
+
+        new("GET /api/chats/{id}/messages", HttpMethod.Get, w => $"/api/chats/{w.Chats.Peek("manager", "read")}/messages", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK,
+            UrlForCaller: (w, caller) => $"/api/chats/{w.Chats.Peek(caller, "read")}/messages"),
+
+        new("GET /api/chats/{others}/messages", HttpMethod.Get, w => $"/api/chats/{SomebodyElsesChat(w, "viewer")}/messages", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound,
+            UrlForCaller: (w, caller) => $"/api/chats/{SomebodyElsesChat(w, caller)}/messages"),
+
+        new("POST /api/chats/{id}/messages", HttpMethod.Post, w => $"/api/chats/{w.Chats.Peek("manager", "ask")}/messages",
+            _ => new SendMessageRequest("What is the notice period?"),
+            HttpStatusCode.Unauthorized, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK,
+            UrlForCaller: (w, caller) => $"/api/chats/{w.Chats.Peek(caller, "ask")}/messages"),
+
+        new("POST /api/chats/{others}/messages", HttpMethod.Post, w => $"/api/chats/{SomebodyElsesChat(w, "viewer")}/messages",
+            _ => new SendMessageRequest("What is the notice period?"),
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound,
+            UrlForCaller: (w, caller) => $"/api/chats/{SomebodyElsesChat(w, caller)}/messages"),
+
+        new("DELETE /api/chats/{id}", HttpMethod.Delete, w => $"/api/chats/{w.Chats.Peek("manager", "delete")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NoContent, HttpStatusCode.NoContent, HttpStatusCode.NoContent,
+            UrlForCaller: (w, caller) => $"/api/chats/{w.Chats.Take(caller, "delete")}"),
+
+        new("DELETE /api/chats/{others}", HttpMethod.Delete, w => $"/api/chats/{SomebodyElsesChat(w, "viewer")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound,
+            UrlForCaller: (w, caller) => $"/api/chats/{SomebodyElsesChat(w, caller)}"),
+
         new("GET /health", HttpMethod.Get, _ => "/health", _ => null,
             HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
     ];
@@ -150,8 +206,8 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         foreach (var (caller, status) in expected)
         {
             var token = _world.TokenFor(caller);
-            var response = await _world.Client.SendAsync(
-                row.Method, row.Url(_world), row.Body(_world), token.Length == 0 ? null : token);
+            var url = caller != "anonymous" && row.UrlForCaller is { } forCaller ? forCaller(_world, caller) : row.Url(_world);
+            var response = await _world.Client.SendAsync(row.Method, url, row.Body(_world), token.Length == 0 ? null : token);
 
             response.StatusCode.ShouldBe(status, $"{caller} on {name}: {await response.Content.ReadAsStringAsync()}");
         }
@@ -167,7 +223,11 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     private static string Normalise(string route) =>
         System.Text.RegularExpressions.Regex.Replace(route.TrimEnd('/'), @"\{(\w+):[^}]+\}", "{$1}")
             .Replace("{circulars}", "{id}", StringComparison.Ordinal)
-            .Replace("{policies}", "{id}", StringComparison.Ordinal);
+            .Replace("{policies}", "{id}", StringComparison.Ordinal)
+            .Replace("{others}", "{id}", StringComparison.Ordinal);
+
+    // A controller route template has no leading slash ("api/auth/login"), a mapped endpoint's has one: compare them alike.
+    private static string RouteText(string raw) => "/" + raw.TrimStart('/');
 
     [SqlServerFact]
     public void Every_real_route_has_a_row_in_the_table_or_is_on_the_explicit_anonymous_list()
@@ -175,11 +235,11 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         // Enumerates the routes the running app really exposes, so a new endpoint without a row cannot stay green.
         var routes = factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>()
             .Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText is { } text && (text.StartsWith("/api", StringComparison.Ordinal) || text.StartsWith("/health", StringComparison.Ordinal)))
+            .Where(e => e.RoutePattern.RawText is { } text && (RouteText(text).StartsWith("/api", StringComparison.Ordinal) || RouteText(text).StartsWith("/health", StringComparison.Ordinal)))
             .SelectMany(e =>
             {
                 var methods = e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods ?? ["GET"];
-                return methods.Select(m => $"{m} {Normalise(e.RoutePattern.RawText!)}");
+                return methods.Select(m => $"{m} {Normalise(RouteText(e.RoutePattern.RawText!))}");
             })
             .ToHashSet();
         var rows = Rows.Select(r => Normalise(r.Name)).ToHashSet();

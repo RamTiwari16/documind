@@ -1,6 +1,12 @@
 using System.Security.Claims;
+using DocuMind.Api.Http;
 using DocuMind.Api.Security;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Options;
 
 namespace DocuMind.Api.IntegrationTests;
@@ -90,33 +96,58 @@ public class UploadConcurrencyTests
         second.IsAcquired.ShouldBeFalse();
     }
 
+    private static ResourceExecutingContext ContextFor(HttpContext http) =>
+        new(new ActionContext(http, new RouteData(), new ActionDescriptor()), [], []);
+
+    /// <summary>Stands in for the rest of the pipeline. <paramref name="ran"/> is set when the filter let the request through.</summary>
+    private static ResourceExecutionDelegate Pipeline(HttpContext http, Action ran, Task? hold = null) => async () =>
+    {
+        ran();
+        if (hold is not null)
+        {
+            await hold;
+        }
+
+        return new ResourceExecutedContext(new ActionContext(http, new RouteData(), new ActionDescriptor()), []);
+    };
+
+    private static int? RefusedWith(ResourceExecutingContext context) =>
+        context.Result is ResultActionResult { Result: IStatusCodeHttpResult refused } ? refused.StatusCode : null;
+
     [Fact]
-    public async Task The_endpoint_filter_refuses_an_upload_while_the_users_limit_is_in_use_and_admits_the_next_one_afterwards()
+    public async Task The_resource_filter_refuses_an_upload_while_the_users_limit_is_in_use_and_admits_the_next_one_afterwards()
     {
         using var limiter = Limiter(perUser: 1, total: 100);
         var filter = new UploadRateLimitFilter(limiter);
         var started = new TaskCompletionSource();
         var release = new TaskCompletionSource();
-        EndpointFilterDelegate slowUpload = async _ =>
-        {
-            started.SetResult();
-            await release.Task;
-            return "stored";
-        };
-        EndpointFilterDelegate quickUpload = _ => ValueTask.FromResult<object?>("stored");
 
-        var first = filter.InvokeAsync(new DefaultEndpointFilterInvocationContext(As("ann")), slowUpload).AsTask();
+        var ann = As("ann");
+        var first = ContextFor(ann);
+        var firstTask = filter.OnResourceExecutionAsync(first, Pipeline(ann, started.SetResult, release.Task));
         await started.Task; // the first upload is now "in flight": its body is still arriving
 
-        var second = await filter.InvokeAsync(new DefaultEndpointFilterInvocationContext(As("ann")), quickUpload);
-        var other = await filter.InvokeAsync(new DefaultEndpointFilterInvocationContext(As("bob")), quickUpload);
-        release.SetResult();
-        var firstResult = await first;
-        var third = await filter.InvokeAsync(new DefaultEndpointFilterInvocationContext(As("ann")), quickUpload);
+        var secondRan = false;
+        var second = ContextFor(As("ann"));
+        await filter.OnResourceExecutionAsync(second, Pipeline(ann, () => secondRan = true));
 
-        second.ShouldBeAssignableTo<IStatusCodeHttpResult>()!.StatusCode.ShouldBe(StatusCodes.Status429TooManyRequests);
-        other.ShouldBe("stored");
-        firstResult.ShouldBe("stored");
-        third.ShouldBe("stored");
+        var bobRan = false;
+        var other = ContextFor(As("bob"));
+        await filter.OnResourceExecutionAsync(other, Pipeline(ann, () => bobRan = true));
+
+        release.SetResult();
+        await firstTask;
+
+        var thirdRan = false;
+        var third = ContextFor(As("ann"));
+        await filter.OnResourceExecutionAsync(third, Pipeline(ann, () => thirdRan = true));
+
+        secondRan.ShouldBeFalse();
+        RefusedWith(second).ShouldBe(StatusCodes.Status429TooManyRequests);
+        bobRan.ShouldBeTrue();
+        other.Result.ShouldBeNull();
+        first.Result.ShouldBeNull();
+        thirdRan.ShouldBeTrue();
+        third.Result.ShouldBeNull();
     }
 }

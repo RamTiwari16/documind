@@ -10,6 +10,10 @@ public sealed class AuditLog
     public const int MaxResourceIdLength = 64;
     public const int MaxCorrelationIdLength = 64;
     public const int MaxDetailsLength = 2000;
+    public const int MaxIntentLength = 50;
+    public const int MaxModelLength = 100;
+    public const int MaxTemplateVersionLength = 100;
+    public const int MaxGuardrailFlagsLength = 500;
 
     private AuditLog()
     {
@@ -33,6 +37,25 @@ public sealed class AuditLog
 
     public string? Details { get; private set; }
 
+    // The columns below are filled by AI turns only (spec 4.6). ToolCallsJson arrives with M6.
+    public string? Intent { get; private set; }
+
+    public string? Model { get; private set; }
+
+    public string? TemplateVersion { get; private set; }
+
+    /// <summary>The ids of the documents the answer drew on, as a JSON array. Never text.</summary>
+    public string? SourcesJson { get; private set; }
+
+    public int? TokensIn { get; private set; }
+
+    public int? TokensOut { get; private set; }
+
+    public int? LatencyMs { get; private set; }
+
+    /// <summary>The names of the guardrails that fired, separated by commas.</summary>
+    public string? GuardrailFlags { get; private set; }
+
     public static AuditLog Record(
         DateTimeOffset occurredAt,
         Guid? userId,
@@ -41,7 +64,8 @@ public sealed class AuditLog
         string? resourceType,
         string? resourceId,
         string? correlationId,
-        string? details)
+        string? details,
+        AuditAiDetails? ai = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
 
@@ -56,6 +80,14 @@ public sealed class AuditLog
             ResourceId = Truncate(resourceId, MaxResourceIdLength),
             CorrelationId = Truncate(correlationId, MaxCorrelationIdLength),
             Details = Truncate(details, MaxDetailsLength),
+            Intent = Truncate(ai?.Intent, MaxIntentLength),
+            Model = Truncate(ai?.Model, MaxModelLength),
+            TemplateVersion = Truncate(ai?.TemplateVersion, MaxTemplateVersionLength),
+            SourcesJson = ai?.SourcesJson, // a JSON array of ids: never cut, or it would stop being JSON (the caller bounds it)
+            TokensIn = ai?.TokensIn,
+            TokensOut = ai?.TokensOut,
+            LatencyMs = ai?.LatencyMs,
+            GuardrailFlags = Truncate(ai?.GuardrailFlags, MaxGuardrailFlagsLength),
         };
     }
 

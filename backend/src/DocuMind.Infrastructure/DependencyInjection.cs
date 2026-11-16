@@ -1,11 +1,15 @@
 using DocuMind.Application.Abstractions;
 using DocuMind.Application.Audit;
+using DocuMind.Application.Chats;
 using DocuMind.Application.Contracts.Audit;
+using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Documents;
 using DocuMind.Application.Folders;
 using DocuMind.Application.Identity;
+using DocuMind.Infrastructure.Audit;
+using DocuMind.Infrastructure.Chats;
 using DocuMind.Infrastructure.Common;
 using DocuMind.Infrastructure.Documents;
 using DocuMind.Infrastructure.Identity;
@@ -56,14 +60,58 @@ public static class DependencyInjection
         services.AddScoped<ISessionValidator, SessionValidator>();
         services.AddScoped<IAuditTrail, AuditTrail>();
         services.AddScoped<IFolderAccessService, FolderAccessService>();
+        services.AddScoped<IReadableFolders, ReadableFolders>();
 
+        AddAuditRetention(services, configuration);
         AddDocuments(services, configuration);
+        AddChat(services, configuration);
 
         services.AddScoped<DemoDataSeeder>();
         services.AddSingleton<DatabaseInitializer>();
         services.AddHostedService<DatabaseInitializerHostedService>();
 
         return services;
+    }
+
+    /// <summary>The audit retention setting and its purge job (spec component 19, ADR-012). Keeps everything unless a number of days is set.</summary>
+    private static void AddAuditRetention(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddSingleton<IValidateOptions<AuditOptions>, AuditOptionsValidator>();
+        services.AddOptions<AuditOptions>().Bind(configuration.GetSection(AuditOptions.SectionName)).ValidateOnStart();
+        services.AddSingleton<IAuditSettings, AuditSettings>();
+        services.AddScoped<AuditRetentionPurger>();
+        services.AddHostedService<AuditRetentionJob>();
+    }
+
+    /// <summary>
+    /// Chat (ADR-010, ADR-011). The AI client is a plain typed HttpClient: NO retry, circuit-breaker or total-timeout handler, because
+    /// a retry after streaming has started would repeat words the user has already read. The connection attempt, the silence between
+    /// events and the size, event count and duration of one turn are bounded by the client itself (see <see cref="AiServiceOptions"/>).
+    /// </summary>
+    private static void AddChat(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddSingleton<IValidateOptions<AiServiceOptions>, AiServiceOptionsValidator>();
+        services.AddOptions<AiServiceOptions>().Bind(configuration.GetSection(AiServiceOptions.SectionName)).ValidateOnStart();
+
+        services.AddSingleton<IValidateOptions<ChatOptions>, ChatOptionsValidator>();
+        services.AddOptions<ChatOptions>().Bind(configuration.GetSection(ChatOptions.SectionName)).ValidateOnStart();
+        services.AddSingleton<IChatSettings, ChatSettings>();
+
+        services.AddScoped<IDocumentCatalog, DocumentCatalog>();
+        services
+            .AddHttpClient<IAiChatClient, HttpAiChatClient>((provider, client) =>
+            {
+                var settings = provider.GetRequiredService<IOptions<AiServiceOptions>>().Value;
+                client.BaseAddress = new Uri(settings.BaseUrl.TrimEnd('/') + "/");
+                client.Timeout = Timeout.InfiniteTimeSpan; // an answer can be long; silence is bounded by the client itself
+            })
+            .ConfigurePrimaryHttpMessageHandler(provider => new SocketsHttpHandler
+            {
+                ConnectTimeout = provider.GetRequiredService<IOptions<AiServiceOptions>>().Value.ConnectTimeout,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                AutomaticDecompression = System.Net.DecompressionMethods.None, // an event must reach us the moment it is sent
+            })
+            .RedactLoggedHeaders([HttpAiChatClient.ApiKeyHeader]);
     }
 
     /// <summary>

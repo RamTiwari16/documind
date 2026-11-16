@@ -26,6 +26,9 @@ public sealed class SeededWorld
     /// <summary>Documents set up by tests that need them (the access matrix); empty until a test fills it.</summary>
     public DocumentPool Docs { get; } = new();
 
+    /// <summary>Chats set up by tests that need them (the access matrix), per caller; empty until a test fills it.</summary>
+    public ChatPool Chats { get; } = new();
+
     public static async Task<SeededWorld> LoadAsync(ApiFactory factory)
     {
         var client = factory.NewClient();
@@ -61,6 +64,28 @@ public sealed class SeededWorld
         "admin" => Admin.Token,
         _ => throw new ArgumentOutOfRangeException(nameof(caller)),
     };
+}
+
+/// <summary>Chats per caller ("viewer", "manager", "admin") and name. "Take" hands out a different one each time, for requests that use a chat up (delete).</summary>
+public sealed class ChatPool
+{
+    private readonly Dictionary<(string Caller, string Name), Queue<Guid>> _queues = [];
+
+    public void Add(string caller, string name, Guid chatId)
+    {
+        if (!_queues.TryGetValue((caller, name), out var queue))
+        {
+            _queues[(caller, name)] = queue = new Queue<Guid>();
+        }
+
+        queue.Enqueue(chatId);
+    }
+
+    /// <summary>The first chat of that caller with that name, left in place.</summary>
+    public Guid Peek(string caller, string name) => _queues[(caller, name)].Peek();
+
+    /// <summary>The next unused chat of that caller with that name.</summary>
+    public Guid Take(string caller, string name) => _queues[(caller, name)].Dequeue();
 }
 
 /// <summary>Named documents. "Take" hands out a different one each time, for requests that use a document up (delete, reprocess).</summary>

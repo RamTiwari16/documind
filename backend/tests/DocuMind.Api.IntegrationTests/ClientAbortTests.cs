@@ -5,9 +5,9 @@ using DocuMind.Api.Http;
 using DocuMind.Domain.Audit;
 using DocuMind.Domain.Contracts.Audit;
 using DocuMind.Infrastructure.Persistence;
-using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -20,11 +20,13 @@ namespace DocuMind.Api.IntegrationTests;
 public sealed class FakeDbException() : DbException("A database fault that is not a cancellation.");
 
 /// <summary>
-/// Test-only endpoints that put a REAL database command in flight, so a test can cancel or fail it for real:
+/// Test-only controller whose actions put a REAL database command in flight, so a test can cancel or fail it for real:
 /// a save and a transaction tied to the request's token (stuck on a table lock), and a save that is NOT tied to it
 /// (so it outlives the client and ends with SQL Server's own lock-timeout error 1222, a genuine fault).
 /// </summary>
-public sealed class AbortProbeEndpoints : IEndpointModule
+[Route("test")]
+[AllowAnonymous]
+public sealed class AbortProbeController(AppDbContext db) : ApiControllerBase
 {
     /// <summary>Set when the lock-timeout probe fails: true if the request had already been aborted at that moment.</summary>
     private static volatile bool _faultSawAbortedRequest;
@@ -50,52 +52,52 @@ public sealed class AbortProbeEndpoints : IEndpointModule
 
     private static AuditLog Row() => AuditLog.Record(DateTimeOffset.UtcNow, null, "test.probe", AuditOutcome.Success, null, null, null, null);
 
-    public void Map(IEndpointRouteBuilder app)
+    // A real EF Core save with the request's token. While another connection holds a table lock it is stuck inside SQL
+    // Server, and cancelling it makes SqlClient raise its "Operation cancelled by user" error, wrapped by EF Core.
+    [HttpPost("blocked-save")]
+    public async Task<IActionResult> BlockedSave()
     {
-        // A real EF Core save with the request's token. While another connection holds a table lock it is stuck inside SQL
-        // Server, and cancelling it makes SqlClient raise its "Operation cancelled by user" error, wrapped by EF Core.
-        app.MapPost("/test/blocked-save", async (HttpContext context, AppDbContext db) =>
-        {
-            db.AuditLogs.Add(Row());
-            await db.SaveChangesAsync(context.RequestAborted);
-            return Results.Ok();
-        }).AllowAnonymous();
+        db.AuditLogs.Add(Row());
+        await db.SaveChangesAsync(HttpContext.RequestAborted);
+        return Ok();
+    }
 
-        // The same inside an explicit Serializable transaction, as the admin handlers do.
-        app.MapPost("/test/blocked-transaction", async (HttpContext context, AppDbContext db) =>
-        {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, context.RequestAborted);
-            db.AuditLogs.Add(Row());
-            await db.SaveChangesAsync(context.RequestAborted);
-            await transaction.CommitAsync(context.RequestAborted);
-            return Results.Ok();
-        }).AllowAnonymous();
+    // The same inside an explicit Serializable transaction, as the admin handlers do.
+    [HttpPost("blocked-transaction")]
+    public async Task<IActionResult> BlockedTransaction()
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, HttpContext.RequestAborted);
+        db.AuditLogs.Add(Row());
+        await db.SaveChangesAsync(HttpContext.RequestAborted);
+        await transaction.CommitAsync(HttpContext.RequestAborted);
+        return Ok();
+    }
 
-        // A save that does not listen to the client: if the client has gone, it still runs into SQL Server's own lock timeout
-        // (error 1222 after 600 ms). That is a real database fault, whether or not the request was aborted.
-        app.MapPost("/test/lock-timeout-save", async (HttpContext context, AppDbContext db) =>
+    // A save that does not listen to the client: if the client has gone, it still runs into SQL Server's own lock timeout
+    // (error 1222 after 600 ms). That is a real database fault, whether or not the request was aborted.
+    [HttpPost("lock-timeout-save")]
+    public async Task<IActionResult> LockTimeoutSave()
+    {
+        try
         {
-            try
-            {
-                await db.Database.OpenConnectionAsync(CancellationToken.None);
-                await db.Database.ExecuteSqlRawAsync("SET LOCK_TIMEOUT 600", CancellationToken.None);
-                db.AuditLogs.Add(Row());
-                await db.SaveChangesAsync(CancellationToken.None);
-                return Results.Ok();
-            }
-            catch (Exception exception)
-            {
-                FaultSawAbortedRequest = context.RequestAborted.IsCancellationRequested; // was the client already gone?
-                LastFault = DescribeChain(exception);
-                throw;
-            }
-        }).AllowAnonymous();
+            await db.Database.OpenConnectionAsync(CancellationToken.None);
+            await db.Database.ExecuteSqlRawAsync("SET LOCK_TIMEOUT 600", CancellationToken.None);
+            db.AuditLogs.Add(Row());
+            await db.SaveChangesAsync(CancellationToken.None);
+            return Ok();
+        }
+        catch (Exception exception)
+        {
+            FaultSawAbortedRequest = HttpContext.RequestAborted.IsCancellationRequested; // was the client already gone?
+            LastFault = DescribeChain(exception);
+            throw;
+        }
     }
 }
 
 public sealed class AbortProbeApiFactory : ApiFactory
 {
-    public AbortProbeApiFactory() => AddEndpointModule<AbortProbeEndpoints>();
+    public AbortProbeApiFactory() => AddProbeController<AbortProbeController>();
 
     public CollectingSink Sink { get; } = new();
 
@@ -374,8 +376,8 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
 
         await using var tableLock = await TableLock.HoldAsync(factory.DatabaseConnectionString!, "AuditLogs");
         var from = factory.Sink.Events.Count;
-        AbortProbeEndpoints.FaultSawAbortedRequest = false;
-        AbortProbeEndpoints.LastFault = string.Empty;
+        AbortProbeController.FaultSawAbortedRequest = false;
+        AbortProbeController.LastFault = string.Empty;
         using var abort = new CancellationTokenSource();
         abort.CancelAfter(150); // gone long before the lock timeout fires
         try
@@ -394,8 +396,8 @@ public class ClientAbortTests(AbortProbeApiFactory factory) : IClassFixture<Abor
         finished.Properties["StatusCode"].ToString().ShouldBe("500");
         // What the probe saw is deterministic: a REAL SQL Server lock-timeout error (1222), raised after the client had gone. The
         // pipeline answered it with a 500 (not a quiet 499) and the request log recorded it at Error level.
-        AbortProbeEndpoints.FaultSawAbortedRequest.ShouldBeTrue("the fault must have been raised AFTER the client had gone");
-        AbortProbeEndpoints.LastFault.ShouldContain("SqlException[1222", Case.Sensitive, "the fault must be SQL Server's own lock-timeout error 1222");
+        AbortProbeController.FaultSawAbortedRequest.ShouldBeTrue("the fault must have been raised AFTER the client had gone");
+        AbortProbeController.LastFault.ShouldContain("SqlException[1222", Case.Sensitive, "the fault must be SQL Server's own lock-timeout error 1222");
         var errors = ErrorsSince(from);
         errors.ShouldNotBeEmpty("a real fault must leave an Error-level event");
         // ...and the exception-handler middleware's own line about it, with the exception. This is the line that used to go missing

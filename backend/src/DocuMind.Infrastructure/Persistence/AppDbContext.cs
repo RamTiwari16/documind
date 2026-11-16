@@ -1,6 +1,7 @@
 using System.Data;
 using DocuMind.Application.Abstractions;
 using DocuMind.Domain.Audit;
+using DocuMind.Domain.Chats;
 using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
@@ -31,6 +32,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<Document> Documents => Set<Document>();
 
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    public DbSet<Chat> Chats => Set<Chat>();
+
+    public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
 
     public Task<IDbContextTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken) =>
         Database.BeginTransactionAsync(isolationLevel, cancellationToken);

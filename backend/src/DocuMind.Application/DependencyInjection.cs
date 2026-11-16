@@ -1,6 +1,7 @@
 using System.Reflection;
 using DocuMind.Application.Abstractions.Messaging;
 using DocuMind.Application.Abstractions.Pipeline;
+using DocuMind.Application.Chats;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,10 +15,19 @@ public static class DependencyInjection
         [typeof(ICommandHandler<>)] = typeof(GuardedCommandHandler<>),
         [typeof(ICommandHandler<,>)] = typeof(GuardedCommandHandler<,>),
         [typeof(IQueryHandler<,>)] = typeof(GuardedQueryHandler<,>),
+        [typeof(IStreamHandler<,>)] = typeof(GuardedStreamHandler<,>),
     };
 
-    public static IServiceCollection AddApplication(this IServiceCollection services) =>
-        services.AddHandlersFromAssembly(typeof(DependencyInjection).Assembly);
+    /// <summary>
+    /// The use cases of this assembly, and the services they are built from that live here too (the chat's stream processor), so
+    /// this call alone is enough to resolve every handler once the ports (the database, the AI client, the other modules'
+    /// contracts, the clock) are registered.
+    /// </summary>
+    public static IServiceCollection AddApplication(this IServiceCollection services)
+    {
+        services.AddScoped<ChatStreamProcessor>();
+        return services.AddHandlersFromAssembly(typeof(DependencyInjection).Assembly);
+    }
 
     /// <summary>
     /// Registers every handler behind its interface, wrapped in the authorization + validation decorator, and every

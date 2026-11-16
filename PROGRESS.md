@@ -10,7 +10,7 @@ Wait for "go" before starting the next milestone.
 | M0 | Foundation | **done**, merged to main | `docs/plan/M0.md`; 2 review rounds, both reviewers APPROVE |
 | M1 | Identity and RBAC | **done**, merged to main (local, not pushed) | `docs/plan/M1.md`, ADR-002..006; 9 review rounds, both reviewers APPROVE in round 9; backend only (the Angular login and admin screens are M4) |
 | M2 | Documents and ingestion | **done locally, merged into `main`** (3 review rounds, both reviewers APPROVE; broker/Qdrant/nginx/image behaviour NOT verified: first CI run decides) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
-| M3 | Ask with RAG | todo | |
+| M3 | Ask with RAG | **done locally, merged into `main`** (3 review rounds, both reviewers APPROVE; real Qdrant, e5, Gemini, Ollama and nginx NOT verified: first CI or Docker run decides) | `docs/plan/M3.md` (incl. review rounds 1 and 2), ADR-010..012; chat module, SSE relay, RAG pipeline, streaming output filter, Gemini to Ollama fallback; nothing needing Docker has run (see known gaps) |
 | M4 | Angular app | todo | |
 | M5 | Smart features | todo | |
 | M6 | Tools and model routing | todo | |
@@ -20,25 +20,25 @@ Wait for "go" before starting the next milestone.
 
 | # | Component | Milestone(s) | Done |
 |---|---|---|---|
-| 1 | System prompting | M3 | [ ] |
-| 2 | RAG | M2 (ingestion), M3 | ingestion [x] · retrieval, query embeddings, citations [ ] |
+| 1 | System prompting | M3 | [x] |
+| 2 | RAG | M2 (ingestion), M3 | ingestion [x] · retrieval, query embeddings, citations [x] (real Qdrant and e5 not run) |
 | 3 | RBAC | M1 | [x] |
 | 4 | User context | M5 | [ ] |
 | 5 | Memory management | M5 | [ ] |
-| 6 | Conversation history | M3, M5 | [ ] |
-| 7 | Prompt templates | M3 | [ ] |
-| 8 | Guardrails | M3 (basic), M5 (full) | [ ] |
+| 6 | Conversation history | M3, M5 | last-6-message window and follow-up rewrite [x] · summaries M5 [ ] |
+| 7 | Prompt templates | M3 | [x] (versioned Jinja2, `StrictUndefined`) |
+| 8 | Guardrails | M3 (basic), M5 (full) | basic [x] · full [ ] |
 | 9 | Tool / function calling | M6 | [ ] |
 | 10 | Intent classification | M5 | [ ] |
-| 11 | Context management | M3 (basic), M5 (full) | [ ] |
+| 11 | Context management | M3 (basic), M5 (full) | token budget [x] · full [ ] |
 | 12 | Response formatting | M4 (rendering), M5 | [ ] |
 | 13 | Authentication | M1 (API), M4 (UI) | API [x] · UI [ ] |
 | 14 | Authorization | M1 (API), M4 (UI) | API [x] (the internal key and context token for tools are M6) · UI [ ] |
 | 15 | PII protection | M5 | [ ] |
-| 16 | Prompt injection protection | M2 (ingestion scan), M3 | ingestion scan and Admin flag [x] · delimiters, output filter, canary [ ] |
-| 17 | Fallback handling | M3 | [ ] |
+| 16 | Prompt injection protection | M2 (ingestion scan), M3 | ingestion scan and Admin flag [x] · delimiters, output filter, canary [x] |
+| 17 | Fallback handling | M3 | [x] (Gemini retry, then Ollama; real providers not run) |
 | 18 | Model routing | M6 | [ ] |
-| 19 | Audit logging | M1 (auth events), M3, M6 | auth + permission events [x] · chat/tool events, retention [ ] |
+| 19 | Audit logging | M1 (auth events), M3, M6 | auth + permission events [x] · chat events and retention [x] · tool events M6 [ ] |
 | 20 | LLM evaluation | M7 | [ ] |
 
 M0 was scaffolding only. M1 delivers component 3 and the API halves of 13 and 14, plus the auth and permission part of 19. M2 delivers the
@@ -54,6 +54,11 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   `sentence-transformers` and `torch` are an optional `embeddings` extra (torch from the CPU wheel index: the default Linux wheel adds about 3 GB of CUDA
   libraries); Documents reaches Folders only through contracts (`IFolderAccessService` moved to `Contracts.Folders`, the folder authorization filter to
   `Api.Security`).
+- **ADR-009 (after M2): the HTTP layer is MVC controllers, not Minimal APIs.** Same URLs, bodies and status codes; the endpoint filters became resource filters/attributes; `IEndpointModule` is gone and test-only endpoints are probe controllers. Branch `refactor-api-controllers`.
+- **M3 decisions (ADR-010..012):** chat turns stream as SSE (`meta`, `token`, `citations`, `done`, `error`); the .NET relay re-checks every cited document against the caller's readable
+  folders and settles each turn exactly once (assistant message + audit row in one save); an `error` after tokens means "discard what was streamed" and a fixed fallback text is stored; the output
+  filter is incremental (the same text gives the same output however it is cut into pieces) and a CommonMark parser is its test oracle; the audit row stores ids, counts, flags and timings, never question or answer
+  text (ADR-012, no PII masking until M5); a chat is private to its owner (404 for others, Admin included). Models are configuration only (no default in code).
 - Angular **22** (spec says 20+; 22 is current stable). TypeScript 6, Vitest, ESLint 10, `eslint-plugin-boundaries` 7.
 - xUnit **v2** (2.9.3) rather than v3: widest compatibility with coverlet and Testcontainers on the .NET 10 SDK.
 - `IClock` and `ICurrentUser` are deferred to M1 (first real use); M0 ships only what something uses. NSubstitute is
@@ -192,6 +197,23 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   test provokes the real SQL Server conflict through the API, and a persistent conflict still answers 409 through the M1 handler.
 - **M2, the upload rate limit is per API process** (like the login gate), and `Documents:BackgroundJobs` (dispatcher, sweeper) would run in every instance of a
   scaled-out API: duplicates are harmless (idempotent) but wasteful.
+
+- **M3, NOT verified on this machine (no Docker):** a real Qdrant server (payload filter by folder, scores), the real e5 model (query embeddings and the retrieval score threshold), real Gemini and Ollama
+  (`google-genai` 3.3.0 was checked against its installed sources and the official reference, not run), the nginx SSE route (buffering off), compose wiring of Ollama and `HF_HUB_OFFLINE`. The cross-service
+  path was run end to end locally (real .NET API on LocalDB against the real Python app with a fake model and an in-memory store, over real HTTP). **The first CI or Docker run is the real verification.**
+  On a fresh `docker compose up` the first question can fail until the worker has downloaded the embedding model (the AI service no longer crashes on that; README says so).
+- **M3, `RETRIEVAL_SCORE_THRESHOLD` (0.78) is a starting value, not a measurement**; the M7 evaluation tunes it. Model names are empty by default (the service refuses to start with a Gemini key and no names).
+- **M3, deferred on purpose:** (a) the AI service should use a **read-only Qdrant key** (it only searches); Qdrant's read-only permission could not be verified without a running Qdrant. (b) A pre-token
+  **`sources` SSE event** (document ids of every chunk in the prompt, checked before the first token is forwarded) would make the .NET citation gate preventive for the streamed text too; it adds a field to
+  the pinned contract and needs the owner's decision. Today the gate is preventive for metadata, stored message and history, and only detective for streamed text (ADR-011).
+- **M3, for the M7 threat model:** stored chat history stays readable to its owner after a folder grant is revoked; the output filter does not remove bare e-mail addresses, `mailto:` text or bare domains; a
+  Manager with Write on a readable folder can plant text that the model will see (the filter, delimiters and citation gate bound what it can do, they do not make it harmless).
+- **M3, Angular (M4) must:** render answers through a sanitiser (DOMPurify), allow only links whose href starts with `https://` or `http://` after trimming (so `//host` and a backslash host are refused), open
+  links with `rel="noopener noreferrer"`, never rewrite `[n]` markers by string replacement, and escape file names (ADR-011).
+- **M3, small items:** the audit purge skips a round when the clock is more than 5 minutes behind the newest audit row; users who can read more than 500 folders get the first 500 (flag `allowed_folders_truncated`);
+  the question limit is counted in UTF-16 units in .NET and code points in Python (safe direction); the `RECITATION` finish reason is treated as a cut-short answer; a start-up warning says when the settings allow a
+  silence longer than the API's 4-minute idle limit (Ollama alone does: 398 s worst case); only **Ready** documents can be cited (M2's note about retrieval confirming Ready is done in the .NET gate, not in retrieval), so while a document is being reprocessed a question whose best chunks come from it is blocked (`citation_document_not_ready`) instead of answered from the others; the fix is a status in the Qdrant payload and a filter in the AI service (follow-up).
+- **M3, the budget estimate** (4 characters per token) is the same rough estimator as M2's; `OLLAMA_NUM_CTX` must be at least 1.2 times the sum of the `BUDGET_*` values (checked at start-up).
 
 ## Review log
 
@@ -403,3 +425,14 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   round-1 sandbox), round 3 both APPROVE. Final numbers on `9bd11e7` plus the docstring: .NET 894 passed + 7 skipped (Domain 187, Architecture 15, Application 291, Integration 401; the 7 are the broker
   tests); Python 299 passed + 1 skipped + 7 integration deselected, coverage 97.45%; ruff, mypy, `dotnet format` clean, build 0 warnings; compose 47/47. The first CI run is the real verification of everything
   that needs Docker, a broker, a Qdrant server, nginx, the e5 model or a Linux kernel.
+
+- M3 round 1 (both reviewers CHANGES REQUIRED): security **BLOCKER**, the output filter let a citation-labelled link reference definition through when it was not at the start of a line (`> [1]: //host/x`
+  then `![1]` renders a remote image, an exfiltration channel); fixed and covered by 18 exploit shapes, a `]:` forbidden pattern and a CommonMark oracle test (21 cases fail without the fix). Two MAJOR: the AI
+  service could be silent about 223 s before its first event while the .NET idle limit was 2 minutes (rewrite is now one quick attempt, the worst case is computed and tested, the .NET default is 4 minutes), and the
+  AI service loaded the e5 model at start-up although only the worker downloads it (restart loop on a fresh `up`; now lazy with a background warm-up). Many MINORs (see `docs/plan/M3.md`). Fixed in `1c43709`.
+- M3 round 2 (`1c43709`): independent reviewer found no code defect (CHANGES REQUIRED for this file only: M3 was not recorded here); security reviewer found one MAJOR, **a citation that lost its target joined
+  the next parenthesis into a link** (`[1](a)(//host/x)` became `[1](//host/x)`); fixed with a space after such a citation, tested with the reviewer's strings, a dense bracket/paren fuzz (4,000 cases) and the
+  oracle (13 tests fail without the fix). Also: Ollama-alone rewrite timeout, start-up warning for silences above the relay limit, `rewrite_discarded` flag for a runaway rewrite, a bare address is read up to
+  2,048 characters, only Ready documents can be cited, M4 href rule. Numbers after round 2: .NET 1,229 passed + 7 skipped (Domain 206, Architecture 29, Application 459, Integration 535; 1,232 after the round-3 fix below); Python 981 passed + 1
+  skipped, coverage 98.8%; ruff, mypy, `dotnet format` clean, build 0 warnings.
+- M3 round 3 (`8f3508f`, narrow check): independent reviewer **APPROVE** (re-ran both suites; its own 180,000-case bracket/paren fuzz found nothing), security reviewer **APPROVE** (about 250,000 more fuzz cases over three alphabets, the 2,048-character bare-address boundary at every split, nothing weakened). One MINOR from the security reviewer, fixed before the merge: with a Ready-only catalog a not-ready document in a folder the caller cannot read would have been audited as `citation_document_missing` instead of `permission_leak_blocked`; the catalog now returns every document's folder and a separate list of the not-ready ones, and an unreadable folder wins whatever the status (3 new .NET tests; no further review round, the change is the reviewer's own suggestion). **M3 merged into `main`.** Review summary: 3 rounds; round 1 both CHANGES REQUIRED (1 BLOCKER, 2 MAJOR), round 2 independent CHANGES REQUIRED (docs only) and security CHANGES REQUIRED (1 MAJOR), round 3 both APPROVE. Final numbers: .NET 1,232 passed + 7 skipped (Domain 206, Architecture 29, Application 462, Integration 535); Python 981 passed + 1 skipped, coverage 98.8%; ruff, mypy, `dotnet format` clean, build 0 warnings. The controller refactor (ADR-009) is on the same branch and was reviewed with M3.

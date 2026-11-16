@@ -14,6 +14,7 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     FilterSelector,
+    MatchAny,
     MatchValue,
     PayloadSchemaType,
     PointStruct,
@@ -21,7 +22,7 @@ from qdrant_client.models import (
     VectorParams,
 )
 
-from app.adapters.vectorstore.base import ChunkPoint
+from app.adapters.vectorstore.base import ChunkPoint, SearchHit
 from app.core.errors import PermanentIngestionError
 
 INDEXED_FIELDS: dict[str, PayloadSchemaType] = {
@@ -32,7 +33,7 @@ INDEXED_FIELDS: dict[str, PayloadSchemaType] = {
 
 
 class QdrantVectorStore:
-    def __init__(self, client: AsyncQdrantClient, *, collection: str, batch_size: int) -> None:
+    def __init__(self, client: AsyncQdrantClient, *, collection: str, batch_size: int = 64) -> None:
         self._client = client
         self._collection = collection
         self._batch_size = max(1, batch_size)
@@ -92,6 +93,34 @@ class QdrantVectorStore:
                 ]
             )
         )
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        folder_ids: Sequence[UUID],
+        top_k: int,
+        score_threshold: float | None,
+    ) -> list[SearchHit]:
+        # The permission filter. Nothing readable means nothing to ask: an empty `MatchAny` could
+        # be read as "no condition" by a careless caller, so the store is not queried at all.
+        allowed = sorted({str(folder_id) for folder_id in folder_ids})
+        if not allowed or top_k < 1:
+            return []
+        if not await self._client.collection_exists(self._collection):
+            return []  # nothing has been ingested yet
+
+        response = await self._client.query_points(
+            self._collection,
+            query=list(vector),
+            query_filter=Filter(must=[FieldCondition(key="folderId", match=MatchAny(any=allowed))]),
+            limit=top_k,
+            score_threshold=score_threshold,
+            with_payload=True,
+        )
+        return [
+            SearchHit(str(point.id), point.score, dict(point.payload or {}))
+            for point in response.points
+        ]
 
     async def _delete(self, condition: Filter) -> None:
         await self._client.delete(

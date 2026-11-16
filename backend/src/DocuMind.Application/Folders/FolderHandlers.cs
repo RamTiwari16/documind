@@ -36,6 +36,32 @@ public sealed class FolderAccessService(IAppDbContext db) : IFolderAccessService
     }
 }
 
+/// <summary>The folders a user may read, from the same rule as every folder endpoint (ADR-003).</summary>
+public sealed class ReadableFolders(IAppDbContext db) : IReadableFolders
+{
+    public async Task<IReadOnlyList<Guid>> GetReadableFolderIdsAsync(Guid userId, Role role, CancellationToken cancellationToken)
+    {
+        if (role == Role.Admin)
+        {
+            return await db.Folders.OrderBy(f => f.Id).Select(f => f.Id).ToListAsync(cancellationToken);
+        }
+
+        // Start from the caller's own grants: with no grant the result is empty, never "everything". A grant on a folder that
+        // is gone (it cannot be today) would not show up either: the folder must exist.
+        var grants = await db.FolderPermissions
+            .Where(g => g.UserId == userId)
+            .Join(db.Folders, g => g.FolderId, f => f.Id, (g, f) => new { f.Id, g.Access })
+            .ToListAsync(cancellationToken);
+
+        return grants
+            .Where(g => FolderAccessPolicy.Evaluate(role, g.Access).CanRead)
+            .Select(g => g.Id)
+            .Distinct()
+            .Order()
+            .ToList();
+    }
+}
+
 public sealed class ListMyFoldersQueryHandler(ICurrentUser currentUser, IAppDbContext db)
     : IQueryHandler<ListMyFoldersQuery, IReadOnlyList<FolderSummary>>
 {

@@ -15,6 +15,7 @@ public sealed record ListAuditLogsQuery(
     int Page = 1,
     int PageSize = Paging.DefaultPageSize);
 
+/// <summary>The last eight fields are filled for AI turns only (ids, counts, flags and timings: never the question or the answer).</summary>
 public sealed record AuditLogItem(
     Guid Id,
     DateTimeOffset OccurredAt,
@@ -24,4 +25,12 @@ public sealed record AuditLogItem(
     string? ResourceType,
     string? ResourceId,
     string? CorrelationId,
-    string? Details);
+    string? Details,
+    string? Intent = null,
+    string? Model = null,
+    string? TemplateVersion = null,
+    string? SourcesJson = null,
+    int? TokensIn = null,
+    int? TokensOut = null,
+    int? LatencyMs = null,
+    string? GuardrailFlags = null);

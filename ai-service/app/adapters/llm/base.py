@@ -1,0 +1,130 @@
+"""The LLM port (spec 4.3): what `core/` and `services/` may know about a language model.
+
+Every provider (Gemini, Ollama, the fake) turns its own wire format and its own errors into the
+types below, so nothing above `adapters/llm` imports an SDK. A request names the *task*
+("answer" or "rewrite"), not a model: model names come from configuration inside each adapter
+(spec 3: never hard-coded).
+
+A stream is a sequence of `TextDelta` items, then at most one `Usage`. The resilient wrapper adds
+a `StreamStart` before the first text, so the caller learns which model answered and whether the
+local fallback was used. Providers fail with the typed errors below; nothing else escapes.
+"""
+
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+LlmTask = Literal["answer", "rewrite"]
+LlmRole = Literal["user", "assistant"]
+
+
+@dataclass(frozen=True, slots=True)
+class LlmMessage:
+    role: LlmRole
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class LlmRequest:
+    task: LlmTask
+    messages: tuple[LlmMessage, ...]
+    max_output_tokens: int
+    system: str = ""
+    temperature: float = 0.2
+
+
+@dataclass(frozen=True, slots=True)
+class StreamStart:
+    """Sent once, before the first text: which model answers and whether it is the fallback."""
+
+    model: str
+    fallback_used: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """Token counts as the provider reports them (`None` when it does not)."""
+
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    truncated: bool = False  # the provider stopped at the output limit
+
+
+LlmEvent = StreamStart | TextDelta | Usage
+
+
+@dataclass(frozen=True, slots=True)
+class LlmCompletion:
+    text: str
+    model: str
+    fallback_used: bool = False
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+
+
+class LlmError(Exception):
+    """Base class of every failure a provider may report. Never carries prompt or answer text."""
+
+    retryable: bool = False
+
+    def __init__(self, message: str = "", *, retryable: bool | None = None) -> None:
+        super().__init__(message or type(self).__name__)
+        if retryable is not None:
+            self.retryable = retryable
+
+
+class LlmRateLimitedError(LlmError):
+    """HTTP 429 or the provider's own quota error."""
+
+    retryable = True
+
+
+class LlmTimeoutError(LlmError):
+    """No answer (or no further data) in time."""
+
+    retryable = True
+
+
+class LlmUnavailableError(LlmError):
+    """The provider is down, unreachable or misconfigured. Retryable only for 5xx and transport
+    failures; a rejected key or an unknown model is not worth another attempt."""
+
+    retryable = True
+
+
+class LlmSafetyBlockedError(LlmError):
+    """The provider refused the prompt or stopped the answer for safety reasons. Not retried."""
+
+    retryable = False
+
+
+class LlmClient(Protocol):
+    def model_for(self, task: LlmTask) -> str:
+        """The model that serves `task` (what `meta.model` reports)."""
+        ...
+
+    def stream(self, request: LlmRequest) -> AsyncGenerator[LlmEvent, None]: ...
+
+    async def complete(self, request: LlmRequest) -> LlmCompletion: ...
+
+
+async def collect(client_name: str, events: AsyncGenerator[LlmEvent, None]) -> LlmCompletion:
+    """Reads a whole stream into one completion (the rewrite is not streamed to anyone)."""
+    parts: list[str] = []
+    model = client_name
+    fallback_used = False
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    async for event in events:
+        if isinstance(event, TextDelta):
+            parts.append(event.text)
+        elif isinstance(event, StreamStart):
+            model, fallback_used = event.model, event.fallback_used
+        else:
+            tokens_in, tokens_out = event.tokens_in, event.tokens_out
+    return LlmCompletion("".join(parts), model, fallback_used, tokens_in, tokens_out)

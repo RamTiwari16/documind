@@ -179,4 +179,48 @@ public class AuditHandlerTests
 
         item.ShouldBe(new AuditLogItem(row.Id, row.OccurredAt, user, "folder.created", AuditOutcome.Denied, "Folder", "f-1", "corr-1", "d"));
     }
+
+    [Fact]
+    public async Task Items_of_an_AI_turn_expose_the_model_template_sources_tokens_latency_and_flags()
+    {
+        var ai = new AuditAiDetails("document_question", "model-x", "system.v1", """["d-1"]""", 120, 12, 840, "no_relevant_chunks");
+        var row = AuditLog.Record(_clock.UtcNow, Guid.NewGuid(), "chat.no_relevant_chunks", AuditOutcome.Success, "Chat", "c-1", "corr-1", "chat=c-1;sources=1", ai);
+        _db.AuditLogs.Add(row);
+
+        var item = (await List(new ListAuditLogsQuery(Action: "chat."))).Value.Items.Single();
+
+        item.Intent.ShouldBe("document_question");
+        item.Model.ShouldBe("model-x");
+        item.TemplateVersion.ShouldBe("system.v1");
+        item.SourcesJson.ShouldBe("""["d-1"]""");
+        item.TokensIn.ShouldBe(120);
+        item.TokensOut.ShouldBe(12);
+        item.LatencyMs.ShouldBe(840);
+        item.GuardrailFlags.ShouldBe("no_relevant_chunks");
+    }
+
+    [Fact]
+    public void Record_keeps_the_AI_details_of_an_entry_on_the_staged_row()
+    {
+        var ai = new AuditAiDetails("document_question", "model-x", "system.v1", """["d-1"]""", 120, 12, 840, "refused");
+
+        Trail().Record(new AuditEntry("chat.message_refused", AuditOutcome.Denied, Guid.NewGuid(), "Chat", "c-1", "chat=c-1;sources=1", ai));
+
+        var row = _db.AuditLogs.Single();
+        row.Model.ShouldBe("model-x");
+        row.TemplateVersion.ShouldBe("system.v1");
+        row.TokensOut.ShouldBe(12);
+        row.GuardrailFlags.ShouldBe("refused");
+    }
+
+    [Fact]
+    public void An_entry_without_AI_details_leaves_the_AI_columns_empty()
+    {
+        Trail().Record(new AuditEntry("folder.created", AuditOutcome.Success));
+
+        var row = _db.AuditLogs.Single();
+        row.Model.ShouldBeNull();
+        row.SourcesJson.ShouldBeNull();
+        row.TokensIn.ShouldBeNull();
+    }
 }

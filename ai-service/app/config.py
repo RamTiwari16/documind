@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _COMMON = SettingsConfigDict(
@@ -11,6 +11,15 @@ _COMMON = SettingsConfigDict(
     extra="ignore",
     hide_input_in_errors=True,
 )
+
+
+CONTEXT_HEADROOM = 1.2  # the token estimate is rough: Ollama's window must beat the budget by 20%
+EMBED_AND_SEARCH_ALLOWANCE_SECONDS = 5.0  # embedding the question and one Qdrant search
+# The .NET relay gives up on a silent AI service after this long (`AiService:StreamIdleTimeout`,
+# ADR-010).
+STREAM_IDLE_LIMIT_SECONDS = 240.0
+# A local model that has to load first is slow to answer: its rewrite gets at least this long.
+OLLAMA_REWRITE_MIN_SECONDS = 30.0
 
 
 class Settings(BaseSettings):
@@ -26,6 +35,125 @@ class Settings(BaseSettings):
     internal_api_key: SecretStr = Field(min_length=32)
     gemini_api_key: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    # --- Models (spec 3: names come from configuration only; there is no default in the code) ---
+    # With a Gemini key set, both names are required: the service refuses to start without them.
+    llm_model_main: str | None = Field(default=None, min_length=1)  # the answer
+    llm_model_small: str | None = Field(default=None, min_length=1)  # the follow-up rewrite
+    llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    # Thinking tokens count against the answer budget on models that think; unset = the model's own
+    # default, 0 = off where the model allows it, -1 = automatic.
+    llm_thinking_budget: int | None = Field(default=None, ge=-1)
+    # A call that sends nothing for this long counts as a timeout (retried before the first token).
+    llm_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    # Retries of the primary model before the first token (spec: max 2), then the local fallback.
+    llm_max_retries: int = Field(default=2, ge=0, le=2)
+    llm_backoff_base_seconds: float = Field(default=1.0, ge=0.0)
+    llm_backoff_cap_seconds: float = Field(default=8.0, ge=0.0)
+    # The follow-up rewrite is optional, so it gets one quick attempt on the primary model only (no
+    # retries, no Ollama): a slow rewrite must not eat the time the answer needs.
+    llm_rewrite_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+
+    # Ollama: the offline model and the fallback when Gemini fails. No model = no fallback.
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str | None = Field(default=None, min_length=1)
+    ollama_timeout_seconds: float = Field(default=120.0, gt=0.0)
+    # Ollama drops the OLDEST tokens of a prompt longer than this, which is the system prompt. The
+    # default fits the default token budget below with room to spare (checked at start-up).
+    ollama_num_ctx: int = Field(default=12288, ge=2048, le=131072)
+
+    # --- Retrieval (spec component 2) ---
+    retrieval_top_k: int = Field(default=6, ge=1, le=20)
+    # Cosine similarity a chunk needs to count as relevant. e5 vectors sit in a narrow high band
+    # (unrelated text scores about 0.7), so this is high. A documented starting point that the M7
+    # evaluation tunes, not a measurement.
+    retrieval_score_threshold: float = Field(default=0.78, ge=0.0, le=1.0)
+    qdrant_url: str = "http://localhost:6333"
+    # Use Qdrant's read-only key here if you configured one: this service only searches.
+    qdrant_api_key: SecretStr | None = None
+    qdrant_collection: str = Field(default="documind_chunks", min_length=1)
+    # "e5" is the real local model (needs the `embeddings` extra and a downloaded model); "fake"
+    # gives deterministic vectors for tests and trying the service: never real documents.
+    embedding_backend: Literal["e5", "fake"] = "e5"
+    embedding_model: str = "intfloat/multilingual-e5-small"
+
+    # --- Token budget (spec component 11), in estimated tokens ---
+    budget_system_tokens: int = Field(default=800, ge=100)
+    budget_user_context_tokens: int = Field(default=200, ge=50)
+    budget_memories_tokens: int = Field(default=200, ge=0)
+    budget_history_tokens: int = Field(default=1_500, ge=0)
+    budget_documents_tokens: int = Field(default=4_000, ge=0)
+    budget_answer_tokens: int = Field(default=1_000, ge=64)
+
+    @field_validator("ollama_url", "qdrant_url")
+    @classmethod
+    def _http_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("must start with http:// or https://")
+        return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def _gemini_needs_model_names(self) -> "Settings":
+        # No fallback to a hard-coded model: a key without model names would fail on the first
+        # question, so it fails at start-up instead (the message never contains the key).
+        key = self.gemini_api_key.get_secret_value() if self.gemini_api_key else ""
+        if key and not (self.llm_model_main and self.llm_model_small):
+            raise ValueError(
+                "LLM_MODEL_MAIN and LLM_MODEL_SMALL must be set when GEMINI_API_KEY is set"
+            )
+        if self.llm_backoff_cap_seconds < self.llm_backoff_base_seconds:
+            raise ValueError("LLM_BACKOFF_CAP_SECONDS must not be below LLM_BACKOFF_BASE_SECONDS")
+        if self.ollama_model and self.ollama_num_ctx < self.budget_total_tokens * CONTEXT_HEADROOM:
+            # Ollama silently drops the oldest tokens, which is the system prompt with the rules.
+            raise ValueError(
+                "OLLAMA_NUM_CTX must be at least "
+                f"{CONTEXT_HEADROOM} times the sum of the BUDGET_* settings "
+                f"({self.budget_total_tokens} tokens)"
+            )
+        return self
+
+    @property
+    def budget_total_tokens(self) -> int:
+        return (
+            self.budget_system_tokens
+            + self.budget_user_context_tokens
+            + self.budget_memories_tokens
+            + self.budget_history_tokens
+            + self.budget_documents_tokens
+            + self.budget_answer_tokens
+        )
+
+    @property
+    def rewrite_timeout_seconds(self) -> float:
+        """The rewrite's time limit: `LLM_REWRITE_TIMEOUT_SECONDS`, but not under 30 s when the
+        rewrite runs on Ollama (no Gemini key), whose first call may have to load the model."""
+        has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
+        if has_gemini or not self.ollama_model:
+            return self.llm_rewrite_timeout_seconds
+        return max(self.llm_rewrite_timeout_seconds, OLLAMA_REWRITE_MIN_SECONDS)
+
+    @property
+    def worst_case_first_token_seconds(self) -> float:
+        """The longest the service can stay silent before its first SSE event (`meta`), when every
+        model call takes as long as it is allowed to: the rewrite, the embedding and search
+        (allowance), then the answer on the primary model (attempts, backoff) and on the fallback.
+        The .NET relay's idle timeout must be longer than this (ADR-010)."""
+        has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
+        primary_timeout = self.llm_timeout_seconds if has_gemini else self.ollama_timeout_seconds
+        attempts = 1 + self.llm_max_retries if (has_gemini or self.ollama_model) else 0
+        backoff = sum(
+            min(self.llm_backoff_cap_seconds, self.llm_backoff_base_seconds * 2.0**attempt)
+            for attempt in range(max(0, attempts - 1))
+        )
+        fallback = self.ollama_timeout_seconds if has_gemini and self.ollama_model else 0.0
+        rewrite = self.rewrite_timeout_seconds
+        return (
+            rewrite
+            + EMBED_AND_SEARCH_ALLOWANCE_SECONDS
+            + attempts * primary_timeout
+            + backoff
+            + fallback
+        )
 
 
 class WorkerSettings(BaseSettings):

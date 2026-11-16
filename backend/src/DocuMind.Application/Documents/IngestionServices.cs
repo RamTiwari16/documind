@@ -1,5 +1,6 @@
 using DocuMind.Application.Abstractions;
 using DocuMind.Application.Contracts.Audit;
+using DocuMind.Application.Contracts.Documents;
 using DocuMind.Domain.Contracts.Audit;
 using DocuMind.Domain.Documents;
 using Microsoft.EntityFrameworkCore;
@@ -199,6 +200,34 @@ public sealed class StuckDocumentSweeper(IAppDbContext db, IAuditTrail audit, IC
         }
 
         return swept;
+    }
+}
+
+public sealed class DocumentCatalog(IAppDbContext db) : IDocumentCatalog
+{
+    public async Task<IReadOnlyDictionary<Guid, Guid>> GetFolderIdsAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken cancellationToken)
+    {
+        if (documentIds.Count == 0)
+        {
+            return new Dictionary<Guid, Guid>();
+        }
+
+        return await db.Documents
+            .Where(d => documentIds.Contains(d.Id))
+            .ToDictionaryAsync(d => d.Id, d => d.FolderId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyCollection<Guid>> GetNotReadyIdsAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken cancellationToken)
+    {
+        if (documentIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await db.Documents
+            .Where(d => documentIds.Contains(d.Id) && d.Status != DocumentStatus.Ready)
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
     }
 }
 
