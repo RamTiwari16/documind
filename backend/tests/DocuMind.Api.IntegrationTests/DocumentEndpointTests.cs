@@ -405,7 +405,7 @@ public class DocumentEndpointTests(ApiFactory factory) : IClassFixture<ApiFactor
         // The chunked-body case cannot be made to fail like this on the in-memory test server (it has no Kestrel body limit),
         // so the mapping is checked directly.
         static int StatusOf(Exception exception) =>
-            ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)Api.Documents.DocumentEndpoints.UnreadableUpload(exception, 1024)).StatusCode!.Value;
+            ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)Api.Documents.DocumentsController.UnreadableUpload(exception, 1024)).StatusCode!.Value;
 
         StatusOf(new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge)).ShouldBe(413);
         StatusOf(new BadHttpRequestException("Reading the request body timed out.", StatusCodes.Status408RequestTimeout)).ShouldBe(408);

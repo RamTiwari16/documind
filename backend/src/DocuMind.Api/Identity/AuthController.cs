@@ -4,6 +4,10 @@ using DocuMind.Application.Abstractions;
 using DocuMind.Application.Abstractions.Messaging;
 using DocuMind.Application.Identity;
 using DocuMind.Domain.Common;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace DocuMind.Api.Identity;
 
@@ -12,83 +16,74 @@ public sealed record LoginRequest(string? Email, string? Password);
 /// <summary>The response body of login and refresh. The refresh token is NOT in it: it only ever travels as an HttpOnly cookie.</summary>
 public sealed record AuthResponse(string AccessToken, string TokenType, int ExpiresIn, UserProfile User);
 
-internal sealed class AuthEndpoints : IEndpointModule
+[Route("api")]
+public sealed class AuthController : ApiControllerBase
 {
-    public void Map(IEndpointRouteBuilder app)
-    {
-        var auth = app.MapGroup("/api/auth").AllowAnonymous();
-
-        auth.MapPost("/login", LoginAsync)
-            .RequireRateLimiting(RateLimitPolicies.Login)
-            .WithName("Login");
-
-        auth.MapPost("/refresh", RefreshAsync)
-            .RequireRateLimiting(RateLimitPolicies.Refresh)
-            .AddEndpointFilter<SameOriginFilter>()
-            .WithName("RefreshToken");
-
-        auth.MapPost("/logout", LogoutAsync)
-            .AddEndpointFilter<SameOriginFilter>()
-            .WithName("Logout");
-
-        // Authenticated (the fallback policy applies): who am I?
-        app.MapGet("/api/me", MeAsync).WithName("GetMe");
-    }
-
-    private static async Task<IResult> LoginAsync(
-        LoginRequest? body,
-        ICommandHandler<LoginCommand, AuthTokens> handler,
-        IClock clock,
-        HttpContext http,
+    [HttpPost("auth/login", Name = "Login")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Login)]
+    public async Task<IActionResult> LoginAsync(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] LoginRequest? body,
+        [FromServices] ICommandHandler<LoginCommand, AuthTokens> handler,
+        [FromServices] IClock clock,
         CancellationToken cancellationToken)
     {
         var result = await handler.Handle(new LoginCommand(body?.Email ?? string.Empty, body?.Password ?? string.Empty), cancellationToken);
-        return result.IsFailure ? result.Error.ToProblem() : Issue(result.Value, http, clock);
+        return result.IsFailure ? ProblemFor(result.Error) : Issue(result.Value, clock);
     }
 
-    private static async Task<IResult> RefreshAsync(
-        ICommandHandler<RefreshCommand, AuthTokens> handler,
-        IClock clock,
-        HttpContext http,
+    [HttpPost("auth/refresh", Name = "RefreshToken")]
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.Refresh)]
+    [ServiceFilter(typeof(SameOriginFilter))]
+    public async Task<IActionResult> RefreshAsync(
+        [FromServices] ICommandHandler<RefreshCommand, AuthTokens> handler,
+        [FromServices] IClock clock,
         CancellationToken cancellationToken)
     {
-        var result = await handler.Handle(new RefreshCommand(RefreshCookie.Read(http.Request)), cancellationToken);
+        var result = await handler.Handle(new RefreshCommand(RefreshCookie.Read(Request)), cancellationToken);
         if (result.IsFailure)
         {
             // Only a definitively dead token (unknown, expired, revoked, reused) clears the cookie. A lost race (409) must
             // not: the winner's response carries the live cookie, and clearing it here would sign the user out.
             if (result.Error != IdentityErrors.RefreshConflict)
             {
-                RefreshCookie.Delete(http.Response);
+                RefreshCookie.Delete(Response);
             }
 
-            return result.Error.ToProblem();
+            return ProblemFor(result.Error);
         }
 
-        return Issue(result.Value, http, clock);
+        return Issue(result.Value, clock);
     }
 
-    private static async Task<IResult> LogoutAsync(
-        ICommandHandler<LogoutCommand> handler,
-        HttpContext http,
+    [HttpPost("auth/logout", Name = "Logout")]
+    [AllowAnonymous]
+    [ServiceFilter(typeof(SameOriginFilter))]
+    public async Task<IActionResult> LogoutAsync(
+        [FromServices] ICommandHandler<LogoutCommand> handler,
         CancellationToken cancellationToken)
     {
-        var result = await handler.Handle(new LogoutCommand(RefreshCookie.Read(http.Request)), cancellationToken);
-        RefreshCookie.Delete(http.Response);
-        return result.IsFailure ? result.Error.ToProblem() : Results.NoContent();
+        var result = await handler.Handle(new LogoutCommand(RefreshCookie.Read(Request)), cancellationToken);
+        RefreshCookie.Delete(Response);
+        return result.IsFailure ? ProblemFor(result.Error) : NoContent();
     }
 
-    private static async Task<IResult> MeAsync(IQueryHandler<GetCurrentUserQuery, UserProfile> handler, CancellationToken cancellationToken)
+    /// <summary>Authenticated (the fallback policy applies): who am I?</summary>
+    [HttpGet("me", Name = "GetMe")]
+    public async Task<IActionResult> MeAsync(
+        [FromServices] IQueryHandler<GetCurrentUserQuery, UserProfile> handler,
+        CancellationToken cancellationToken)
     {
         var result = await handler.Handle(new GetCurrentUserQuery(), cancellationToken);
-        return result.IsFailure ? result.Error.ToProblem() : Results.Ok(result.Value);
+        return result.IsFailure ? ProblemFor(result.Error) : Ok(result.Value);
     }
 
-    private static IResult Issue(AuthTokens tokens, HttpContext http, IClock clock)
+    private OkObjectResult Issue(AuthTokens tokens, IClock clock)
     {
-        RefreshCookie.Append(http.Response, tokens.RefreshToken, tokens.RefreshTokenExpiresAt);
+        RefreshCookie.Append(Response, tokens.RefreshToken, tokens.RefreshTokenExpiresAt);
         var expiresIn = Math.Max(0, (int)(tokens.AccessToken.ExpiresAt - clock.UtcNow).TotalSeconds);
-        return Results.Ok(new AuthResponse(tokens.AccessToken.Value, "Bearer", expiresIn, tokens.User));
+        return Ok(new AuthResponse(tokens.AccessToken.Value, "Bearer", expiresIn, tokens.User));
     }
 }
 

@@ -1,6 +1,7 @@
 using System.Data;
 using DocuMind.Application.Abstractions;
 using DocuMind.Domain.Audit;
+using DocuMind.Domain.Chats;
 using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
@@ -29,12 +30,16 @@ internal sealed class FakeDb
         var auditLogs = Set(AuditLogs);
         var documents = Set(Documents);
         var outbox = Set(OutboxMessages);
+        var chats = Set(Chats);
+        var chatMessages = Set(ChatMessages);
         Context.RefreshTokens.Returns(refreshTokens);
         Context.Folders.Returns(folders);
         Context.FolderPermissions.Returns(grants);
         Context.AuditLogs.Returns(auditLogs);
         Context.Documents.Returns(documents);
         Context.OutboxMessages.Returns(outbox);
+        Context.Chats.Returns(chats);
+        Context.ChatMessages.Returns(chatMessages);
 
         Context.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(_ =>
         {
@@ -75,6 +80,10 @@ internal sealed class FakeDb
     public List<Document> Documents { get; } = [];
 
     public List<OutboxMessage> OutboxMessages { get; } = [];
+
+    public List<Chat> Chats { get; } = [];
+
+    public List<ChatMessage> ChatMessages { get; } = [];
 
     public List<IDbContextTransaction> Transactions { get; } = [];
 

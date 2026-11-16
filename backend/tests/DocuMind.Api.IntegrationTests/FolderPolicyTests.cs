@@ -3,34 +3,41 @@ using DocuMind.Api.Http;
 using DocuMind.Api.Security;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 
 namespace DocuMind.Api.IntegrationTests;
 
 /// <summary>
-/// Test-only endpoints that sit behind the REAL CanReadFolder / CanWriteFolder policies, standing in for the upload and
-/// download endpoints of M2. They also include an endpoint that throws, to prove 500 bodies leak nothing.
+/// Test-only controller whose actions sit behind the REAL CanReadFolder / CanWriteFolder policies, standing in for the upload and
+/// download endpoints of M2. It also has an action that throws, to prove 500 bodies leak nothing.
 /// </summary>
-public sealed class PolicyProbeEndpoints : IEndpointModule
+[Route("test")]
+public sealed class PolicyProbeController : ApiControllerBase
 {
     public const string SecretExceptionText = "super-secret-connection-detail";
 
-    public void Map(IEndpointRouteBuilder app)
-    {
-        app.MapGet("/test/folders/{id:guid}/read", () => Results.Ok("read")).RequireFolderAccess(Policies.CanReadFolder);
-        app.MapGet("/test/folders/{id:guid}/write", () => Results.Ok("write")).RequireFolderAccess(Policies.CanWriteFolder);
-        app.MapGet("/test/boom", () => Results.Ok(Boom()));
-        app.MapGet("/test/open", () => Results.Ok("open")).AllowAnonymous();
-    }
+    [HttpGet("folders/{id:guid}/read")]
+    [RequireFolderAccess(Policies.CanReadFolder)]
+    public IActionResult Read(Guid id) => Ok("read");
 
-    private static string Boom() => throw new InvalidOperationException(SecretExceptionText);
+    [HttpGet("folders/{id:guid}/write")]
+    [RequireFolderAccess(Policies.CanWriteFolder)]
+    public IActionResult Write(Guid id) => Ok("write");
+
+    [HttpGet("boom")]
+    public IActionResult Boom() => Ok(Explode());
+
+    [HttpGet("open")]
+    [AllowAnonymous]
+    public IActionResult Open() => Ok("open");
+
+    private static string Explode() => throw new InvalidOperationException(SecretExceptionText);
 }
 
 public sealed class PolicyApiFactory : ApiFactory
 {
-    public PolicyApiFactory() => AddEndpointModule<PolicyProbeEndpoints>();
+    public PolicyApiFactory() => AddProbeController<PolicyProbeController>();
 }
 
 /// <summary>Acceptance criterion A8: the resource-based handler gives 404 / 403 / 200 exactly as ADR-003 says.</summary>
@@ -155,7 +162,7 @@ public class FolderPolicyTests(PolicyApiFactory factory) : IClassFixture<PolicyA
         response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
         response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
         var body = await response.Content.ReadAsStringAsync();
-        body.ShouldNotContain(PolicyProbeEndpoints.SecretExceptionText);
+        body.ShouldNotContain(PolicyProbeController.SecretExceptionText);
         body.ShouldNotContain("InvalidOperationException");
         body.ShouldNotContain("at DocuMind", Case.Insensitive);
         body.ShouldNotContain("stack", Case.Insensitive);

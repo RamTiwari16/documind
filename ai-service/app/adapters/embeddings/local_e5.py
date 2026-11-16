@@ -1,7 +1,7 @@
 """Local multilingual e5 embeddings through sentence-transformers (Apache-2.0), as spec 3 fixes.
 
 e5 models are trained with a prefix on every text: `passage: ` for documents, `query: ` for
-questions (the query side arrives with M3). Vectors are normalised, so cosine distance is a dot
+questions. Vectors are normalised, so cosine distance is a dot
 product. The library pulls in torch, so it is an optional extra (`uv sync --extra embeddings`,
 which the Docker image does) and is imported only when the first text arrives. Encoding is CPU
 bound, so it runs in a thread and the event loop stays free for the broker heartbeat.
@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import Any
 
 PASSAGE_PREFIX = "passage: "
+QUERY_PREFIX = "query: "
 
 
 class LocalE5Embedder:
@@ -36,6 +37,11 @@ class LocalE5Embedder:
         if not texts:
             return []
         return await asyncio.to_thread(self._encode, [PASSAGE_PREFIX + text for text in texts])
+
+    async def embed_queries(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return await asyncio.to_thread(self._encode, [QUERY_PREFIX + text for text in texts])
 
     def _encode(self, prefixed: list[str]) -> list[list[float]]:
         vectors = self._loaded().encode(

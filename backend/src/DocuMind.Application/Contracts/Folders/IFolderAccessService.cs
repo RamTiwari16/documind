@@ -15,6 +15,17 @@ public interface IFolderAccessService
     Task<FolderAccessResult> GetAccessAsync(Guid userId, Role role, Guid folderId, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// The folders a user may read, as ids: what the chat sends to the AI service as <c>allowedFolderIds</c> (spec 5.1 step 2). Built
+/// from the same rule as every folder endpoint (ADR-003: Admin all, others the folders with a Read or Write grant, nobody an empty
+/// list), so the chat can never see more than the folder endpoints show.
+/// </summary>
+public interface IReadableFolders
+{
+    /// <summary>Never null; empty when the user can read nothing. Ordered, so the same user gets the same list every time.</summary>
+    Task<IReadOnlyList<Guid>> GetReadableFolderIdsAsync(Guid userId, Role role, CancellationToken cancellationToken);
+}
+
 /// <summary>The answers every folder-scoped endpoint gives, in one place, so a document route and a folder route cannot drift apart.</summary>
 public static class FolderAccessErrors
 {

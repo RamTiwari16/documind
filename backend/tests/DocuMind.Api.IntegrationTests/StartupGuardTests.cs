@@ -137,6 +137,8 @@ public class StartupGuardTests
             ["Storage:RootPath"] = Path.Combine(Path.GetTempPath(), "documind-startup-" + Guid.NewGuid().ToString("N")),
             ["RabbitMq:Enabled"] = "false",
             ["Documents:BackgroundJobs"] = "false",
+            ["AiService:BaseUrl"] = "http://ai-service.invalid:8000",
+            ["AiService:InternalApiKey"] = TestSecrets.HexKey(),
         };
 
         foreach (var (key, value) in overrides)
@@ -235,6 +237,208 @@ public class StartupGuardTests
         var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
 
         failure.Message.ShouldContain(key);
+    }
+
+    // --- the AI service (M3) -------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("ai-service:8000")]
+    [InlineData("/relative/path")]
+    [InlineData("ftp://ai-service:8000")]
+    [InlineData("http://user:pass@ai-service:8000")]
+    [InlineData("http://ai-service:8000?x=1")]
+    public async Task A_bad_AI_service_url_stops_the_host_and_names_the_setting(string url)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["AiService:BaseUrl"] = url });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain("AiService:BaseUrl");
+    }
+
+    [Theory]
+    [InlineData("http://ai-service:8000")]
+    [InlineData("https://ai.internal.example/")]
+    public async Task A_plain_http_or_https_AI_service_url_is_accepted(string url)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["AiService:BaseUrl"] = url });
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("too-short-for-a-secret")]
+    public async Task A_missing_or_short_internal_API_key_stops_the_host_and_is_never_printed(string key)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["AiService:InternalApiKey"] = key });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain("AiService:InternalApiKey");
+        if (key.Trim().Length > 0)
+        {
+            failure.Message.ShouldNotContain(key);
+        }
+    }
+
+    [Fact]
+    public async Task A_key_of_exactly_32_characters_is_accepted()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["AiService:InternalApiKey"] = new string('k', 32) });
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("AiService:ConnectTimeout", "00:00:00")]
+    [InlineData("AiService:ConnectTimeout", "01:00:00")]
+    [InlineData("AiService:StreamIdleTimeout", "00:00:00")]
+    [InlineData("AiService:StreamIdleTimeout", "02:00:00")]
+    public async Task Silly_AI_service_timeouts_stop_the_host_and_name_the_setting(string key, string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { [key] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain(key);
+    }
+
+    [Fact]
+    public void The_AI_service_defaults_outlast_the_longest_silence_of_the_AI_service_and_bound_one_turn()
+    {
+        var defaults = new DocuMind.Infrastructure.Chats.AiServiceOptions();
+
+        // The AI service can be silent for about 223 s before its first event with its default settings (rewrite 10 s, three Gemini
+        // attempts of 30 s with 3 s of back-off, then the Ollama fallback at 120 s): the idle limit must not cut that off.
+        defaults.StreamIdleTimeout.ShouldBe(TimeSpan.FromMinutes(4));
+        defaults.StreamIdleTimeout.ShouldBeGreaterThan(TimeSpan.FromSeconds(223));
+        defaults.MaxStreamBytes.ShouldBe(1024 * 1024);
+        defaults.MaxEvents.ShouldBe(10_000);
+        defaults.MaxTurnDuration.ShouldBe(TimeSpan.FromMinutes(10));
+        defaults.MaxTurnDuration.ShouldBeGreaterThan(defaults.StreamIdleTimeout);
+    }
+
+    [Theory]
+    [InlineData("AiService:StreamIdleTimeout", "00:10:00")]
+    [InlineData("AiService:StreamIdleTimeout", "00:04:00")]
+    [InlineData("AiService:MaxStreamBytes", "1024")]
+    [InlineData("AiService:MaxStreamBytes", "67108864")]
+    [InlineData("AiService:MaxEvents", "1")]
+    [InlineData("AiService:MaxTurnDuration", "01:00:00")]
+    public async Task The_edges_of_the_allowed_AI_service_ranges_are_accepted(string key, string value)
+    {
+        var settings = new Dictionary<string, string?> { [key] = value };
+        if (key == "AiService:StreamIdleTimeout")
+        {
+            settings["AiService:MaxTurnDuration"] = "00:30:00"; // the deadline must exceed the idle limit
+        }
+
+        using var host = BuildHost(settings);
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("AiService:StreamIdleTimeout", "00:10:01")]
+    [InlineData("AiService:MaxStreamBytes", "1023")]
+    [InlineData("AiService:MaxStreamBytes", "67108865")]
+    [InlineData("AiService:MaxEvents", "0")]
+    [InlineData("AiService:MaxEvents", "1000001")]
+    [InlineData("AiService:MaxTurnDuration", "00:04:00")] // not longer than the idle limit
+    [InlineData("AiService:MaxTurnDuration", "00:03:00")]
+    [InlineData("AiService:MaxTurnDuration", "01:00:01")]
+    public async Task Values_outside_the_allowed_AI_service_ranges_stop_the_host_and_name_the_setting(string key, string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { [key] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain(key);
+    }
+
+    [Fact]
+    public async Task The_AI_client_is_a_plain_typed_client_without_a_retry_or_total_timeout_handler()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["AiService:ConnectTimeout"] = "00:00:03" });
+        await host.StartAsync();
+
+        // The typed client is registered under the name of its interface.
+        var name = nameof(DocuMind.Application.Chats.IAiChatClient);
+        var http = host.Services.GetRequiredService<IHttpClientFactory>().CreateClient(name);
+        var chain = new List<HttpMessageHandler>();
+        for (var handler = host.Services.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler(name); handler is not null;)
+        {
+            chain.Add(handler);
+            handler = (handler as DelegatingHandler)?.InnerHandler;
+        }
+
+        http.Timeout.ShouldBe(Timeout.InfiniteTimeSpan); // an answer may be long: no total timeout
+        http.BaseAddress!.ToString().ShouldBe("http://ai-service.invalid:8000/");
+        chain.Select(h => h.GetType().FullName).ShouldAllBe(
+            type => !type!.Contains("Resilience", StringComparison.OrdinalIgnoreCase) && !type.Contains("Polly", StringComparison.OrdinalIgnoreCase),
+            "a retry, hedging or timeout handler would repeat words the user has already read");
+        var primary = chain[^1].ShouldBeOfType<SocketsHttpHandler>();
+        primary.ConnectTimeout.ShouldBe(TimeSpan.FromSeconds(3));
+        primary.AutomaticDecompression.ShouldBe(System.Net.DecompressionMethods.None);
+        await host.StopAsync();
+    }
+
+    // --- the chat cap (M3) -----------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public async Task A_chat_cap_below_one_stops_the_host_and_names_the_setting(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Chats:MaxPerUser"] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain("Chats:MaxPerUser");
+    }
+
+    [Fact]
+    public async Task A_chat_cap_of_one_is_accepted_and_the_default_is_500()
+    {
+        new DocuMind.Infrastructure.Chats.ChatOptions().MaxPerUser.ShouldBe(500);
+        using var host = BuildHost(new Dictionary<string, string?> { ["Chats:MaxPerUser"] = "1" });
+
+        await host.StartAsync();
+
+        host.Services.GetRequiredService<DocuMind.Application.Chats.IChatSettings>().MaxChatsPerUser.ShouldBe(1);
+        await host.StopAsync();
+    }
+
+    // --- audit retention (M3) ------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("Audit:RetentionDays", "-1")]
+    [InlineData("Audit:RetentionDays", "36501")]
+    [InlineData("Audit:PurgeInterval", "00:00:10")]
+    public async Task Bad_audit_retention_settings_stop_the_host_and_name_the_setting(string key, string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { [key] = value });
+
+        var failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
+
+        failure.Message.ShouldContain(key);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("90")]
+    public async Task Zero_keeps_everything_and_a_number_of_days_is_accepted(string days)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Audit:RetentionDays"] = days });
+
+        await host.StartAsync();
+        await host.StopAsync();
     }
 
     [Fact]
