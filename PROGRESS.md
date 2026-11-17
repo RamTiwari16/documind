@@ -11,7 +11,7 @@ Wait for "go" before starting the next milestone.
 | M1 | Identity and RBAC | **done**, merged to main (local, not pushed) | `docs/plan/M1.md`, ADR-002..006; 9 review rounds, both reviewers APPROVE in round 9; backend only (the Angular login and admin screens are M4) |
 | M2 | Documents and ingestion | **done locally, merged into `main`** (3 review rounds, both reviewers APPROVE; broker/Qdrant/nginx/image behaviour NOT verified: first CI run decides) | `docs/plan/M2.md`, ADR-007, ADR-008; written without Docker: everything that needs a real RabbitMQ, Qdrant server or image build is covered by tests that CI must run (see known gaps) |
 | M3 | Ask with RAG | **done locally, merged into `main`** (3 review rounds, both reviewers APPROVE; real Qdrant, e5, Gemini, Ollama and nginx NOT verified: first CI or Docker run decides) | `docs/plan/M3.md` (incl. review rounds 1 and 2), ADR-010..012; chat module, SSE relay, RAG pipeline, streaming output filter, Gemini to Ollama fallback; nothing needing Docker has run (see known gaps) |
-| M4 | Angular app | todo | |
+| M4 | Angular app | **built and verified locally, in review** (branch `m4-angular-app`) | `docs/plan/M4.md`, ADR-013..015; login, shell, folders, upload with live status, chat with streaming, Stop and citations, admin users / permissions / audit, safe markdown, guards; the sign-in, access and chat-client e2e tests ran for real in Chromium against the API on LocalDB; nothing that needs Docker has run (see known gaps) |
 | M5 | Smart features | todo | |
 | M6 | Tools and model routing | todo | |
 | M7 | Evaluation and release | todo | |
@@ -31,9 +31,9 @@ Wait for "go" before starting the next milestone.
 | 9 | Tool / function calling | M6 | [ ] |
 | 10 | Intent classification | M5 | [ ] |
 | 11 | Context management | M3 (basic), M5 (full) | token budget [x] · full [ ] |
-| 12 | Response formatting | M4 (rendering), M5 | [ ] |
-| 13 | Authentication | M1 (API), M4 (UI) | API [x] · UI [ ] |
-| 14 | Authorization | M1 (API), M4 (UI) | API [x] (the internal key and context token for tools are M6) · UI [ ] |
+| 12 | Response formatting | M4 (rendering), M5 | rendering [x] (DOMPurify allow-list, http(s)-only links, `[n]` buttons only for server-sent sources, ADR-014) · JSON-schema output M5 [ ] |
+| 13 | Authentication | M1 (API), M4 (UI) | API [x] · UI [x] (token in memory, single-flight refresh, 401 recovery, ADR-013) |
+| 14 | Authorization | M1 (API), M4 (UI) | API [x] (the internal key and context token for tools are M6) · UI [x] (guards, `canMatch` admin chunk, `has-role`; usability only) |
 | 15 | PII protection | M5 | [ ] |
 | 16 | Prompt injection protection | M2 (ingestion scan), M3 | ingestion scan and Admin flag [x] · delimiters, output filter, canary [x] |
 | 17 | Fallback handling | M3 | [x] (Gemini retry, then Ollama; real providers not run) |
@@ -102,6 +102,11 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   (Intent, Model, TemplateVersion, tokens, ...) arrive with M3. Application now references `Microsoft.EntityFrameworkCore` and
   FluentValidation (the architecture test's allowlist says exactly that). A locked-out user cannot refresh but the refresh family is
   kept (plan A2 said "cannot refresh", unchanged; revoking the family on lock-out would let anyone end a victim's session).
+
+- **M4 decisions (ADR-013..015):** the access token lives only in memory and a reload restores the session from the refresh cookie; refreshes share one request (409 retried once, a 401 replays once, the bearer goes only to this app's `/api/`); guards and `has-role` are usability only and the e2e test shows the API itself answering 403 to a Viewer;
+  answers are markdown, then DOMPurify (short allow-list, http(s)-only links with `noopener noreferrer`), then citation **buttons made from the DOM and only for sources the server sent**, never `innerHTML`; the answer stream is `fetch` + `ReadableStream`
+  with Stop by abort, an interrupted stream becomes an error, and an `error` after tokens discards the partial text and re-reads the stored messages; the API contract is an OpenAPI snapshot produced by a test (behind `OpenApi:Enabled`, off by default) that
+  orval turns into the Angular client, with CI failing on any drift. Deviations: ngx-markdown is used only as the parser (the renderer is ours); `marked-katex-extension` is declared external because `ng serve` could not pre-bundle it.
 
 ## M0 security carry-over: what M1 did with each item
 
@@ -214,6 +219,13 @@ ingestion halves of 2 and 16 (upload, outbox, worker, Qdrant, injection scan, st
   the question limit is counted in UTF-16 units in .NET and code points in Python (safe direction); the `RECITATION` finish reason is treated as a cut-short answer; a start-up warning says when the settings allow a
   silence longer than the API's 4-minute idle limit (Ollama alone does: 398 s worst case); only **Ready** documents can be cited (M2's note about retrieval confirming Ready is done in the .NET gate, not in retrieval), so while a document is being reprocessed a question whose best chunks come from it is blocked (`citation_document_not_ready`) instead of answered from the others; the fix is a status in the Qdrant payload and a filter in the AI service (follow-up).
 - **M3, the budget estimate** (4 characters per token) is the same rough estimator as M2's; `OLLAMA_NUM_CTX` must be at least 1.2 times the sum of the `BUDGET_*` values (checked at start-up).
+
+- **M4, not verified on this machine (no Docker):** nginx in front of the app (the CSP and the SSE route), the compose stack, the new Playwright step in the CI `docker` job, "a document becomes Ready" in the browser,
+  and a real answer from Gemini or Ollama (the e2e chat answer is a scripted event stream unless `E2E_REAL_LLM=1`). What did run for real: the .NET API on LocalDB behind the Angular dev server, driven by 16 Playwright tests in Chromium
+  (sign-in, `returnUrl`, reload and sign-out, no token in storage, cookie flags, Viewer and Manager restrictions with the API's real 403, the admin pages with real data, upload and delete, the chat client with scripted answers, hostile output in a real DOM).
+- **M4, scheduled but NOT built: Admin unlock, password reset, deactivate and revoke-sessions** (the M1 note says "with the M4 admin pages, before M7"). They need new backend use cases, endpoints and audit events that are not in the spec's M4 row, so the admin pages are users (list, create, change role), folder permissions and the audit log only. Needs a decision: do them now, or as their own step before M7.
+- **M4, known limits (ADR-013, ADR-014):** a sign-out or session end is not broadcast to other tabs; the token is refreshed on a 401 rather than before it expires; a citation click highlights the source under the answer (there is no document viewer endpoint); a chat shows its first 200 messages and the chat list its first 50; the permission editor and the audit filter offer the first 200 users; the client's 20 MB upload hint is a constant while the server limit is configurable (the server's answer is what is shown); the audit table shows no tool calls until M6; Angular's sanitiser logs a console warning for each URL it strips (dev mode).
+- **M4, small items:** `OpenApi:Enabled` is off in compose and production on purpose (Scalar and the document are for Development and the test host); the e2e suite signs in about 17 times and the API allows 10 a minute, so `signIn` waits out a 429 (the first CI run takes a few minutes longer for it); `npm audit` shows nine moderate advisories, all in the ESLint toolchain and none in a package M4 added; Playwright downloads a Chromium build for the tests only.
 
 ## Review log
 

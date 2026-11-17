@@ -1,10 +1,11 @@
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { firstValueFrom } from 'rxjs';
 import { ConfirmData, confirm } from './confirm-dialog.component';
 import { EmptyStateComponent } from './empty-state.component';
 import { IconComponent } from './icon.component';
+import { PagerComponent } from './pager.component';
 
 const HOSTILE = '<img src=x onerror="window.__pwned=true">.pdf';
 
@@ -88,5 +89,53 @@ describe('IconComponent', () => {
 
     expect(svg.getAttribute('aria-hidden')).toBe('true');
     expect(svg.querySelector('path')?.getAttribute('d')).toMatch(/^M2\.01 21/);
+  });
+});
+
+describe('PagerComponent', () => {
+  @Component({
+    imports: [PagerComponent],
+    template: `<app-pager
+      [page]="page()"
+      [pageCount]="count()"
+      (pageChange)="requested.push($event)"
+    />`,
+  })
+  class PagerHost {
+    readonly page = signal(2);
+    readonly count = signal(5);
+    readonly requested: number[] = [];
+  }
+
+  async function render() {
+    const fixture = TestBed.createComponent(PagerHost);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const buttons = () => Array.from(root.querySelectorAll('button')) as HTMLButtonElement[];
+    return { fixture, host: fixture.componentInstance, root, buttons };
+  }
+
+  it('says where the reader is and asks for the neighbouring pages', async () => {
+    const { host, root, buttons } = await render();
+
+    expect(root.textContent).toContain('Page 2 of 5');
+    buttons()[0].click();
+    buttons()[1].click();
+
+    expect(host.requested).toEqual([1, 3]);
+  });
+
+  it('cannot go before the first or past the last page', async () => {
+    const { host, fixture, buttons } = await render();
+
+    host.page.set(1);
+    await fixture.whenStable();
+    expect(buttons()[0].disabled).toBe(true);
+    expect(buttons()[1].disabled).toBe(false);
+
+    host.page.set(5);
+    await fixture.whenStable();
+    expect(buttons()[0].disabled).toBe(false);
+    expect(buttons()[1].disabled).toBe(true);
   });
 });

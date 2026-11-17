@@ -8,11 +8,13 @@
     "watch": "ng build --watch --configuration development",
     "test": "ng test --no-watch && npm run test:architecture",
     "lint": "ng lint",
-    "test:architecture": "node --test tools/boundaries.test.js",
+    "test:architecture": "node --test tools/boundaries.test.js tools/security-rules.test.js",
     "format:check": "prettier --check \"src/**/*.{ts,html,scss}\"",
     "api:generate": "orval --config orval.config.ts",
     "api:check": "npm run api:generate && git diff --exit-code -- src/app/core/api src/app/shared/api",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "check:dist": "node --test tools/dist-check.test.js",
+    "typecheck:e2e": "tsc -p e2e/tsconfig.json"
   },
   "private": true,
   "packageManager": "npm@11.16.0",
@@ -37,6 +39,7 @@
     "@angular/compiler-cli": "^22.2.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "1.65.1",
+    "@types/node": "24.10.1",
     "angular-eslint": "22.6.0",
     "eslint": "^10.12.0",
     "eslint-plugin-boundaries": "^7.4.1",
