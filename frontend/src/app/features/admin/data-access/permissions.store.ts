@@ -150,7 +150,9 @@ export class PermissionsStore {
     this.saveError.set(null);
     this.foldersApi.getFolderPermissions(id).subscribe({
       next: (latest) => {
-        if (this.folderId() !== id) {
+        if (this.folderId() !== id || this.draft() !== sent) {
+          // Another folder was chosen meanwhile (or the same one chosen again, which starts a new draft): this save belongs to a screen
+          // that is gone, and must not send a draft the person is no longer looking at.
           this.saving.set(false);
           return;
         }

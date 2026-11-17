@@ -59,13 +59,19 @@ module.exports = defineConfig([
     rules: {
       'no-restricted-properties': [
         'error',
-        ...['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment'].map(
-          (property) => ({
-            property,
-            message:
-              'Do not turn text into markup: use text interpolation, or the DocumentFragment from shared/markdown (ADR-014).',
-          }),
-        ),
+        ...[
+          'innerHTML',
+          'outerHTML',
+          'insertAdjacentHTML',
+          'createContextualFragment',
+          'setHTMLUnsafe',
+          'parseHTMLUnsafe',
+          'srcdoc',
+        ].map((property) => ({
+          property,
+          message:
+            'Do not turn text into markup: use text interpolation, or the DocumentFragment from shared/markdown (ADR-014).',
+        })),
         ...[
           'bypassSecurityTrustHtml',
           'bypassSecurityTrustScript',

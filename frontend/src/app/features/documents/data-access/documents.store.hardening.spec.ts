@@ -185,3 +185,58 @@ describe('DocumentsStore: hardening', () => {
     });
   });
 });
+
+describe('DocumentsStore: late answers (review round 2)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    try {
+      controller?.verify();
+    } finally {
+      controller = null;
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('does not hide a document that was uploaded while a poll was already on its way', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { store, http } = setup();
+    open(store, http, A, [doc('a', 'Pending')]);
+    vi.advanceTimersByTime(POLL_FAST_MS);
+    const poll = http.expectOne(isList(A)); // asked before the upload finished ...
+
+    store.upload([pdf('new.pdf')]);
+    const upload = await vi.waitFor(() => http.expectOne((r) => r.method === 'POST'));
+    upload.flush(doc('new', 'Pending'), { status: 201, statusText: 'Created' });
+    expect(store.documents().map((d) => d.id)).toEqual(['new', 'a']);
+    poll.flush(page([doc('a', 'Ready')])); // ... and answered after it, without the new one
+
+    expect(store.documents().map((d) => d.id)).toEqual(['new', 'a']);
+    expect(store.documents()[1].status).toBe('Ready');
+  });
+
+  it('does not bring back a document that was deleted while a "Show more" page was on its way', () => {
+    const { store, http } = setup();
+    open(store, http, A, [doc('a'), doc('b')], 4);
+    store.loadMore();
+    const more = http.expectOne(isList(A));
+
+    store.remove(store.documents()[0]);
+    http
+      .expectOne((r) => r.method === 'DELETE')
+      .flush(null, { status: 204, statusText: 'No Content' });
+    more.flush({ items: [doc('a'), doc('c')], page: 2, pageSize: 50, totalCount: 4 });
+
+    expect(store.documents().map((d) => d.id)).toEqual(['b', 'c']);
+  });
+
+  it('sends nothing for a file that was still being checked when the page went away', async () => {
+    const { store, http } = setup();
+    open(store, http, A, []);
+
+    store.upload([pdf()]);
+    TestBed.resetTestingModule(); // the page is gone while the file is read
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    http.expectNone((r) => r.method === 'POST');
+  });
+});

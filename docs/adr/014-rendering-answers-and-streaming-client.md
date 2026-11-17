@@ -20,8 +20,8 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
    short allow-list**, then a pass of our own over the links, then citation buttons made from the DOM. The result is a `DocumentFragment` that is
    appended as it is. Nothing assigns `innerHTML`, and the HTML is never serialised and parsed again (that is how mutation XSS gets in).
 2. **Allow-list:** paragraphs, line breaks, rules, emphasis, `code`/`pre`, quotes, lists, headings 1 to 6, tables, links. **No** `img`, `svg`, `math`,
-   `script`, `style`, `iframe`, `object`, `form`, `input`, `button`, `base`, `meta`, `link` from the model; attributes are `href` and `title` only
-   (no `class`, `id`, `style`, `on*`, `data-*`, `aria-*`).
+   `script`, `style`, `iframe`, `object`, `form`, `input`, `button`, `base`, `meta`, `link` from the model; the only attribute is `href` (no `title`:
+   a tooltip naming another host would spoof the destination label below; no `class`, `id`, `style`, `on*`, `data-*`, `aria-*`).
 3. **Links:** after trimming, the value must **start with `http://` or `https://`** (not a `new URL(...)` scheme check, which lets `//host` and
    `\host` through). Anything else (`javascript:`, `data:`, `mailto:`, `//host`, `\host`, relative, empty, a control character first) loses the
    link and **keeps its text**. A link that stays gets `target="_blank"` and `rel="noopener noreferrer"`, whatever the model asked for. The rule is
@@ -37,11 +37,12 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
    arrives after a newer one was requested is dropped. A repaint depends on the **values** of the text and of the citation numbers, not on the array that
    holds them (the parent builds a new array on every change-detection pass, which first repainted every finished answer on every token; found in
    review and covered by two tests).
-7. **It never fails and never hands back something huge.** An answer longer than 20,000 characters, a run of 24 quote markers, a tree deeper than 32
+7. **It never fails and never hands back something huge.** An answer longer than 8,000 characters, a run of 24 quote markers, a tree deeper than 32
    levels, or input that makes the parser throw (marked overflows its stack on a few thousand `*` or `>`) is shown as **plain text**, which is inert. A
    blank bubble would look like a finished answer. (In Playwright's default headless shell about 170 nested quotes crashed the renderer.)
 8. **Links show where they go.** A link survives only as `http(s)://` with `noopener noreferrer`, and is followed by its host in text the model cannot
-   style: `link text (host)`. The system prompt forbids external links and the backend filter strips most, so any link in an answer is an anomaly; but
+   style (isolated from right-to-left text around it): `link text (host)`. An address a browser cannot use (`http://[123]/`) is not a link at all:
+   it becomes its text. The system prompt forbids external links and the backend filter strips most, so any link in an answer is an anomaly; but
    ADR-011 says bare domains and `www.` text can pass the filter, marked's GFM autolinker turns them into links, and a click would send whatever the model
    put in the URL (for example the user's question, if a hostile document asked for it). Showing the host does not stop a click; it lets the reader see
    it. **Residual risk, for the M7 threat model and the owner:** answers may contain clickable external links. Removing them entirely (render every link
@@ -49,21 +50,21 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
 
 ### Streaming (`features/chat/data-access`)
 
-7. `fetch` is called **only** in `ChatStream` (a test fails if it appears anywhere else), with the Authorization header, `cache: 'no-store'`, a
+9. `fetch` is called **only** in `ChatStream` (a test fails if it appears anywhere else), with the Authorization header, `cache: 'no-store'`, a
    correlation id, and the chat id validated as a GUID first (it comes from the address bar). Unsubscribing aborts the request: that is **Stop**.
-8. **SSE parsing** is a pure class: `\n`, `\r\n` and `\r` line endings (also split between chunks), comments, `event:` and multi-line `data:`, a byte
+10. **SSE parsing** is a pure class: `\n`, `\r\n` and `\r` line endings (also split between chunks), comments, `event:` and multi-line `data:`, a byte
    order mark, a frame that never ends is never delivered, and a frame (or a line that never ends) over 1 MB is refused. Bytes are decoded with one
    `TextDecoder` (`stream: true`), so a character split between two chunks arrives whole. Tests give the **same events however the stream is cut**:
    at every position, one byte at a time, 300 random cuttings, including inside a 4-byte emoji.
-9. **A stream that ends with neither `done` nor `error`** becomes an `error` event (`interrupted`), so the screen never waits for an answer that has
+11. **A stream that ends with neither `done` nor `error`** becomes an `error` event (`interrupted`), so the screen never waits for an answer that has
    silently died. So do a 200 that is not an event stream (a proxy's error page), invalid JSON, or an event that does not match the contract
    (`protocol_error`); an unknown event name is skipped so the server can add events later (`tool`, M6, is known and ignored by the screen).
-10. **An `error` after tokens means "discard what was streamed"** (ADR-011): the partial text is removed, an error note says why in words (the relay
+12. **An `error` after tokens means "discard what was streamed"** (ADR-011): the partial text is removed, an error note says why in words (the relay
     sends fixed text per code, ADR-011 point 10), and the stored conversation is **read again**, so the screen shows exactly what the server saved (the
     fixed fallback), not what happened to stream.
-11. **Stop** keeps what has arrived and marks it "Stopped. This partial answer was not saved." (the server stores no assistant message for an
+13. **Stop** keeps what has arrived and marks it "Stopped. This partial answer was not saved." (the server stores no assistant message for an
     aborted turn, ADR-010). A question the server refused before answering (429, 502, no network, an over-long question) is put back in the box.
-12. Before the first byte only, a 401 refreshes and retries once (ADR-013). The store lives in the chat **shell component** (the parent of
+14. Before the first byte only, a 401 refreshes and retries once (ADR-013). The store lives in the chat **shell component** (the parent of
     `/chat` and `/chat/:id`), not in the page and **not in a route provider**: re-creating the page when a new chat gets its address must not cut the
     stream, but leaving the chat area, or the session ending, must destroy the store (a route-level provider is kept for the life of the app: see
     ADR-013, "Found in review"). The shell also provides the markdown parser, so ngx-markdown, marked and DOMPurify (about 120 kB) are downloaded with

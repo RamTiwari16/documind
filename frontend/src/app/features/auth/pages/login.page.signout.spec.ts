@@ -84,3 +84,34 @@ describe('LoginPage after a sign-out that did not reach the server', () => {
     expect((fixture.nativeElement as HTMLElement).querySelector('[role=status]')).toBeNull();
   });
 });
+
+describe('LoginPage: one sign-out retry at a time (review round 2)', () => {
+  it('disables the button while a retry is on its way, and offers it again if that retry fails', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClientTesting(),
+        provideRouter([]),
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const session = TestBed.inject(AuthSession);
+    session.logout().subscribe();
+    http.expectOne('/api/auth/logout').error(new ProgressEvent('error'));
+    const fixture = TestBed.createComponent(LoginPage);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const button = () => root.querySelector('[role=status] button') as HTMLButtonElement;
+
+    button().click();
+    await fixture.whenStable();
+    expect(button().disabled).toBe(true);
+    button().click(); // a second click while the first is still going does nothing
+    const retry = http.expectOne('/api/auth/logout');
+    retry.error(new ProgressEvent('error'));
+    await fixture.whenStable();
+
+    expect(button().disabled).toBe(false);
+    http.verify();
+  });
+});

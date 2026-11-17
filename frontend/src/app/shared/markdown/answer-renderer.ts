@@ -2,8 +2,11 @@ import { Injectable, inject } from '@angular/core';
 import { MarkdownService } from 'ngx-markdown';
 import { applyCitations, sanitizeAnswerHtml } from './answer-html';
 
-/** An answer longer than this is shown as plain text: the answer budget is about 1,000 tokens, so nothing real comes near it. */
-export const MAX_RENDERED_CHARS = 20_000;
+/**
+ * An answer longer than this is shown as plain text: the answer budget is about 1,000 tokens (a few thousand characters), so nothing real comes
+ * near it, and nested emphasis of this size already takes marked a noticeable time (it is re-parsed on every animation frame while streaming).
+ */
+export const MAX_RENDERED_CHARS = 8_000;
 /** Deeper than this (nested quotes or lists, which a hostile document can ask for) is shown as plain text: deep DOM trees crash some renderers. */
 export const MAX_NESTING = 32;
 /** A run of this many quote markers cannot be an answer; it is a way to build a deep tree. */

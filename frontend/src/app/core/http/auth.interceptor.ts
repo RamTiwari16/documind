@@ -11,6 +11,9 @@ import { statusOf } from './api-error';
  * a 401 triggers ONE refresh (shared by every request that failed at the same time) and the request is replayed ONCE. A request that
  * failed because it carried a token that has since been replaced is simply replayed with the new one: it must not cause a second
  * refresh, which the server would take for token reuse. A second 401, or a refresh the server refuses, ends the session.
+ * A request belongs to the sign-in it was made under (the session's epoch): if the user signed out, or somebody else signed in, while it was
+ * on its way, its 401 is just an error. It is neither refreshed nor replayed: replaying it would run it with the NEXT user's token, and
+ * refreshing for it would sign the client back in with a cookie that may still be live.
  * Login, refresh and logout are never touched.
  */
 export const authInterceptor: HttpInterceptorFn = (request, next) => {
@@ -27,10 +30,11 @@ export const authInterceptor: HttpInterceptorFn = (request, next) => {
         : request.clone({ setHeaders: { Authorization: `Bearer ${token}` } }),
     );
   const usedToken = tokens.token();
+  const epoch = session.epoch();
 
   return send(usedToken).pipe(
     catchError((error: unknown) => {
-      if (statusOf(error) !== 401) {
+      if (statusOf(error) !== 401 || session.epoch() !== epoch) {
         return throwError(() => error);
       }
 

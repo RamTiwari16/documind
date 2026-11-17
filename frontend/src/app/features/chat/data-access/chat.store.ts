@@ -42,8 +42,9 @@ const ERROR_WORDS: Readonly<Record<string, string>> = {
 
 /**
  * The chat screen's state: the list of chats, the open conversation, and the answer that is streaming in (ADR-014).
- * Provided on the chat route (not on a page), so it survives the page being re-created when a new chat gets its address, and a running
- * answer ends when the user leaves the chat area.
+ * Provided by the chat shell component (`ChatShell`): it survives the page being re-created when a new chat gets its address, and it is
+ * destroyed (aborting a running answer and dropping every message) when the user leaves the chat area or the session ends. NOT a route
+ * provider: route injectors are never destroyed (ADR-013, "Found in review").
  */
 @Injectable()
 export class ChatStore {

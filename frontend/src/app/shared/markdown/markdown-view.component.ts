@@ -53,6 +53,9 @@ import { AnswerRenderer } from './answer-renderer';
     :host ::ng-deep span.host {
       font: var(--mat-sys-label-small);
       color: var(--mat-sys-on-surface-variant);
+      /* Text the model wrote (link text with a right-to-left override) must not be able to reorder the destination it is next to. */
+      unicode-bidi: isolate;
+      direction: ltr;
     }
     :host ::ng-deep blockquote {
       margin-inline: 0;

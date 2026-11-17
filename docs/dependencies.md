@@ -154,8 +154,11 @@ Follow-up: Starlette warns that `TestClient` with `httpx` is deprecated in favou
 
 ## npm (`frontend/package.json`)
 
-Licences read from each package's `package.json` on 2026-11-17 (M4); `npm audit --audit-level=high` exits 0 (nine moderate advisories, all in the
-ESLint toolchain, none in a package added in M4).
+Licences read from each package's `package.json` on 2026-11-17 (M4). `npm audit --omit=dev --audit-level=high` (what ships) exits 0. The full
+`npm audit` is not clean any more: a high advisory published the same day, **picomatch ReDoS (GHSA-fc5q-39xc-vjpf, no fix available)**, reaches the
+build and test tooling through `@angular/build`, the CLI, orval, vitest and `eslint-plugin-boundaries`, and a moderate one in minimatch (nine moderate before it).
+None is in a package that ships. CI therefore gates on the runtime dependencies and reports the tooling as a non-blocking step until a fix exists:
+**revisit when picomatch has a fixed release** (a time-boxed exception, an owner decision).
 
 | Package | Version | Licence | Used for |
 |---|---|---|---|

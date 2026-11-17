@@ -50,7 +50,8 @@ const purifier = DOMPurify(window);
 export function sanitizeAnswerHtml(html: string): DocumentFragment {
   const fragment = purifier.sanitize(html, {
     ALLOWED_TAGS,
-    ALLOWED_ATTR: ['href', 'title'],
+    // No `title`: a tooltip naming a different host than the link goes to would be a free spoof of the destination label.
+    ALLOWED_ATTR: ['href'],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     ALLOWED_URI_REGEXP: SAFE_HREF,
@@ -92,7 +93,9 @@ function showDestination(link: HTMLAnchorElement, href: string): void {
   try {
     host = new URL(href).hostname;
   } catch {
-    return; // not a URL after all: the href check above would have refused it, so this is unreachable in practice
+    // Not a URL a browser can use (`http://[123]/`). Fail closed, like everything else here: it is text, not a link.
+    link.replaceWith(...Array.from(link.childNodes));
+    return;
   }
 
   const label = document.createElement('span');

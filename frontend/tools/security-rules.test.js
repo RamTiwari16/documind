@@ -158,3 +158,35 @@ test('ADR-013: the token store is read only by the interceptor, the stream clien
     'app/features/chat/data-access/chat-stream.service.ts',
   ]);
 });
+
+test('A17: the nginx Content-Security-Policy allows what the app needs and nothing more', () => {
+  const conf = fs.readFileSync(path.join(__dirname, '..', 'nginx.conf'), 'utf8');
+  const header = /add_header Content-Security-Policy "([^"]+)"/.exec(conf);
+  assert.ok(header, 'nginx.conf has no Content-Security-Policy header');
+  const policy = Object.fromEntries(
+    header[1]
+      .split(';')
+      .map((directive) => directive.trim())
+      .filter(Boolean)
+      .map((directive) => {
+        const [name, ...values] = directive.split(/\s+/);
+        return [name, values];
+      }),
+  );
+
+  for (const directive of ['default-src', 'script-src', 'connect-src', 'base-uri', 'form-action']) {
+    assert.deepEqual(policy[directive], ["'self'"], `${directive} must be 'self' only`);
+  }
+
+  assert.deepEqual(policy['object-src'], ["'none'"]);
+  assert.deepEqual(policy['frame-ancestors'], ["'none'"]);
+  assert.ok(!header[1].includes('unsafe-eval'), 'unsafe-eval must never be allowed');
+  assert.ok(
+    !policy['script-src'].includes("'unsafe-inline'"),
+    'inline scripts must never be allowed',
+  );
+  assert.ok(
+    !header[1].includes(' *') && !header[1].includes('http:') && !header[1].includes('https:'),
+    'no wildcard or remote origin',
+  );
+});

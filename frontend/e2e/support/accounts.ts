@@ -32,7 +32,7 @@ export async function signIn(page: Page, who: Account, startAt = '/login'): Prom
 
   for (let attempt = 0; ; attempt++) {
     await page.getByLabel('Email').fill(who.email);
-    await page.getByLabel('Password').fill(who.password);
+    await fillSecret(page, 'Password', who.password);
     const answer = page.waitForResponse(
       (r) => r.url().endsWith('/api/auth/login') && r.request().method() === 'POST',
     );
@@ -63,4 +63,16 @@ export async function apiToken(request: APIRequestContext, who: Account): Promis
   }
 
   return ((await response.json()) as { accessToken: string }).accessToken;
+}
+
+/**
+ * Types a secret into a labelled field. If that fails, Playwright's error would print the typed value in its call log (and CI would put
+ * it in the log and the report), so the failure is rethrown without it.
+ */
+async function fillSecret(page: Page, label: string, value: string): Promise<void> {
+  try {
+    await page.getByLabel(label).fill(value);
+  } catch {
+    throw new Error(`Could not type into the "${label}" field (the value is not shown).`);
+  }
 }
