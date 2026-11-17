@@ -1,0 +1,366 @@
+import { Component, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { provideMarkdown } from 'ngx-markdown';
+import type { ChatSummary } from '../../../shared/api/models';
+import { ChatListComponent } from './chat-list.component';
+import { COMPOSER_MAX_CHARS, ComposerComponent } from './composer.component';
+import { MessageListComponent, MessageView } from './message-list.component';
+
+const HOSTILE = '<img src=x onerror="window.__pwned=true">';
+const pwned = () => (window as unknown as Record<string, unknown>)['__pwned'];
+
+afterEach(() => delete (window as unknown as Record<string, unknown>)['__pwned']);
+
+// ---------------------------------------------------------------------------------------------------------------- chat list
+
+@Component({
+  imports: [ChatListComponent],
+  template: `<app-chat-list
+    [chats]="chats()"
+    [activeId]="activeId()"
+    [loading]="loading()"
+    [error]="error()"
+    (deleteRequested)="deleted.push($event)"
+  />`,
+})
+class ListHost {
+  readonly chats = signal<ChatSummary[]>([]);
+  readonly activeId = signal<string | null>(null);
+  readonly loading = signal(false);
+  readonly error = signal<string | null>(null);
+  readonly deleted: ChatSummary[] = [];
+}
+
+const chat = (id: string, title: string): ChatSummary => ({
+  id,
+  title,
+  createdAt: '2026-11-17T10:00:00Z',
+  updatedAt: '2026-11-17T10:05:00Z',
+});
+
+async function renderList(chats: ChatSummary[], activeId: string | null = null) {
+  TestBed.configureTestingModule({ providers: [provideRouter([])] });
+  const fixture = TestBed.createComponent(ListHost);
+  fixture.componentInstance.chats.set(chats);
+  fixture.componentInstance.activeId.set(activeId);
+  await fixture.whenStable();
+  return { fixture, host: fixture.componentInstance, root: fixture.nativeElement as HTMLElement };
+}
+
+describe('ChatListComponent', () => {
+  it('links each chat, marks the open one, and offers a new chat', async () => {
+    const { root } = await renderList([chat('a', 'Leave policy'), chat('b', 'Travel')], 'b');
+
+    expect((root.querySelector('a[href="/chat"]') as HTMLElement).textContent).toContain(
+      'New chat',
+    );
+    const links = Array.from(root.querySelectorAll('a.title')) as HTMLAnchorElement[];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['/chat/a', '/chat/b']);
+    expect(links.map((a) => a.getAttribute('aria-current'))).toEqual([null, 'page']);
+  });
+
+  it('shows a title somebody typed as text, never as markup (A11)', async () => {
+    const { root } = await renderList([chat('a', HOSTILE)]);
+
+    expect(root.querySelector('a.title')?.textContent).toContain(HOSTILE);
+    expect(root.querySelector('img')).toBeNull();
+    expect(pwned()).toBeUndefined();
+  });
+
+  it('asks to delete a chat, naming it for screen readers', async () => {
+    const { host, root, fixture } = await renderList([chat('a', 'Leave policy')]);
+    const button = root.querySelector('button') as HTMLButtonElement;
+
+    expect(button.getAttribute('aria-label')).toBe('Delete the chat Leave policy');
+    button.click();
+    await fixture.whenStable();
+
+    expect(host.deleted.map((c) => c.id)).toEqual(['a']);
+  });
+
+  it('says so when there are no chats, but not while loading or after an error', async () => {
+    const { host, root, fixture } = await renderList([]);
+    expect(root.textContent).toContain('No chats yet');
+
+    host.loading.set(true);
+    await fixture.whenStable();
+    expect(root.textContent).not.toContain('No chats yet');
+
+    host.loading.set(false);
+    host.error.set('The list is unavailable.');
+    await fixture.whenStable();
+    expect(root.textContent).not.toContain('No chats yet');
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('The list is unavailable.');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------ message list
+
+@Component({
+  imports: [MessageListComponent],
+  template: `<app-message-list [messages]="messages()" [busy]="busy()" />`,
+})
+class MessagesHost {
+  readonly messages = signal<MessageView[]>([]);
+  readonly busy = signal(false);
+}
+
+const message = (over: Partial<MessageView> & Pick<MessageView, 'role' | 'text'>): MessageView => ({
+  key: `${over.role}-${over.text.length}`,
+  citations: [],
+  state: 'complete',
+  ...over,
+});
+
+async function renderMessages(messages: MessageView[], busy = false) {
+  TestBed.configureTestingModule({ providers: [provideMarkdown()] });
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const fixture = TestBed.createComponent(MessagesHost);
+  fixture.componentInstance.messages.set(messages);
+  fixture.componentInstance.busy.set(busy);
+  await fixture.whenStable();
+  return { fixture, host: fixture.componentInstance, root: fixture.nativeElement as HTMLElement };
+}
+
+describe('MessageListComponent', () => {
+  it('shows what the user typed as text, hostile markup included (A9)', async () => {
+    const { root } = await renderMessages([
+      message({ role: 'user', text: `${HOSTILE} <b>bold?</b>` }),
+    ]);
+
+    expect(root.querySelector('.user')?.textContent).toContain(`${HOSTILE} <b>bold?</b>`);
+    expect(root.querySelector('.user img, .user b')).toBeNull();
+    expect(pwned()).toBeUndefined();
+  });
+
+  it("renders the assistant's markdown, and removes images, scripts, event handlers and bad links", async () => {
+    const { root } = await renderMessages([
+      message({
+        role: 'assistant',
+        text: `**24 days** of leave.\n\n${HOSTILE}\n\n<script>window.__pwned=true</script>\n\n[click](javascript:window.__pwned=true) and [policy](https://example.test/leave)`,
+      }),
+    ]);
+
+    await vi.waitFor(() =>
+      expect(root.querySelector('.assistant strong')?.textContent).toBe('24 days'),
+    );
+    expect(root.querySelector('.assistant img, .assistant script')).toBeNull();
+    const links = Array.from(root.querySelectorAll('.assistant a')) as HTMLAnchorElement[];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.test/leave']);
+    expect(links[0].rel).toBe('noopener noreferrer');
+    expect(pwned()).toBeUndefined();
+  });
+
+  it('makes [n] a button only for sources the server sent, and lists those sources as text', async () => {
+    const { root } = await renderMessages([
+      message({
+        role: 'assistant',
+        text: 'Leave is 24 days [1], carry-over 5 [2], and a made-up claim [7].',
+        citations: [
+          { n: 1, documentId: 'd1', fileName: 'Leave policy.pdf', page: 3 },
+          { n: 2, documentId: 'd2', fileName: HOSTILE + '.pdf', page: 9 },
+        ],
+      }),
+    ]);
+
+    await vi.waitFor(() => expect(root.querySelectorAll('button.cite')).toHaveLength(2));
+    expect(root.querySelector('.assistant')?.textContent).toContain('a made-up claim [7]');
+    const sources = Array.from(root.querySelectorAll('.sources li')).map((li) =>
+      li.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(sources).toEqual(['[1] Leave policy.pdf, page 3', `[2] ${HOSTILE}.pdf, page 9`]);
+    expect(root.querySelector('.sources img')).toBeNull();
+    expect(pwned()).toBeUndefined();
+  });
+
+  it('highlights the source of the citation that was clicked', async () => {
+    const { root, fixture } = await renderMessages([
+      message({
+        role: 'assistant',
+        text: 'First [1] and second [2].',
+        citations: [
+          { n: 1, documentId: 'd1', fileName: 'a.pdf', page: 1 },
+          { n: 2, documentId: 'd2', fileName: 'b.pdf', page: 2 },
+        ],
+      }),
+    ]);
+    await vi.waitFor(() => expect(root.querySelectorAll('button.cite')).toHaveLength(2));
+
+    (root.querySelectorAll('button.cite')[1] as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    const items = Array.from(root.querySelectorAll('.sources li'));
+    expect(items.map((li) => li.classList.contains('highlight'))).toEqual([false, true]);
+    expect(items[1].getAttribute('aria-current')).toBe('true');
+  });
+
+  it('makes no buttons while the answer is streaming (the sources arrive at the end)', async () => {
+    const { root } = await renderMessages(
+      [message({ role: 'assistant', text: 'So far [1]', state: 'streaming' })],
+      true,
+    );
+
+    await vi.waitFor(() =>
+      expect(root.querySelector('.assistant')?.textContent).toContain('So far [1]'),
+    );
+    expect(root.querySelector('button.cite')).toBeNull();
+  });
+
+  it('says it is thinking before the first word, and that a stopped answer was not saved', async () => {
+    const { host, root, fixture } = await renderMessages(
+      [message({ role: 'assistant', text: '', state: 'streaming' })],
+      true,
+    );
+    expect(root.textContent).toContain('Thinking…');
+
+    host.messages.set([message({ role: 'assistant', text: 'Part of an', state: 'stopped' })]);
+    host.busy.set(false);
+    await fixture.whenStable();
+
+    expect(root.textContent).toContain('Stopped. This partial answer was not saved.');
+    expect(root.textContent).not.toContain('Thinking…');
+  });
+
+  it('announces progress and completion to screen readers without reading out every token', async () => {
+    const { host, root, fixture } = await renderMessages(
+      [message({ role: 'assistant', text: 'x', state: 'streaming' })],
+      true,
+    );
+    const status = () => root.querySelector('[role=status]')?.textContent?.trim();
+
+    expect(status()).toBe('DocuMind is answering.');
+    expect(root.querySelector('ol')?.getAttribute('aria-busy')).toBe('true');
+
+    host.messages.set([message({ role: 'assistant', text: 'x', state: 'complete' })]);
+    host.busy.set(false);
+    await fixture.whenStable();
+
+    expect(status()).toBe('The answer is ready.');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- composer
+
+@Component({
+  imports: [ComposerComponent],
+  template: `<app-composer
+    [(value)]="text"
+    [busy]="busy()"
+    (send)="sent = sent + 1"
+    (stop)="stopped = stopped + 1"
+  />`,
+})
+class ComposerHost {
+  readonly text = signal('');
+  readonly busy = signal(false);
+  sent = 0;
+  stopped = 0;
+}
+
+async function renderComposer() {
+  TestBed.configureTestingModule({});
+  const fixture = TestBed.createComponent(ComposerHost);
+  await fixture.whenStable();
+  const root = fixture.nativeElement as HTMLElement;
+  const box = () => root.querySelector('textarea') as HTMLTextAreaElement;
+  const type = async (value: string) => {
+    box().value = value;
+    box().dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+  };
+  const key = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    box().dispatchEvent(event);
+    return event;
+  };
+  return { fixture, host: fixture.componentInstance, root, box, type, key };
+}
+
+describe('ComposerComponent', () => {
+  it('sends on Enter, and not on Shift+Enter', async () => {
+    const { host, type, key } = await renderComposer();
+    await type('What is the leave policy?');
+
+    const shift = key({ key: 'Enter', shiftKey: true });
+    expect(host.sent).toBe(0);
+    expect(shift.defaultPrevented).toBe(false); // a new line
+
+    const enter = key({ key: 'Enter' });
+    expect(host.sent).toBe(1);
+    expect(enter.defaultPrevented).toBe(true);
+  });
+
+  it('does not send on the Enter that confirms a word in an input method (typing Hindi)', async () => {
+    const { host, type, key } = await renderComposer();
+    await type('नमस्ते');
+
+    key({ key: 'Enter', isComposing: true });
+
+    expect(host.sent).toBe(0);
+  });
+
+  it('sends with the Send button, and the two-way value follows the typing', async () => {
+    const { host, fixture, root, type } = await renderComposer();
+    await type('hello');
+    expect(host.text()).toBe('hello');
+
+    (root.querySelector('button[type=submit]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    expect(host.sent).toBe(1);
+  });
+
+  it('cannot send an empty or blank question', async () => {
+    const { host, root, type, key } = await renderComposer();
+    const send = root.querySelector('button[type=submit]') as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+
+    await type('   \n ');
+    key({ key: 'Enter' });
+
+    expect(host.sent).toBe(0);
+    expect((root.querySelector('button[type=submit]') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('shows Stop instead of Send while an answer arrives, and does not send then', async () => {
+    const { host, fixture, root, type, key } = await renderComposer();
+    await type('a question');
+
+    host.busy.set(true);
+    await fixture.whenStable();
+
+    expect(root.querySelector('button[type=submit]')).toBeNull();
+    const stop = root.querySelector(
+      'button[aria-label="Stop generating the answer"]',
+    ) as HTMLButtonElement;
+    stop.click();
+    expect(host.stopped).toBe(1);
+    key({ key: 'Enter' });
+    expect(host.sent).toBe(0);
+  });
+
+  it('limits the box to the length the API accepts and counts near the limit', async () => {
+    const { root, box, type, fixture } = await renderComposer();
+
+    expect(box().getAttribute('maxlength')).toBe(String(COMPOSER_MAX_CHARS));
+    expect(root.querySelector('.count')).toBeNull();
+
+    await type('x'.repeat(COMPOSER_MAX_CHARS - 50));
+    await fixture.whenStable();
+
+    expect(root.querySelector('.count')?.textContent).toContain(
+      `${COMPOSER_MAX_CHARS - 50} / ${COMPOSER_MAX_CHARS}`,
+    );
+  });
+
+  it('shows what the page puts in the box (a question that could not be sent comes back)', async () => {
+    const { host, fixture, box } = await renderComposer();
+
+    host.text.set('Restored question');
+    await fixture.whenStable();
+    await fixture.whenStable();
+
+    expect(box().value).toBe('Restored question');
+  });
+});

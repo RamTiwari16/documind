@@ -159,13 +159,11 @@ describe('ChatStream', () => {
       let failure: unknown = null;
       let completed = false;
 
-      const subscription = stream
-        .send(CHAT, 'q')
-        .subscribe({
-          next: (e) => seen.push(e),
-          error: (e: unknown) => (failure = e),
-          complete: () => (completed = true),
-        });
+      const subscription = stream.send(CHAT, 'q').subscribe({
+        next: (e) => seen.push(e),
+        error: (e: unknown) => (failure = e),
+        complete: () => (completed = true),
+      });
       await vi.waitFor(() => expect(calls).toHaveLength(1));
       controller.enqueue(encoder.encode('event: token\ndata: {"text":"Par"}\n\n'));
       await vi.waitFor(() => expect(seen).toHaveLength(1));
