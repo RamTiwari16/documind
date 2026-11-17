@@ -6,7 +6,17 @@ const angular = require('angular-eslint');
 const { boundariesConfig } = require('./eslint.boundaries.js');
 
 module.exports = defineConfig([
-  { ignores: ['tools/**', 'dist/**', '.angular/**'] },
+  // The generated API client and its models (orval, ADR-015) are regenerated, never edited: CI fails on a diff instead of linting them.
+  {
+    ignores: [
+      'tools/**',
+      'dist/**',
+      '.angular/**',
+      'src/app/core/api/generated/**',
+      'src/app/shared/api/models/**',
+      'e2e/**',
+    ],
+  },
   {
     files: ['**/*.ts'],
     extends: [
