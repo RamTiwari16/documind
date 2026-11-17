@@ -22,6 +22,12 @@ usability only. This ADR records how the Angular app honours both.
    parallel refresh would present the already-replaced token and look like theft. A 409 (the rotation lost a race with another tab, whose cookie is
    already in the shared jar) is retried **once** after a short delay; a second 409 ends the session. A refresh answered 400, 401 or 403 ends the
    session; a network failure, 429 or 5xx does **not** (it may pass, and the user may still hold a valid token).
+   **Across tabs** a refresh takes a Web Lock (`navigator.locks`, name `documind-refresh`): the second tab waits until the first has its new cookie and
+   then refreshes with that, instead of presenting the already-replaced token (the server has no grace window, so that would revoke the family and
+   sign every tab out). The 409 retry remains for races that get through anyway. **A refresh that finishes after the session ended** (the user signed
+   out, or it expired, while it was on its way) is discarded: every session end bumps a generation counter and drops the shared flight, so a late
+   answer cannot bring the session back (browser Back would otherwise show a signed-out user's pages). The start-up refresh has a 10-second timeout:
+   a server that accepts the connection and never answers gives the login page, not a blank one.
 3. **401 recovery in the interceptor** (`authInterceptor`): the first 401 of a request refreshes and replays the request **once**. A request that
    failed because it carried a token that has since been replaced is replayed with the new one and does **not** start another refresh (ten requests
    failing together cause exactly one refresh; one that fails a moment later does not cause a second). A second 401 ends the session and goes to
@@ -39,9 +45,24 @@ usability only. This ADR records how the Angular app honours both.
    initial one). A signed-in user with the wrong role goes to a "not allowed" page, a signed-out one to the login page. Every screen still handles a
    401, 403 or 404 from the server; the Viewer e2e test shows the **API** answering 403 to a Viewer's token. `has-role` reads the role through an
    injection token (`CURRENT_ROLE`) that `shared/` defines and the app provides, because `shared/` may not import `core/`.
-8. **Logout clears local state even when the call fails** (a dead network must not leave the user looking signed in). Changing a role (Admin)
+8. **Logout clears local state even when the call fails** (a dead network must not leave the user looking signed in), **but it says so**: the result
+   tells whether the server was reached. If not, the HttpOnly refresh cookie is still valid for up to 7 days and on a shared computer the next
+   page load would restore this user, so the login page shows a warning with a "try signing out again" button until a sign-out reaches the server.
+   Changing a role (Admin)
    rotates the target's security stamp, so the confirmation dialog says the person is signed out of every session, with a stronger warning when it
    is the Admin's own account.
+
+## Found in review (and fixed)
+
+- **BLOCKER: the chat store outlived the user.** It was provided in a route's `providers`; Angular keeps a route injector for the life of the app unless
+  asked to clean it up, so after a session ended and another user signed in on the same tab, `/chat/<id>` showed the first user's conversation without
+  asking the server (which would have said 404), and a streaming answer kept running after leaving `/chat`. The unit test had only torn down the
+  `TestBed`, which the app never does. The store is now provided by a routed **wrapper component** (`ChatShell`), so it dies when the user leaves the chat
+  area or the session ends; two tests on the real route table (sign out and sign in as another user; leaving `/chat` aborts the request) fail against
+  the old design. Nothing else uses a route-level provider.
+- A refresh finishing after sign-out, two tabs refreshing together, a start-up refresh with no timeout, and a sign-out that failed silently: the
+  decisions above. An id from the address bar (`/chat/:id`, `/folders/:id`) is checked as a GUID before it goes into an API path (the generated client
+  interpolates it as it is).
 
 ## Verified how
 
@@ -54,7 +75,8 @@ minute); the screen showed "try again in 60 seconds" from the real `Retry-After`
 ## Consequences and limits
 
 - **Another tab is not told** about a sign-out or a session end (no `BroadcastChannel`). It finds out on its next call: the refresh fails and it
-  goes to the login page.
+  goes to the login page. (Refreshing is coordinated across tabs by the Web Lock above; sign-out is not.) Where the browser has no Web Locks the
+  single flight per tab is all there is.
 - The token is refreshed **on a 401**, not shortly before it expires. The first request after 15 minutes of inactivity is therefore sent twice.
 - A file upload that gets a 401 is sent again after the refresh (the body is replayed).
 - `has-role` and the guards can be bypassed in the browser's tools; they were never meant to be a control.

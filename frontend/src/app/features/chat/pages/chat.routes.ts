@@ -1,15 +1,12 @@
 import { Routes } from '@angular/router';
-import { ChatStore } from '../data-access/chat.store';
 import { ChatPage } from './chat.page';
+import { ChatShell } from './chat-shell.component';
 
-/**
- * `/chat` (a new chat) and `/chat/:id`. The store is provided on the parent route, so it outlives the page: when a new chat is created the
- * address changes, the page is created again, and the answer that is still streaming keeps going into the same store.
- */
+/** `/chat` (a new chat) and `/chat/:id`, both under one `ChatShell` that owns the chat state (see there for why it is not a route provider). */
 export const CHAT_ROUTES: Routes = [
   {
     path: '',
-    providers: [ChatStore],
+    component: ChatShell,
     children: [
       { path: '', component: ChatPage, title: 'Chat · DocuMind' },
       { path: ':id', component: ChatPage, title: 'Chat · DocuMind' },

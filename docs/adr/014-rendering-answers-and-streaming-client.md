@@ -34,7 +34,18 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
 5. **Everything else from the server is text:** file names, chat titles, user names, audit details are interpolated by Angular (escaped), never
    put through `innerHTML`. Source-scanning and component tests check this with a file called `<img src=x onerror=...>.pdf`.
 6. **Painting:** re-rendering the whole answer on every token is quadratic, so painting is coalesced to one per animation frame, and a result that
-   arrives after a newer one was requested is dropped.
+   arrives after a newer one was requested is dropped. A repaint depends on the **values** of the text and of the citation numbers, not on the array that
+   holds them (the parent builds a new array on every change-detection pass, which first repainted every finished answer on every token; found in
+   review and covered by two tests).
+7. **It never fails and never hands back something huge.** An answer longer than 20,000 characters, a run of 24 quote markers, a tree deeper than 32
+   levels, or input that makes the parser throw (marked overflows its stack on a few thousand `*` or `>`) is shown as **plain text**, which is inert. A
+   blank bubble would look like a finished answer. (In Playwright's default headless shell about 170 nested quotes crashed the renderer.)
+8. **Links show where they go.** A link survives only as `http(s)://` with `noopener noreferrer`, and is followed by its host in text the model cannot
+   style: `link text (host)`. The system prompt forbids external links and the backend filter strips most, so any link in an answer is an anomaly; but
+   ADR-011 says bare domains and `www.` text can pass the filter, marked's GFM autolinker turns them into links, and a click would send whatever the model
+   put in the URL (for example the user's question, if a hostile document asked for it). Showing the host does not stop a click; it lets the reader see
+   it. **Residual risk, for the M7 threat model and the owner:** answers may contain clickable external links. Removing them entirely (render every link
+   as text) is a one-line change in `restrictLinks` if that is preferred.
 
 ### Streaming (`features/chat/data-access`)
 
@@ -52,8 +63,11 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
     fixed fallback), not what happened to stream.
 11. **Stop** keeps what has arrived and marks it "Stopped. This partial answer was not saved." (the server stores no assistant message for an
     aborted turn, ADR-010). A question the server refused before answering (429, 502, no network, an over-long question) is put back in the box.
-12. Before the first byte only, a 401 refreshes and retries once (ADR-013). The store lives on the chat **route**, not the page, so a new chat
-    getting its address (which re-creates the page) does not cut the stream.
+12. Before the first byte only, a 401 refreshes and retries once (ADR-013). The store lives in the chat **shell component** (the parent of
+    `/chat` and `/chat/:id`), not in the page and **not in a route provider**: re-creating the page when a new chat gets its address must not cut the
+    stream, but leaving the chat area, or the session ending, must destroy the store (a route-level provider is kept for the life of the app: see
+    ADR-013, "Found in review"). The shell also provides the markdown parser, so ngx-markdown, marked and DOMPurify (about 120 kB) are downloaded with
+    the chat and not by every visitor (the initial bundle is 320 kB; a build test checks this).
 
 ## Verified how
 

@@ -75,10 +75,30 @@ function restrictLinks(fragment: DocumentFragment): void {
       link.setAttribute('href', href);
       link.setAttribute('target', '_blank');
       link.setAttribute('rel', 'noopener noreferrer');
+      showDestination(link, href);
     } else {
       link.replaceWith(...Array.from(link.childNodes));
     }
   }
+}
+
+/**
+ * The answer's links are untrusted (a hostile document can tell the model to end with `www.evil.test/c?d=<the question>`; ADR-011 says bare
+ * domains can pass the backend filter, and the system prompt forbids external links, so one is an anomaly). They stay usable, but the reader
+ * is shown where a click goes, in text the model cannot style or hide: `link text (evil.test)`.
+ */
+function showDestination(link: HTMLAnchorElement, href: string): void {
+  let host: string;
+  try {
+    host = new URL(href).hostname;
+  } catch {
+    return; // not a URL after all: the href check above would have refused it, so this is unreachable in practice
+  }
+
+  const label = document.createElement('span');
+  label.className = 'host';
+  label.textContent = ` (${host})`;
+  link.after(label);
 }
 
 const MARKER = /\[(\d{1,3})\]/g;

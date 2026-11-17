@@ -13,7 +13,7 @@ const doc = (
   extra: Partial<DocumentSummary> = {},
 ): DocumentSummary => ({
   id,
-  folderId: 'f1',
+  folderId: '8f14e45f-ceea-467a-9575-1e6a1c0a5d01',
   fileName,
   sizeBytes: 2048,
   status: 'Ready',
@@ -23,7 +23,7 @@ const doc = (
   ...extra,
 });
 const isList = (r: { url: string; method: string }) =>
-  r.url === '/api/folders/f1/documents' && r.method === 'GET';
+  r.url === '/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01/documents' && r.method === 'GET';
 
 async function render(
   canWrite: boolean,
@@ -38,11 +38,11 @@ async function render(
     ],
   });
   const fixture = TestBed.createComponent(DocumentsPage);
-  fixture.componentRef.setInput('id', 'f1');
+  fixture.componentRef.setInput('id', '8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
   fixture.detectChanges();
   const http = TestBed.inject(HttpTestingController);
-  http.expectOne('/api/folders/f1').flush({
-    id: 'f1',
+  http.expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01').flush({
+    id: '8f14e45f-ceea-467a-9575-1e6a1c0a5d01',
     name: 'Public Circulars',
     description,
     canWrite,
@@ -153,11 +153,11 @@ describe('DocumentsPage', () => {
       ],
     });
     const fixture = TestBed.createComponent(DocumentsPage);
-    fixture.componentRef.setInput('id', 'f1');
+    fixture.componentRef.setInput('id', '8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
     fixture.detectChanges();
     const http = TestBed.inject(HttpTestingController);
     http
-      .expectOne('/api/folders/f1')
+      .expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01')
       .flush({ detail: 'That folder was not found.' }, { status: 404, statusText: 'Not Found' });
     http.match(isList);
     await fixture.whenStable();

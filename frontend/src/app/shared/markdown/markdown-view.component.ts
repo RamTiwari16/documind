@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  computed,
   effect,
   inject,
   input,
@@ -46,6 +47,13 @@ import { AnswerRenderer } from './answer-renderer';
       background: var(--mat-sys-surface-container);
       border-radius: 0.5rem;
     }
+    :host ::ng-deep p.plain {
+      white-space: pre-wrap;
+    }
+    :host ::ng-deep span.host {
+      font: var(--mat-sys-label-small);
+      color: var(--mat-sys-on-surface-variant);
+    }
     :host ::ng-deep blockquote {
       margin-inline: 0;
       padding-inline-start: 0.75rem;
@@ -72,13 +80,19 @@ export class MarkdownViewComponent {
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly renderer = inject(AnswerRenderer);
+  /**
+   * What a repaint depends on is the numbers, not the array that holds them: the parent builds a new array on every change-detection pass,
+   * and repainting every finished answer on every streamed token would replace the DOM under the reader (a selection, a click) and cost a
+   * parse per answer per frame.
+   */
+  private readonly citationKey = computed(() => this.citations().join(','));
   private latest = 0;
   private frame: number | null = null;
 
   constructor() {
     effect(() => {
       this.text();
-      this.citations();
+      this.citationKey();
       this.schedule();
     });
 

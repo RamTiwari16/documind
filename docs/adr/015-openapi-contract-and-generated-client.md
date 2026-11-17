@@ -19,7 +19,8 @@ app, would need them).
    No build-time tool, no secrets, nothing that can differ between machines (the `servers` list is removed so the document does not depend on the host it
    was read from).
 2. **It is off unless asked for.** The document (`Microsoft.AspNetCore.OpenApi` 10.0.14) and the Scalar UI (`Scalar.AspNetCore` 3.0.1) are mapped only
-   when `OpenApi:Enabled=true`, with `AllowAnonymous` on those two routes alone. Default is off (compose and production), so the API stays
+   when `OpenApi:Enabled=true`, with `AllowAnonymous` on those two routes alone. `launchSettings.json` sets it for `dotnet run` and the test host sets
+   it; nothing else does (Scalar's default web fonts, which load from a CDN, are disabled). Default is off (compose and production), so the API stays
    default-deny and does not describe itself to an anonymous caller; with the flag off, `/openapi/v1.json`, `/scalar` and `/scalar/v1` answer 401 like
    any unknown route, and switching it on opens no other route (both tested). The services are registered either way, because settings added by a host
    builder reach the configuration only when the host is built (the first attempt read the flag too early and the test host never enabled it).

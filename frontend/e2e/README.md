@@ -26,6 +26,7 @@ export AiService__InternalApiKey=$(python -c "import secrets; print(secrets.toke
 export Seed__AdminPassword=Aa1-$(python -c "import secrets; print(secrets.token_hex(12))")   # likewise Manager and Viewer
 export ConnectionStrings__Default='Server=(localdb)\MSSQLLocalDB;Database=DocuMindE2E;Trusted_Connection=True;TrustServerCertificate=True'
 export Database__MigrateOnStartup=true RabbitMq__Enabled=false Documents__BackgroundJobs=false
+export OpenApi__Enabled=true      # optional: the OpenAPI document and the Scalar UI (also set by launchSettings.json for `dotnet run`)
 export ASPNETCORE_URLS=http://localhost:5080 ASPNETCORE_ENVIRONMENT=Development
 dotnet run --project backend/src/DocuMind.Api
 
@@ -43,5 +44,6 @@ With `RabbitMq__Enabled=false` an uploaded document stays "Waiting to be process
 
 ## With Docker (CI)
 
-`docker compose up -d`, then `E2E_STACK=full E2E_BASE_URL=http://127.0.0.1:4200 npx playwright test` with the passwords from `.env`
-(`SEED_*_PASSWORD`). The `docker` job in `.github/workflows/ci.yml` does this and uploads the report and traces when it fails.
+`docker compose up -d`, then `E2E_STACK=full E2E_BASE_URL=http://localhost:4200 npx playwright test` with the passwords from `.env`
+(`SEED_*_PASSWORD`). The `docker` job in `.github/workflows/ci.yml` does this, passes **only** those three passwords to the test process, runs with
+traces off (a trace records the typed password and the access token) and uploads the HTML report when it fails.

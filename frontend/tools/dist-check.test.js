@@ -71,21 +71,35 @@ test('A6: the admin pages are in a lazy chunk, not in anything the first page lo
   );
 });
 
-test('A6: the markdown and sanitiser libraries are not in the initial download either (only the chat needs them)', () => {
+test('A6: the markdown parser and the sanitiser are only downloaded with the chat, not by every visitor', () => {
   const initial = new Set(
     [...index.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"]+\.js)"/gi)].map((m) =>
       m[1].replace(/^\//, ''),
     ),
   );
-  const dompurify = files.filter(
-    (f) =>
-      f.endsWith('.js') &&
-      /DOMPurify|isSupported.*sanitize/.test(read(f)) &&
-      /ALLOWED_URI_REGEXP/.test(read(f)),
+  assert.ok(
+    initial.size > 0,
+    'no script of the first page was found in index.html (the regex broke?)',
   );
-  assert.ok(dompurify.length > 0, 'DOMPurify was not found in the build');
+  const js = files.filter((f) => f.endsWith('.js'));
+  // Text that only these libraries contain (a message of marked's own, and DOMPurify's option names).
+  const markedFiles = js.filter((f) => read(f).includes('github.com/markedjs/marked'));
+  const dompurifyFiles = js.filter(
+    (f) => /ALLOWED_URI_REGEXP/.test(read(f)) && /FORBID_CONTENTS|SAFE_FOR_TEMPLATES/.test(read(f)),
+  );
+  assert.ok(markedFiles.length > 0, 'marked was not found in the build (the marker changed?)');
+  assert.ok(
+    dompurifyFiles.length > 0,
+    'DOMPurify was not found in the build (the marker changed?)',
+  );
   assert.deepEqual(
-    dompurify.filter((f) => initial.has(f)),
+    markedFiles.filter((f) => initial.has(f)),
     [],
+    'marked is in the initial download',
+  );
+  assert.deepEqual(
+    dompurifyFiles.filter((f) => initial.has(f)),
+    [],
+    'DOMPurify is in the initial download',
   );
 });

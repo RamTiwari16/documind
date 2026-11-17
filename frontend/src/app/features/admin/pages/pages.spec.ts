@@ -235,6 +235,13 @@ describe('PermissionsPage', () => {
   }
 
   const saveButton = (root: HTMLElement) => root.querySelector('.bar button') as HTMLButtonElement;
+  /** A save first reads the folder's grants again; answer that as "nobody changed anything". */
+  const answerRead = async (http: HttpTestingController) => {
+    const read = await vi.waitFor(() =>
+      http.expectOne((r) => r.method === 'GET' && r.url === '/api/folders/f1/permissions'),
+    );
+    read.flush(grants);
+  };
 
   it('shows the grants of the chosen folder and nothing to save yet', async () => {
     const { root, pick } = await render();
@@ -259,6 +266,7 @@ describe('PermissionsPage', () => {
     expect(root.querySelector('[role=status]')?.textContent).toContain('unsaved changes');
 
     saveButton(root).click();
+    await answerRead(http);
     const put = http.expectOne(
       (r) => r.method === 'PUT' && r.url === '/api/folders/f1/permissions',
     );
@@ -287,6 +295,7 @@ describe('PermissionsPage', () => {
     http.expectNone((r) => r.method === 'PUT');
 
     clickDialog(1);
+    await answerRead(http);
     const put = await vi.waitFor(() => http.expectOne((r) => r.method === 'PUT'));
     expect(put.request.body).toEqual({ grants: [] });
     put.flush(null, { status: 204, statusText: 'No Content' });
@@ -313,6 +322,7 @@ describe('PermissionsPage', () => {
     saveButton(root).click();
     await fixture.whenStable();
     clickDialog(1);
+    await answerRead(http);
     const put = await vi.waitFor(() => http.expectOne((r) => r.method === 'PUT'));
     put.flush(
       { detail: 'You do not have permission to do that.' },

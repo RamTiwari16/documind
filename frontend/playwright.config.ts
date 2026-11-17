@@ -20,7 +20,9 @@ export default defineConfig({
   reporter: process.env['CI'] ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: process.env['E2E_BASE_URL'] ?? 'http://localhost:4200',
-    trace: 'retain-on-failure',
+    // A trace records every request and the DOM, including the password typed into the form and the access token. Locally that is the
+    // developer's own throw-away account; in CI the report is uploaded as an artifact, so traces are off there.
+    trace: process.env['CI'] ? 'off' : 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],

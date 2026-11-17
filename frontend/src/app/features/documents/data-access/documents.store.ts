@@ -6,11 +6,14 @@ import { DocumentsService as DocumentsApi } from '../../../core/api/generated/do
 import { FoldersService as FoldersApi } from '../../../core/api/generated/folders/folders.service';
 import { ApiError, messageOf } from '../../../core/http/api-error';
 import type { DocumentSummary, FolderDetail } from '../../../shared/api/models';
+import { isGuid } from '../../../shared/util/guid';
 import { validatePdf } from './upload-validation';
 
 export const PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 200;
 /** Status polling (A13): quick for the first half minute (a small PDF is ready in seconds), then gentler. */
+/** At most this many files wait in the upload queue (a folder of hundreds dropped by mistake is refused, not queued). */
+export const MAX_QUEUED_UPLOADS = 50;
 export const POLL_FAST_MS = 2_000;
 export const POLL_SLOW_MS = 5_000;
 export const FAST_PHASE_MS = 30_000;
@@ -47,6 +50,8 @@ export class DocumentsStore {
   private disposed = false;
   private nextUploadId = 0;
   private readonly queue: { id: number; file: File }[] = [];
+  /** Deleted during this visit: a poll that was already on its way must not bring them back. */
+  private readonly removedIds = new Set<string>();
   private draining = false;
   private active: { id: number; subscription: Subscription; finish: () => void } | null = null;
 
@@ -80,12 +85,22 @@ export class DocumentsStore {
   open(folderId: string): void {
     this.stopTimer();
     this.watchStartedAt = null;
+    this.cancelAllUploads(); // files chosen for another folder must never be sent to this one
+    this.removedIds.clear();
     this.folderId = folderId;
     this.folder.set(null);
     this.documents.set([]);
     this.totalCount.set(0);
     this.error.set(null);
     this.actionError.set(null);
+
+    if (!isGuid(folderId)) {
+      // It comes from the address bar: not a GUID cannot be a folder, and the id would go into a URL path.
+      this.loading.set(false);
+      this.error.set('That folder was not found.');
+      return;
+    }
+
     this.loading.set(true);
 
     forkJoin({
@@ -141,6 +156,13 @@ export class DocumentsStore {
   /** Queues the files; they are sent one at a time. */
   upload(files: readonly File[]): void {
     for (const file of files) {
+      if (this.queue.length >= MAX_QUEUED_UPLOADS) {
+        this.actionError.set(
+          `Too many files at once. Up to ${MAX_QUEUED_UPLOADS} can wait; the rest were not added.`,
+        );
+        break;
+      }
+
       const id = ++this.nextUploadId;
       this.uploads.update((items) => [
         ...items,
@@ -172,11 +194,26 @@ export class DocumentsStore {
     );
   }
 
+  private cancelAllUploads(): void {
+    for (const entry of this.queue.splice(0)) {
+      this.patchUpload(entry.id, { state: 'cancelled' });
+    }
+
+    if (this.active !== null) {
+      this.patchUpload(this.active.id, { state: 'cancelled' });
+      this.active.subscription.unsubscribe();
+      this.active.finish();
+    }
+
+    this.uploads.set([]);
+  }
+
   remove(document: DocumentSummary): void {
     this.runOn(
       document,
       () => this.documentsApi.deleteDocument(document.id),
       () => {
+        this.removedIds.add(document.id);
         this.documents.update((current) => current.filter((d) => d.id !== document.id));
         this.totalCount.update((n) => Math.max(0, n - 1));
       },
@@ -265,6 +302,10 @@ export class DocumentsStore {
             if (event.type === HttpEventType.UploadProgress && event.total) {
               this.patchUpload(id, { progress: Math.min(1, event.loaded / event.total) });
             } else if (event.type === HttpEventType.Response && event.body) {
+              if (this.folderId !== folderId) {
+                return; // the page moved to another folder while this was uploading: it is not that folder's document
+              }
+
               const created = event.body as DocumentSummary;
               this.documents.update((current) => [
                 created,
@@ -320,8 +361,7 @@ export class DocumentsStore {
           return;
         }
 
-        this.documents.set(page.items);
-        this.totalCount.set(page.totalCount);
+        this.mergePoll(page.items, page.totalCount, pageSize);
         if (!this.hasInFlight()) {
           this.watchStartedAt = null;
         }
@@ -338,6 +378,27 @@ export class DocumentsStore {
         this.watch(); // a blip: try again at the next tick
       },
     });
+  }
+
+  /**
+   * A poll sees the first `pageSize` documents. When that is everything, it replaces the list. When the list is longer (the reader pressed
+   * "Show more"), it must not cut the list back: it updates the documents it saw, adds new ones at the top, and leaves the rest alone.
+   * Whatever was deleted here during this visit stays deleted, even if the poll's answer was already on its way.
+   */
+  private mergePoll(items: readonly DocumentSummary[], totalCount: number, pageSize: number): void {
+    const seen = items.filter((d) => !this.removedIds.has(d.id));
+    if (totalCount <= pageSize) {
+      this.documents.set(seen);
+    } else {
+      const known = new Set(this.documents().map((d) => d.id));
+      const byId = new Map(seen.map((d) => [d.id, d]));
+      this.documents.set([
+        ...seen.filter((d) => !known.has(d.id)),
+        ...this.documents().map((d) => byId.get(d.id) ?? d),
+      ]);
+    }
+
+    this.totalCount.set(totalCount);
   }
 
   private patchUpload(id: number, patch: Partial<UploadItem>): void {

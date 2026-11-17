@@ -15,7 +15,7 @@ const doc = (
   extra: Partial<DocumentSummary> = {},
 ): DocumentSummary => ({
   id,
-  folderId: 'f1',
+  folderId: '8f14e45f-ceea-467a-9575-1e6a1c0a5d01',
   fileName: `${id}.pdf`,
   sizeBytes: 1000,
   status,
@@ -31,14 +31,14 @@ const page = (items: DocumentSummary[], totalCount = items.length) => ({
   totalCount,
 });
 const folder = (canWrite: boolean) => ({
-  id: 'f1',
+  id: '8f14e45f-ceea-467a-9575-1e6a1c0a5d01',
   name: 'Circulars',
   description: '',
   canWrite,
   createdAt: '2026-11-01T00:00:00Z',
 });
 const isList = (r: { url: string; method: string }) =>
-  r.url === '/api/folders/f1/documents' && r.method === 'GET';
+  r.url === '/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01/documents' && r.method === 'GET';
 
 // Kept outside the test so afterEach can still verify it after a test has reset the testing module (to simulate the page going away).
 let controller: HttpTestingController | null = null;
@@ -61,8 +61,8 @@ function open(
   docs: DocumentSummary[],
   canWrite = true,
 ): void {
-  store.open('f1');
-  http.expectOne('/api/folders/f1').flush(folder(canWrite));
+  store.open('8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
+  http.expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01').flush(folder(canWrite));
   http.expectOne(isList).flush(page(docs));
 }
 
@@ -79,9 +79,9 @@ describe('DocumentsStore', () => {
     it('loads the folder and its first page of documents', () => {
       const { store, http } = setup();
 
-      store.open('f1');
+      store.open('8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
       expect(store.loading()).toBe(true);
-      http.expectOne('/api/folders/f1').flush(folder(true));
+      http.expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01').flush(folder(true));
       const list = http.expectOne(isList);
       expect(list.request.params.get('page')).toBe('1');
       expect(list.request.params.get('pageSize')).toBe('50');
@@ -105,9 +105,9 @@ describe('DocumentsStore', () => {
     it('shows the server message when the folder cannot be opened (404 for a folder the user cannot read)', () => {
       const { store, http } = setup();
 
-      store.open('f1');
+      store.open('8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
       http
-        .expectOne('/api/folders/f1')
+        .expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01')
         .flush({ detail: 'Folder not found.' }, { status: 404, statusText: 'Not Found' });
       http.match(isList); // the sibling request is cancelled when one of the two fails
 
@@ -118,8 +118,8 @@ describe('DocumentsStore', () => {
 
     it('loads the next page and does not show a document twice', () => {
       const { store, http } = setup();
-      store.open('f1');
-      http.expectOne('/api/folders/f1').flush(folder(true));
+      store.open('8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
+      http.expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01').flush(folder(true));
       http.expectOne(isList).flush(page([doc('a')], 51));
       expect(store.hasMore()).toBe(true);
 
@@ -240,8 +240,8 @@ describe('DocumentsStore', () => {
       const many = Array.from({ length: 80 }, (_, i) =>
         doc(`d${i}`, i === 0 ? 'Pending' : 'Ready'),
       );
-      store.open('f1');
-      http.expectOne('/api/folders/f1').flush(folder(true));
+      store.open('8f14e45f-ceea-467a-9575-1e6a1c0a5d01');
+      http.expectOne('/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01').flush(folder(true));
       http.expectOne(isList).flush(page(many.slice(0, 50), 80));
       store.loadMore();
       http
@@ -259,7 +259,11 @@ describe('DocumentsStore', () => {
   describe('uploading', () => {
     const nextUpload = (http: HttpTestingController): Promise<TestRequest> =>
       vi.waitFor(() =>
-        http.expectOne((r) => r.method === 'POST' && r.url === '/api/folders/f1/documents'),
+        http.expectOne(
+          (r) =>
+            r.method === 'POST' &&
+            r.url === '/api/folders/8f14e45f-ceea-467a-9575-1e6a1c0a5d01/documents',
+        ),
       );
 
     it('refuses a non-PDF without sending anything', async () => {

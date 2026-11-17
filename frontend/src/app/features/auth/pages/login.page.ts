@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { MatButton } from '@angular/material/button';
 import { ActivatedRoute, Router } from '@angular/router';
 import { AuthSession } from '../../../core/auth/auth-session';
 import { safeReturnUrl } from '../../../core/auth/return-url';
@@ -8,7 +9,7 @@ import { LoginCredentials, LoginFormComponent } from '../ui/login-form.component
 @Component({
   selector: 'app-login-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LoginFormComponent],
+  imports: [LoginFormComponent, MatButton],
   styles: `
     main {
       box-sizing: border-box;
@@ -21,17 +22,33 @@ import { LoginCredentials, LoginFormComponent } from '../ui/login-form.component
     <main>
       <h1>DocuMind</h1>
       <p class="muted">Sign in to ask questions about your documents.</p>
+      @if (session.signOutIncomplete()) {
+        <div role="status" class="notice">
+          <p>
+            You were signed out on this device, but the server could not be reached, so your session
+            there may still be active for up to 7 days. Try signing out again, or close this browser
+            window.
+          </p>
+          <button mat-stroked-button type="button" (click)="retrySignOut()">
+            Try signing out again
+          </button>
+        </div>
+      }
       <app-login-form [busy]="busy()" [error]="error()" (submitted)="signIn($event)" />
     </main>
   `,
 })
 export class LoginPage {
-  private readonly session = inject(AuthSession);
+  protected readonly session = inject(AuthSession);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
 
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
+
+  protected retrySignOut(): void {
+    this.session.retrySignOut().subscribe();
+  }
 
   protected signIn(credentials: LoginCredentials): void {
     if (this.busy()) {

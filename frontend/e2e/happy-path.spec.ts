@@ -65,13 +65,11 @@ test.describe('documents', () => {
     await signIn(page, account('manager'));
     await openFolder(page, 'Public Circulars');
 
-    await page
-      .locator('input[type=file]')
-      .setInputFiles({
-        name: '<b>notes</b>.txt',
-        mimeType: 'text/plain',
-        buffer: Buffer.from('hello'),
-      });
+    await page.locator('input[type=file]').setInputFiles({
+      name: '<b>notes</b>.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('hello'),
+    });
 
     await expect(page.getByRole('alert')).toContainText('“<b>notes</b>.txt” is not a PDF.');
     await expect(page.locator('app-upload-panel b')).toHaveCount(0);

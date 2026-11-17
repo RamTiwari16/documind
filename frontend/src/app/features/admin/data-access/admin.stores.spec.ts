@@ -196,13 +196,21 @@ describe('PermissionsStore', () => {
       .flush(paged([user('u1', 'Ada'), user('u2', 'Bob'), user('u3', 'Cy')]));
     return world;
   }
+  const GRANTS = [grant('u1', 'Ada', 'Write'), grant('u2', 'Bob', 'Read')];
+  const isGet = (r: { url: string; method: string }) =>
+    r.url === '/api/folders/f1/permissions' && r.method === 'GET';
+
   function selected() {
     const world = loaded();
     world.store.selectFolder('f1');
-    world.http
-      .expectOne('/api/folders/f1/permissions')
-      .flush([grant('u1', 'Ada', 'Write'), grant('u2', 'Bob', 'Read')]);
+    world.http.expectOne('/api/folders/f1/permissions').flush(GRANTS);
     return world;
+  }
+
+  /** Saving first reads the grants again (so a stale draft cannot undo somebody else's change); this answers that read as "unchanged". */
+  function save(world: ReturnType<typeof selected>, latest: FolderGrantEntry[] = GRANTS) {
+    world.store.save();
+    world.http.expectOne(isGet).flush(latest);
   }
 
   it('loads the folders (sorted) and the users to choose from', () => {
@@ -267,7 +275,7 @@ describe('PermissionsStore', () => {
     const { store, http } = selected();
     store.add('u3', 'Write');
 
-    store.save();
+    save({ store, http });
     expect(store.saving()).toBe(true);
     const request = http.expectOne(
       (r) => r.method === 'PUT' && r.url === '/api/folders/f1/permissions',
@@ -291,7 +299,7 @@ describe('PermissionsStore', () => {
     store.remove('u1');
     store.remove('u2');
 
-    store.save();
+    save({ store, http });
 
     const request = http.expectOne((r) => r.method === 'PUT');
     expect(request.request.body).toEqual({ grants: [] });
@@ -306,17 +314,62 @@ describe('PermissionsStore', () => {
 
     store.setAccess('u2', 'Write');
     store.save();
-    store.save();
+    store.save(); // while the first is still reading the grants again
+    http.expectOne(isGet).flush(GRANTS);
     http
       .expectOne((r) => r.method === 'PUT')
       .flush(null, { status: 204, statusText: 'No Content' });
+  });
+
+  it("does not overwrite somebody else's change: when the grants are not what the page opened with, nothing is saved and the current ones are shown", () => {
+    const { store, http } = selected();
+    store.add('u3', 'Read'); // this Admin adds Cy ...
+
+    store.save();
+    // ... but meanwhile another Admin removed Bob. A PUT of this draft would bring Bob back.
+    http.expectOne(isGet).flush([grant('u1', 'Ada', 'Write')]);
+    http.expectNone((r) => r.method === 'PUT');
+    http.expectOne(isGet).flush([grant('u1', 'Ada', 'Write')]); // the page re-reads and shows what the folder has now
+
+    expect(store.saveError()).toContain('Somebody else changed');
+    expect(store.draft().map((g) => g.displayName)).toEqual(['Ada']);
+    expect(store.dirty()).toBe(false);
+    expect(store.saving()).toBe(false);
+  });
+
+  it('does not let a save that finishes after another folder was chosen touch that folder', () => {
+    const { store, http } = selected();
+    store.setAccess('u2', 'Write');
+    save({ store, http });
+    const put = http.expectOne((r) => r.method === 'PUT');
+
+    store.selectFolder('f2');
+    http.expectOne('/api/folders/f2/permissions').flush([grant('u3', 'Cy', 'Read')]);
+    put.flush(null, { status: 204, statusText: 'No Content' });
+
+    expect(store.draft().map((g) => g.displayName)).toEqual(['Cy']);
+    expect(store.dirty()).toBe(false);
+    expect(store.justSaved()).toBe(false);
+    expect(store.saving()).toBe(false);
+  });
+
+  it('shows the server message when the grants cannot be read before saving', () => {
+    const { store, http } = selected();
+    store.setAccess('u2', 'Write');
+
+    store.save();
+    http.expectOne(isGet).flush(null, { status: 403, statusText: 'Forbidden' });
+
+    expect(store.saveError()).toBe('You do not have permission to do that.');
+    expect(store.saving()).toBe(false);
+    http.expectNone((r) => r.method === 'PUT');
   });
 
   it('keeps the draft and shows the server message when saving fails', () => {
     const { store, http } = selected();
     store.setAccess('u2', 'Write');
 
-    store.save();
+    save({ store, http });
     http
       .expectOne((r) => r.method === 'PUT')
       .flush(
@@ -446,4 +499,32 @@ describe('toParams', () => {
       expect(params.to).toBeUndefined();
     },
   );
+});
+
+describe('answers that arrive out of order', () => {
+  it('shows only the newest users page: an older request is cancelled', () => {
+    const { store, http } = setup(UsersStore);
+
+    store.load(1);
+    store.load(2);
+    const [older, newer] = http.match(isUsers);
+
+    expect(older.cancelled).toBe(true);
+    newer.flush(paged([user('9', 'Page Two')], 2, 120));
+    expect(store.users().map((u) => u.displayName)).toEqual(['Page Two']);
+    expect(store.page()).toBe(2);
+  });
+
+  it('shows only the rows of the newest audit filter', () => {
+    const { store, http } = setup(AuditStore);
+    store.apply({ userId: '', action: 'auth.', fromDay: '', toDay: '' });
+    store.apply({ userId: '', action: 'chat.', fromDay: '', toDay: '' });
+    const [older, newer] = http.match(isAudit);
+
+    expect(older.cancelled).toBe(true);
+    expect(newer.request.params.get('action')).toBe('chat.');
+    newer.flush(paged([entry('2', 'chat.message')]));
+    expect(store.items().map((i) => i.action)).toEqual(['chat.message']);
+    expect(store.loading()).toBe(false);
+  });
 });

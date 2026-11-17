@@ -1,9 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { provideMarkdown } from 'ngx-markdown';
+import { AnswerRenderer } from './answer-renderer';
 import { MarkdownViewComponent } from './markdown-view.component';
 
 function render(text: string, citations: number[] = []) {
-  TestBed.configureTestingModule({ providers: [provideMarkdown()] });
+  TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
   const fixture = TestBed.createComponent(MarkdownViewComponent);
   fixture.componentRef.setInput('text', text);
   fixture.componentRef.setInput('citations', citations);
@@ -85,5 +86,23 @@ describe('MarkdownViewComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(root.textContent).toBe('');
+  });
+
+  it('does not repaint when the citations are the same numbers in a new array (the parent builds a new array on every pass)', async () => {
+    const { fixture, root } = render('Answer [1]', [1]);
+    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
+    const toFragment = vi.spyOn(TestBed.inject(AnswerRenderer), 'toFragment');
+
+    for (let i = 0; i < 10; i++) {
+      fixture.componentRef.setInput('citations', [1]);
+      fixture.detectChanges();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(toFragment).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('citations', [1, 2]); // a real change does repaint
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(toFragment).toHaveBeenCalledTimes(1));
   });
 });

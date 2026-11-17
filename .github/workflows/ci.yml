@@ -327,21 +327,22 @@ jobs:
           set -eu
           npm ci
           npx playwright install --with-deps chromium
-          set -a; . ../.env; set +a
+          # Only the three demo passwords go to the test process (and so to the browser it starts), not the database, JWT, Qdrant or broker secrets.
+          pw() { grep "^$1=" ../.env | head -n 1 | cut -d= -f2-; }
           # No model key in CI: the question is answered by a scripted event stream (the client path is what is tested), and the
           # real-model test is skipped unless E2E_REAL_LLM=1 and a key are set (see frontend/e2e/README.md).
-          E2E_BASE_URL=http://127.0.0.1:4200 E2E_STACK=full \
-            E2E_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" E2E_MANAGER_PASSWORD="$SEED_MANAGER_PASSWORD" E2E_VIEWER_PASSWORD="$SEED_VIEWER_PASSWORD" \
+          # localhost, not 127.0.0.1: it is the address the sign-in and refresh-cookie behaviour was verified on (the ports are published on
+          # 127.0.0.1 only; the browser falls back to it).
+          E2E_BASE_URL=http://localhost:4200 E2E_STACK=full \
+            E2E_ADMIN_PASSWORD="$(pw SEED_ADMIN_PASSWORD)" E2E_MANAGER_PASSWORD="$(pw SEED_MANAGER_PASSWORD)" E2E_VIEWER_PASSWORD="$(pw SEED_VIEWER_PASSWORD)" \
             npx playwright test
-      - name: Upload the Playwright report and traces
+      - name: Upload the Playwright report (screenshots and errors; traces are off in CI because they record typed passwords and tokens)
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report
-          path: |
-            frontend/playwright-report
-            frontend/test-results
-          retention-days: 7
+          path: frontend/playwright-report
+          retention-days: 3
       - name: Show logs on failure
         if: failure()
         run: docker compose logs --no-color --tail 200
