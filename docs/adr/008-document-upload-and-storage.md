@@ -67,7 +67,9 @@ The upload is also the first endpoint that takes a large, untrusted body, and it
     `UploadConcurrentTotal`), held for the whole request because the form is buffered to disk while a slow body trickles in. A body that
     cannot be read as a form (too many fields or part headers, no boundary, truncated, a chunked body over the cap, a stalled client) is
     answered 400, 408 or 413 instead of a 500 with a stack trace. nginx adds `limit_conn`, `limit_req` and a body timeout on the upload
-    location (not run here: no nginx or Docker).
+    location, keyed on the client address. They count every request on that path **except a GET or HEAD without a body** (the document list the page
+    polls), because nginx buffers a body whatever the method is: counting POST only let a PUT or a GET with a body walk round the limit. The location's
+    regex contains `{36}`, which nginx requires to be quoted. (Not run here: no nginx or Docker.)
 
 ## Consequences
 

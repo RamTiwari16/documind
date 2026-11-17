@@ -4,10 +4,16 @@ import { LoginCredentials, LoginFormComponent } from './login-form.component';
 
 @Component({
   imports: [LoginFormComponent],
-  template: `<app-login-form [busy]="busy()" [error]="error()" (submitted)="sent.push($event)" />`,
+  template: `<app-login-form
+    [busy]="busy()"
+    [waiting]="waiting()"
+    [error]="error()"
+    (submitted)="sent.push($event)"
+  />`,
 })
 class Host {
   readonly busy = signal(false);
+  readonly waiting = signal(false);
   readonly error = signal<string | null>(null);
   readonly sent: LoginCredentials[] = [];
 }
@@ -75,6 +81,21 @@ describe('LoginFormComponent', () => {
     expect(host.sent).toEqual([]);
     expect((root.querySelector('button[type=submit]') as HTMLButtonElement).disabled).toBe(true);
     expect(root.querySelector('mat-progress-bar')).not.toBeNull();
+  });
+
+  it('does not send while it is waiting for something else (the previous sign-out), and does not claim a sign-in is under way', async () => {
+    const { host, fixture, email, password, type, root } = await render();
+    await type(email(), 'ada@example.test');
+    await type(password(), 'pw');
+
+    host.waiting.set(true);
+    await fixture.whenStable();
+    (root.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
+    await fixture.whenStable();
+
+    expect(host.sent).toEqual([]);
+    expect((root.querySelector('button[type=submit]') as HTMLButtonElement).disabled).toBe(true);
+    expect(root.querySelector('mat-progress-bar')).toBeNull();
   });
 
   it('shows the error as an alert and clears the password, keeping the email', async () => {

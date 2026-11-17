@@ -83,7 +83,9 @@ export class ShellComponent {
   /**
    * The session is forgotten at once (`logout()` clears it before it calls the server), and so is the screen: the page must not stay up for
    * the length of a slow or hung sign-out request, still polling and still offering a question box. The login page shows the warning if the
-   * server was not reached, when the answer (or the time limit) arrives.
+   * server was not reached, when the answer (or the time limit) arrives. (The login page is a small lazy chunk: on a dead network the
+   * navigation can wait for it. What keeps the session ended in the meantime is not this but the rule that a request that carried no token is
+   * never refreshed for, see the auth interceptor.)
    */
   protected signOut(): void {
     this.session.logout().subscribe();

@@ -230,6 +230,23 @@ describe('DocumentsStore: late answers (review round 2)', () => {
     expect(store.documents().map((d) => d.id)).toEqual(['b', 'c']);
   });
 
+  it('keeps every document uploaded while a poll was on its way, not only the last one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { store, http } = setup();
+    open(store, http, A, [doc('a', 'Pending')]);
+    vi.advanceTimersByTime(POLL_FAST_MS);
+    const poll = http.expectOne(isList(A)); // asked before either upload finished
+
+    store.upload([pdf('one.pdf'), pdf('two.pdf')]);
+    const first = await vi.waitFor(() => http.expectOne((r) => r.method === 'POST'));
+    first.flush(doc('one', 'Pending'), { status: 201, statusText: 'Created' });
+    const second = await vi.waitFor(() => http.expectOne((r) => r.method === 'POST'));
+    second.flush(doc('two', 'Pending'), { status: 201, statusText: 'Created' });
+    poll.flush(page([doc('a', 'Ready')])); // lists neither of them yet
+
+    expect(store.documents().map((d) => d.id)).toEqual(['one', 'two', 'a']);
+  });
+
   it('does not keep a document somebody else deleted: a poll asked after the upload finished is the authority', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const { store, http } = setup();

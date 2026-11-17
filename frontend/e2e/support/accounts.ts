@@ -47,16 +47,15 @@ export async function signIn(page: Page, who: Account, startAt = '/login'): Prom
       }
 
       if (!response.ok()) {
-        await clearSecret(page, 'Password');
         return '';
       }
 
       return ((await response.json()) as { accessToken: string }).accessToken;
     }
-  } catch (failure) {
-    // Playwright takes a snapshot of the page when a test fails and puts it in the report; the typed password must not be in it.
+  } finally {
+    // Whatever happened (a refused sign-in, a failure here, or a sign-in that worked but whose page then fails a later assertion in the test):
+    // Playwright takes a snapshot of the page when a test fails and puts it in the report, and the typed password must not be in it.
     await clearSecret(page, 'Password');
-    throw failure;
   }
 }
 
@@ -90,12 +89,23 @@ async function fillSecret(page: Page, label: string, value: string): Promise<voi
   }
 }
 
-/** Empties a secret field (best effort), so a page snapshot taken after a failure does not contain what was typed. */
+/**
+ * Empties a secret field (best effort), so a page snapshot taken after a failure does not contain what was typed. After a sign-in that worked
+ * the field is usually gone already (`count()` does not wait), and a field that vanishes meanwhile costs one second at most.
+ */
 async function clearSecret(page: Page, label: string): Promise<void> {
-  await page
-    .getByLabel(label)
-    .evaluate((element) => {
-      (element as HTMLInputElement).value = '';
-    })
+  const field = page.getByLabel(label);
+  if ((await field.count().catch(() => 0)) === 0) {
+    return;
+  }
+
+  await field
+    .evaluate(
+      (element) => {
+        (element as HTMLInputElement).value = '';
+      },
+      undefined,
+      { timeout: 1000 },
+    )
     .catch(() => undefined);
 }

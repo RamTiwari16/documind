@@ -76,6 +76,7 @@ export class AuthSession {
   private epochNumber = 0;
   private redirecting = false;
   private readonly serverSessionMayLive = signal(false);
+  private readonly pendingSignOuts = signal(0);
 
   readonly user = this.profile.asReadonly();
   readonly isAuthenticated = computed(
@@ -84,6 +85,11 @@ export class AuthSession {
   readonly role = computed(() => this.profile()?.role ?? null);
   /** True after a sign-out that could not reach the server: the login page says so and offers another try (the cookie may still be valid). */
   readonly signOutIncomplete = this.serverSessionMayLive.asReadonly();
+  /**
+   * True while a sign-out request is on its way (at most the 8-second limit). The login page does not let anybody sign in meanwhile: the
+   * server's answer to a sign-out deletes the refresh cookie, and one that arrives after the next person's sign-in would delete theirs.
+   */
+  readonly signingOut = computed(() => this.pendingSignOuts() > 0);
 
   /** The current epoch (see above). The HTTP interceptor takes it when a request starts and compares it when a 401 comes back. */
   epoch(): number {
@@ -218,6 +224,7 @@ export class AuthSession {
 
   private signOutRequest(): Observable<LogoutResult> {
     const epoch = this.epochNumber;
+    this.pendingSignOuts.update((n) => n + 1);
     return this.api.logout().pipe(
       timeout(this.signOutTimeoutMs),
       map((): LogoutResult => ({ reachedServer: true })),
@@ -227,6 +234,7 @@ export class AuthSession {
           this.serverSessionMayLive.set(!result.reachedServer);
         }
       }),
+      finalize(() => this.pendingSignOuts.update((n) => n - 1)),
     );
   }
 
@@ -248,20 +256,37 @@ export class AuthSession {
     this.redirectToLogin();
   }
 
-  /** Once, however many requests fail together: the router's URL only changes when the first navigation has finished. */
+  /**
+   * Once, however many requests fail together, and never over a trip to the login page that is already under way: the router's URL only
+   * changes when a navigation has finished, so a user who just signed out (the shell has asked for `/login`, whose page may still be loading)
+   * must not be sent there again by a late failure, with the page they just left as `returnUrl` for whoever signs in next.
+   */
   redirectToLogin(): void {
     const current = this.router.url;
-    if (this.redirecting || current === '/login' || current.startsWith('/login?')) {
+    if (this.redirecting || isLoginUrl(current) || this.isGoingToLogin()) {
       return;
     }
 
-    this.redirecting = true;
     const returnUrl = safeReturnUrl(current, '/');
-    void Promise.resolve(
-      this.router.navigate(['/login'], { queryParams: returnUrl === '/' ? {} : { returnUrl } }),
-    ).finally(() => {
+    this.redirecting = true;
+    let navigation: Promise<boolean>;
+    try {
+      navigation = this.router.navigate(['/login'], {
+        queryParams: returnUrl === '/' ? {} : { returnUrl },
+      });
+    } catch (failure) {
+      this.redirecting = false;
+      throw failure;
+    }
+
+    void Promise.resolve(navigation).finally(() => {
       this.redirecting = false;
     });
+  }
+
+  private isGoingToLogin(): boolean {
+    const target = this.router.currentNavigation()?.extractedUrl;
+    return target !== undefined && isLoginUrl(this.router.serializeUrl(target));
   }
 
   private accept(response: AuthResponse): void {
@@ -313,4 +338,9 @@ export class AuthSession {
       };
     });
   }
+}
+
+/** `/login`, with or without a query string. */
+function isLoginUrl(url: string): boolean {
+  return url === '/login' || url.startsWith('/login?');
 }
