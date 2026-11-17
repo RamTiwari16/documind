@@ -1,5 +1,5 @@
 import { HttpErrorResponse, HttpHeaders } from '@angular/common/http';
-import { ApiError, statusOf, toApiError } from './api-error';
+import { ApiError, messageOf, statusOf, toApiError } from './api-error';
 
 function failure(
   status: number,
@@ -98,5 +98,17 @@ describe('statusOf', () => {
     expect(statusOf(new Error('x'))).toBeNull();
     expect(statusOf('401')).toBeNull();
     expect(statusOf(null)).toBeNull();
+  });
+});
+
+describe('messageOf', () => {
+  it('uses the server message of an ApiError and a neutral sentence for anything else', () => {
+    expect(messageOf(toApiError(failure(404, { detail: 'No such folder.' })))).toBe(
+      'No such folder.',
+    );
+    expect(messageOf(new Error('stack trace words'))).toBe(
+      'Something went wrong. Please try again.',
+    );
+    expect(messageOf('boom')).toBe('Something went wrong. Please try again.');
   });
 });
