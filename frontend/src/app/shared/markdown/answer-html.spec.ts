@@ -249,7 +249,7 @@ describe('sanitizeAnswerHtml: links (ADR-011)', () => {
     expect(link?.getAttribute('href')).toBe(href.trim());
     expect(link?.getAttribute('target')).toBe('_blank');
     expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(link?.getAttribute('title')).toBe('hello');
+    expect(link?.hasAttribute('title')).toBe(false); // a tooltip could name another host than the link goes to
     assertSafe(fragment, href);
   });
 
@@ -583,4 +583,49 @@ describe('the destination of a link, and the plain-text fallback (review)', () =
       assertSafe(fragment, input.slice(0, 40));
     },
   );
+});
+
+describe('links a browser cannot use, and the other limits (review round 2)', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  it.each(['http://[123]/', 'https://%5B', 'http://exa mple.test/', 'https://'])(
+    'replaces the link with its text when the address is not a URL a browser can use (%s), so no link is left without its host label',
+    (href) => {
+      const fragment = run(`<a href="${href}">the text</a>`);
+
+      expect(fragment.querySelector('a')).toBeNull();
+      expect(text(fragment)).toBe('the text');
+      expect(fragment.querySelector('span.host')).toBeNull();
+    },
+  );
+
+  it('drops a title the model gave a link: it could name another host than the one shown', () => {
+    const fragment = run(
+      '<a href="https://evil.test/" title="docs.company.com">click</a><b title="x">y</b>',
+    );
+
+    expect(fragment.querySelector('[title]')).toBeNull();
+    expect(Array.from(fragment.querySelectorAll('span.host')).map((s) => s.textContent)).toEqual([
+      ' (evil.test)',
+    ]);
+  });
+
+  it('shows an answer over 8,000 characters as plain text (nested emphasis of that size is slow to parse, and a streaming answer is parsed on every frame)', async () => {
+    const renderer = TestBed.inject(AnswerRenderer);
+    const long = 'x'.repeat(8_001);
+
+    const fragment = await renderer.toFragment(long, new Set());
+
+    expect(fragment.querySelector('p.plain')?.textContent).toBe(long);
+  });
+
+  it('still renders an answer of exactly 8,000 characters as markdown', async () => {
+    const renderer = TestBed.inject(AnswerRenderer);
+    const fragment = await renderer.toFragment('**bold** ' + 'x'.repeat(7_900), new Set());
+
+    expect(fragment.querySelector('strong')?.textContent).toBe('bold');
+  });
 });

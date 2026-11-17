@@ -50,8 +50,10 @@ export class DocumentsStore {
   private disposed = false;
   private nextUploadId = 0;
   private readonly queue: { id: number; file: File }[] = [];
-  /** Deleted during this visit: a poll that was already on its way must not bring them back. */
+  /** Deleted during this visit: a poll or a page that was already on its way must not bring them back. */
   private readonly removedIds = new Set<string>();
+  /** Added by an upload during this visit: a poll that was asked before the upload finished must not hide them. */
+  private readonly addedDocuments = new Map<string, DocumentSummary>();
   private draining = false;
   private active: { id: number; subscription: Subscription; finish: () => void } | null = null;
 
@@ -87,6 +89,7 @@ export class DocumentsStore {
     this.watchStartedAt = null;
     this.cancelAllUploads(); // files chosen for another folder must never be sent to this one
     this.removedIds.clear();
+    this.addedDocuments.clear();
     this.folderId = folderId;
     this.folder.set(null);
     this.documents.set([]);
@@ -140,7 +143,7 @@ export class DocumentsStore {
         const known = new Set(this.documents().map((d) => d.id));
         this.documents.update((current) => [
           ...current,
-          ...result.items.filter((d) => !known.has(d.id)),
+          ...result.items.filter((d) => !known.has(d.id) && !this.removedIds.has(d.id)),
         ]);
         this.totalCount.set(result.totalCount);
         this.loadingMore.set(false);
@@ -280,6 +283,10 @@ export class DocumentsStore {
   private async uploadOne(id: number, file: File): Promise<void> {
     const folderId = this.folderId;
     const problem = await validatePdf(file);
+    if (this.disposed) {
+      return; // the page went away while the file was being checked: nothing is sent
+    }
+
     if (problem !== null || folderId === null) {
       this.patchUpload(id, { state: 'failed', error: problem ?? 'Open a folder first.' });
       return;
@@ -307,6 +314,7 @@ export class DocumentsStore {
               }
 
               const created = event.body as DocumentSummary;
+              this.addedDocuments.set(created.id, created);
               this.documents.update((current) => [
                 created,
                 ...current.filter((d) => d.id !== created.id),
@@ -388,7 +396,12 @@ export class DocumentsStore {
   private mergePoll(items: readonly DocumentSummary[], totalCount: number, pageSize: number): void {
     const seen = items.filter((d) => !this.removedIds.has(d.id));
     if (totalCount <= pageSize) {
-      this.documents.set(seen);
+      // What this visit uploaded stays, even if a poll that was asked before the upload finished does not list it yet.
+      const listed = new Set(seen.map((d) => d.id));
+      const mine = [...this.addedDocuments.values()].filter(
+        (d) => !listed.has(d.id) && !this.removedIds.has(d.id),
+      );
+      this.documents.set([...mine, ...seen]);
     } else {
       const known = new Set(this.documents().map((d) => d.id));
       const byId = new Map(seen.map((d) => [d.id, d]));

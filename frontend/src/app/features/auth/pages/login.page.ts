@@ -29,7 +29,7 @@ import { LoginCredentials, LoginFormComponent } from '../ui/login-form.component
             there may still be active for up to 7 days. Try signing out again, or close this browser
             window.
           </p>
-          <button mat-stroked-button type="button" (click)="retrySignOut()">
+          <button mat-stroked-button type="button" [disabled]="retrying()" (click)="retrySignOut()">
             Try signing out again
           </button>
         </div>
@@ -45,9 +45,15 @@ export class LoginPage {
 
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
+  protected readonly retrying = signal(false);
 
   protected retrySignOut(): void {
-    this.session.retrySignOut().subscribe();
+    if (this.retrying()) {
+      return;
+    }
+
+    this.retrying.set(true);
+    this.session.retrySignOut().subscribe({ complete: () => this.retrying.set(false) });
   }
 
   protected signIn(credentials: LoginCredentials): void {

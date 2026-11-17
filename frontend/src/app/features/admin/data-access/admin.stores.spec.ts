@@ -528,3 +528,32 @@ describe('answers that arrive out of order', () => {
     expect(store.loading()).toBe(false);
   });
 });
+
+describe('a save that belongs to a screen that is gone (review round 2)', () => {
+  it('does not send a draft after the same folder was chosen again (which starts a new draft)', () => {
+    const { store, http } = setup(PermissionsStore);
+    store.load();
+    http
+      .expectOne('/api/folders')
+      .flush([{ id: 'f1', name: 'Circulars', description: '', canWrite: true }]);
+    http.expectOne(isUsers).flush(paged([user('u1', 'Ada'), user('u2', 'Bob')]));
+    store.selectFolder('f1');
+    http.expectOne('/api/folders/f1/permissions').flush([grant('u1', 'Ada', 'Write')]);
+    store.add('u2', 'Read');
+
+    store.save();
+    const read = http.expectOne(
+      (r) => r.method === 'GET' && r.url === '/api/folders/f1/permissions',
+    );
+    store.selectFolder('f2'); // away ...
+    store.selectFolder('f1'); // ... and back: a fresh copy of the server's state, not the draft that was being saved
+    read.flush([grant('u1', 'Ada', 'Write')]);
+    http
+      .match((r) => r.method === 'GET' && r.url.startsWith('/api/folders/'))
+      .forEach((r) => r.flush([grant('u1', 'Ada', 'Write')]));
+
+    http.expectNone((r) => r.method === 'PUT');
+    expect(store.saving()).toBe(false);
+    expect(store.draft().map((g) => g.displayName)).toEqual(['Ada']);
+  });
+});

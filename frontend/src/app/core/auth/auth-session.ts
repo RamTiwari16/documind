@@ -3,6 +3,7 @@ import { Router } from '@angular/router';
 import {
   Observable,
   Subscription,
+  TimeoutError,
   catchError,
   defer,
   finalize,
@@ -34,6 +35,12 @@ export const RESTORE_TIMEOUT_MS = new InjectionToken<number>('RESTORE_TIMEOUT_MS
   factory: () => 10_000,
 });
 
+/** How long a sign-out request may take. A black-holed network must not leave the user waiting with a session that still looks active. */
+export const SIGN_OUT_TIMEOUT_MS = new InjectionToken<number>('SIGN_OUT_TIMEOUT_MS', {
+  providedIn: 'root',
+  factory: () => 8_000,
+});
+
 /** The Web Locks name every tab of this app takes around a refresh, so two tabs never present the same refresh token at once. */
 export const REFRESH_LOCK = 'documind-refresh';
 
@@ -56,11 +63,17 @@ export class AuthSession {
   private readonly router = inject(Router);
   private readonly conflictDelayMs = inject(REFRESH_CONFLICT_DELAY_MS);
   private readonly restoreTimeoutMs = inject(RESTORE_TIMEOUT_MS);
+  private readonly signOutTimeoutMs = inject(SIGN_OUT_TIMEOUT_MS);
 
   private readonly profile = signal<UserProfile | null>(null);
   private inflight: Observable<string> | null = null;
-  /** Bumped every time a session ends. A refresh that was started before that must not bring the session back when it finishes. */
-  private generation = 0;
+  /**
+   * Which sign-in the client is in. It is bumped whenever the identity context changes: a session ends, somebody signs in, a refresh turns
+   * out to belong to a different account. Anything that was started under an older epoch (a refresh, a request that gets a 401 later) must not
+   * act on the current one: not bring a session back, not end a newer one, and not be replayed with the next user's token.
+   * An ordinary refresh of the same user does not change it.
+   */
+  private epochNumber = 0;
   private readonly serverSessionMayLive = signal(false);
 
   readonly user = this.profile.asReadonly();
@@ -71,9 +84,16 @@ export class AuthSession {
   /** True after a sign-out that could not reach the server: the login page says so and offers another try (the cookie may still be valid). */
   readonly signOutIncomplete = this.serverSessionMayLive.asReadonly();
 
+  /** The current epoch (see above). The HTTP interceptor takes it when a request starts and compares it when a 401 comes back. */
+  epoch(): number {
+    return this.epochNumber;
+  }
+
   login(email: string, password: string): Observable<UserProfile> {
     return this.api.login({ email, password }).pipe(
       tap((response) => {
+        // A refresh that began before this sign-in belongs to whoever was signed in then. Its answer must not replace this one.
+        this.newEpoch();
         this.serverSessionMayLive.set(false);
         this.accept(response);
       }),
@@ -91,7 +111,7 @@ export class AuthSession {
    */
   refresh(): Observable<string> {
     if (this.inflight === null) {
-      const started = this.generation;
+      const started = this.epochNumber;
       const flight: Observable<string> = this.exclusively(() =>
         defer(() => this.api.refreshToken()).pipe(
           retry({
@@ -101,17 +121,39 @@ export class AuthSession {
           }),
         ),
       ).pipe(
-        mergeMap((response) =>
-          this.generation === started
-            ? of(response)
-            : throwError(() => new ApiError(401, null, 'You were signed out.', null, null, null)),
-        ),
+        mergeMap((response) => {
+          if (this.epochNumber !== started) {
+            return throwError(
+              () => new ApiError(401, null, 'You were signed out.', null, null, null),
+            );
+          }
+
+          const current = this.profile();
+          if (current !== null && current.id !== response.user.id) {
+            // Another tab signed in as somebody else, and this tab's refresh cookie is theirs now. This tab still shows the first
+            // person's screens, so it must not carry on as the second.
+            this.endSession();
+            return throwError(
+              () =>
+                new ApiError(
+                  401,
+                  null,
+                  'The account changed in another tab. Please sign in again.',
+                  null,
+                  null,
+                  null,
+                ),
+            );
+          }
+
+          return of(response);
+        }),
         tap({
           next: (response) => this.accept(response),
           error: (error: unknown) => {
             const status = statusOf(error);
             if (
-              this.generation === started &&
+              this.epochNumber === started &&
               status !== null &&
               SESSION_ENDING_STATUSES.includes(status)
             ) {
@@ -139,40 +181,64 @@ export class AuthSession {
       this.refresh()
         .pipe(
           timeout(this.restoreTimeoutMs),
-          catchError(() => of(null)),
+          catchError((error: unknown) => {
+            if (error instanceof TimeoutError) {
+              // Nobody is waiting for that answer any more; if it comes (a slow start), it must not sign anybody in over a later login.
+              this.newEpoch();
+            }
+
+            return of(null);
+          }),
         )
         .subscribe({ complete: resolve });
     });
   }
 
   /**
-   * Ends the session on the server and here. The local state is always cleared (a dead network must not leave the user looking signed in),
-   * but the result says whether the server was reached: if not, the HttpOnly refresh cookie is still valid for up to 7 days, and on a shared
-   * computer the next visitor's page load would restore this user. The login page tells the user and offers another try.
+   * Ends the session here at once, then on the server. The local state is cleared before the request (a slow or dead network must not leave
+   * the user looking signed in), but the result says whether the server was reached: if not (an error, or no answer in a few seconds), the
+   * HttpOnly refresh cookie is still valid for up to 7 days, and on a shared computer the next visitor's page load would restore this user.
+   * The login page tells the user and offers another try.
    */
   logout(): Observable<LogoutResult> {
+    return defer(() => {
+      this.endSession();
+      return this.signOutRequest();
+    });
+  }
+
+  /**
+   * Another try at the sign-out that did not reach the server (the access token is already gone; the cookie is what is revoked). It does not
+   * touch whatever session exists now: if somebody signed in since, its answer is ignored.
+   */
+  retrySignOut(): Observable<LogoutResult> {
+    return defer(() => this.signOutRequest());
+  }
+
+  private signOutRequest(): Observable<LogoutResult> {
+    const epoch = this.epochNumber;
     return this.api.logout().pipe(
+      timeout(this.signOutTimeoutMs),
       map((): LogoutResult => ({ reachedServer: true })),
       catchError(() => of<LogoutResult>({ reachedServer: false })),
       tap((result) => {
-        this.endSession();
-        this.serverSessionMayLive.set(!result.reachedServer);
+        if (this.epochNumber === epoch) {
+          this.serverSessionMayLive.set(!result.reachedServer);
+        }
       }),
-      finalize(() => this.endSession()),
     );
-  }
-
-  /** Another try at the sign-out that did not reach the server (the access token is already gone; the cookie is what is revoked). */
-  retrySignOut(): Observable<LogoutResult> {
-    return this.logout();
   }
 
   /** Forgets the session locally, and with it any refresh that is still on its way. */
   endSession(): void {
-    this.generation++;
-    this.inflight = null;
+    this.newEpoch();
     this.tokens.clear();
     this.profile.set(null);
+  }
+
+  private newEpoch(): void {
+    this.epochNumber++;
+    this.inflight = null;
   }
 
   /** The session is over and the user must sign in again: forget it and go to the login page, remembering where they were. */

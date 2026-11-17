@@ -5,6 +5,7 @@ import { AuthSession } from '../../../core/auth/auth-session';
 import { TokenStore } from '../../../core/auth/token-store';
 import { ApiError, toApiError } from '../../../core/http/api-error';
 import { CORRELATION_HEADER } from '../../../core/http/correlation.interceptor';
+import { isGuid } from '../../../shared/util/guid';
 import { ChatEvent, ProtocolError, parseChatEvent } from './chat-events';
 import { SseFrame, SseFrameTooLargeError, SseParser } from './sse-parser';
 
@@ -13,8 +14,6 @@ export const FETCH = new InjectionToken<typeof fetch>('FETCH', {
   providedIn: 'root',
   factory: () => (input, init) => globalThis.fetch(input, init),
 });
-
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Asks a question and streams the answer (ADR-014). `fetch` with a `ReadableStream`, because EventSource cannot send the Authorization
@@ -52,7 +51,7 @@ export class ChatStream {
     signal: AbortSignal,
     emit: (event: ChatEvent) => void,
   ): Promise<void> {
-    if (!GUID.test(chatId)) {
+    if (!isGuid(chatId)) {
       throw new ApiError(404, null, 'That chat was not found.', null, null, null);
     }
 
