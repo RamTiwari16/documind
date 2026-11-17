@@ -22,6 +22,7 @@ public sealed record SendMessageRequest(string? Content);
 public sealed class ChatsController : ApiControllerBase
 {
     [HttpPost(Name = "CreateChat")]
+    [ProducesResponseType<ChatSummary>(StatusCodes.Status201Created)]
     public async Task<IActionResult> CreateAsync(
         [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] CreateChatRequest? body,
         [FromServices] ICommandHandler<CreateChatCommand, ChatSummary> handler,
@@ -34,6 +35,7 @@ public sealed class ChatsController : ApiControllerBase
     }
 
     [HttpGet(Name = "ListMyChats")]
+    [ProducesResponseType<PagedResult<ChatSummary>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> ListAsync(
         [FromServices] IQueryHandler<ListMyChatsQuery, PagedResult<ChatSummary>> handler,
         CancellationToken cancellationToken,
@@ -45,6 +47,7 @@ public sealed class ChatsController : ApiControllerBase
     }
 
     [HttpGet("{id:guid}/messages", Name = "GetChatMessages")]
+    [ProducesResponseType<PagedResult<ChatMessageItem>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> GetMessagesAsync(
         Guid id,
         [FromServices] IQueryHandler<GetChatMessagesQuery, PagedResult<ChatMessageItem>> handler,
@@ -61,6 +64,10 @@ public sealed class ChatsController : ApiControllerBase
     /// is the 64 KB default of every /api route: a question is at most 2,000 characters. No response compression: it would hold events back.
     /// </summary>
     [HttpPost("{id:guid}/messages", Name = "SendChatMessage")]
+    // The answer is a stream of server-sent events (meta, token, citations, done, error: spec 4.5), which OpenAPI cannot describe in
+    // detail. The client reads it with fetch (ADR-014); this entry only says that the success body is an event stream.
+    [Produces("text/event-stream")]
+    [ProducesResponseType(typeof(string), StatusCodes.Status200OK, "text/event-stream")]
     [ServiceFilter(typeof(ChatRateLimitFilter), Order = -1)]
     public async Task<IActionResult> SendMessageAsync(
         Guid id,
@@ -73,6 +80,7 @@ public sealed class ChatsController : ApiControllerBase
     }
 
     [HttpDelete("{id:guid}", Name = "DeleteChat")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> DeleteAsync(
         Guid id, [FromServices] ICommandHandler<DeleteChatCommand> handler, CancellationToken cancellationToken)
     {
