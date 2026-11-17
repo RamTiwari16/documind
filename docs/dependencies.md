@@ -158,7 +158,7 @@ Licences read from each package's `package.json` on 2026-11-17 (M4). `npm audit 
 `npm audit` is not clean any more: a high advisory published the same day, **picomatch ReDoS (GHSA-fc5q-39xc-vjpf, no fix available)**, reaches the
 build and test tooling through `@angular/build`, the CLI, orval, vitest and `eslint-plugin-boundaries`, and a moderate one in minimatch (nine moderate before it).
 None is in a package that ships. CI therefore gates on the runtime dependencies and reports the tooling as a non-blocking step until a fix exists:
-**revisit when picomatch has a fixed release** (a time-boxed exception, an owner decision).
+**revisit when picomatch has a fixed release** (a time-boxed exception, an owner decision). A **critical** advisory anywhere in the tree still fails the build (`npm audit --audit-level=critical`, exit 0 today), so the non-blocking step cannot hide a worse one.
 
 | Package | Version | Licence | Used for |
 |---|---|---|---|

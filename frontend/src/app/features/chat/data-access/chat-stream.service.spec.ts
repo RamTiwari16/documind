@@ -398,5 +398,53 @@ describe('ChatStream', () => {
       expect(calls).toHaveLength(1);
       expect(navigate).toHaveBeenCalledWith(['/login'], expect.anything());
     });
+
+    // Found in review (round 3): the same rules as the HTTP interceptor. A question typed after sign-out (the page was still up), or one
+    // made for a user who has since signed out, must not start a refresh: it would sign the client back in with a cookie that may be live.
+    it('does not refresh when no token was sent: nobody is signed in, so there is no session to renew', async () => {
+      const { calls, stream } = setup(() => problem(401, { detail: 'no token' }));
+      TestBed.inject(TokenStore).clear();
+      const refresh = vi.spyOn(TestBed.inject(AuthSession), 'refresh');
+
+      const failure = await firstValueFrom(stream.send(CHAT, 'q')).catch((e: unknown) => e);
+
+      expect(failure).toMatchObject({ status: 401 });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+      expect((calls[0].init.headers as Record<string, string>)['Authorization']).toBeUndefined();
+    });
+
+    it('does not refresh or ask again when the user signed out while the question was on its way', async () => {
+      const { calls, stream } = setup(() => {
+        TestBed.inject(AuthSession).endSession(); // she signs out while the request is out
+        return problem(401, { detail: 'expired' });
+      });
+      const refresh = vi.spyOn(TestBed.inject(AuthSession), 'refresh');
+
+      const failure = await firstValueFrom(stream.send(CHAT, 'q')).catch((e: unknown) => e);
+
+      expect(failure).toMatchObject({ status: 401 });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("does not end the next user's session when its second try is refused after the user changed", async () => {
+      const { calls, stream } = setup((_call, index) => {
+        if (index === 1) {
+          TestBed.inject(AuthSession).endSession(); // signed out (and somebody else in) while the second try is out
+        }
+
+        return problem(401, { detail: 'expired' });
+      });
+      const session = TestBed.inject(AuthSession);
+      vi.spyOn(session, 'refresh').mockReturnValue(of('token-2'));
+      const expire = vi.spyOn(session, 'expire');
+
+      const failure = await firstValueFrom(stream.send(CHAT, 'q')).catch((e: unknown) => e);
+
+      expect(failure).toMatchObject({ status: 401 });
+      expect(calls).toHaveLength(2);
+      expect(expire).not.toHaveBeenCalled();
+    });
   });
 });

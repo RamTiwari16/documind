@@ -31,7 +31,10 @@ usability only. This ADR records how the Angular app honours both.
    session in this tab instead of carrying on as the other person. The HTTP interceptor takes the epoch when a request starts: if it has changed
    when that request's 401 arrives, the request is **neither refreshed for nor replayed**: a replay would run it with the *next* user's token (an
    upload nginx buffers for seconds would then run as the wrong person), and a refresh would sign a signed-out client back in with a cookie that may
-   still be live. The start-up refresh has a 10-second timeout:
+   still be live. **A request that carried no token** (made after sign-out while the page was still on screen: a status poll, a question) is
+   treated the same way: there is no session to renew, so its 401 is just an error. Only start-up begins a session from the cookie. The chat
+   stream client follows the same rules, and a **second** 401 (on the replay) ends the session only if the epoch is still the one the request
+   started under, so a slow replay of an earlier user's request cannot end the next user's session. The start-up refresh has a 10-second timeout:
    a server that accepts the connection and never answers gives the login page, not a blank one.
 3. **401 recovery in the interceptor** (`authInterceptor`): the first 401 of a request refreshes and replays the request **once**. A request that
    failed because it carried a token that has since been replaced is replayed with the new one and does **not** start another refresh (ten requests
@@ -51,7 +54,11 @@ usability only. This ADR records how the Angular app honours both.
    401, 403 or 404 from the server; the Viewer e2e test shows the **API** answering 403 to a Viewer's token. `has-role` reads the role through an
    injection token (`CURRENT_ROLE`) that `shared/` defines and the app provides, because `shared/` may not import `core/`.
 8. **Logout clears local state first, and at once** (before the request, which has an 8-second limit: a black-holed network must not leave the
-   user looking signed in), **and says so when the server was not reached**: the result tells whether it was. If not, the HttpOnly refresh cookie is still valid for up to 7 days and on a shared computer the next
+   user looking signed in), **and says so when the server was not reached**: the result tells whether it was. **The screen leaves with the session:** the shell goes to the login page straight away instead of after
+   the answer, because a page left up for the length of a slow request keeps polling and keeps offering a question box (what it sends then has no
+   token, see above); the login page shows the warning when the answer, or the time limit, arrives. (The cost: a reload or a closed tab in the few milliseconds before the
+   request reaches the server cancels it, as closing the tab always could, and the cookie stays valid; the e2e test therefore waits for the server's
+   answer before it reloads.) If the server was not reached, the HttpOnly refresh cookie is still valid for up to 7 days and on a shared computer the next
    page load would restore this user, so the login page shows a warning with a "try signing out again" button until a sign-out reaches the server.
    Changing a role (Admin)
    rotates the target's security stamp, so the confirmation dialog says the person is signed out of every session, with a stronger warning when it
@@ -69,7 +76,12 @@ usability only. This ADR records how the Angular app honours both.
   decisions above. **Round 2** (both reviewers, reproduced in the production build) found that the first fix tied a refresh only to *sign-out*: a late
   start-up refresh still overwrote a later sign-in (the 10-second timeout made that reachable), a late 401 after a failed sign-out started a refresh
   that signed the client back in, a request made for one user was replayed with the next user's token, and a refresh could switch a tab to another
-  account. The epoch above is the one root cause for all of them; each has a test that fails without it. An id from the address bar (`/chat/:id`, `/folders/:id`) is checked as a GUID before it goes into an API path (the generated client
+  account. The epoch above is the one root cause for all of them; each has a test that fails without it. **Round 3** (both reviewers, reproduced in the production build) found the epoch covered only requests that
+  began *before* a session ended: a status poll or a question started *after* sign-out, while the page still waited for a slow sign-out, had no token,
+  got a 401 and refreshed with the still-live cookie, which signed the client back in. Fixed by never refreshing for a request that carried no
+  token, leaving the page at once, and guarding the second-401 `expire()` with the epoch. A discarded answer's `Set-Cookie` is still applied by the
+  browser: a late refresh answer can leave its cookie in the jar after somebody else signed in, and a late logout answer deletes the current cookie.
+  The account check turns the first into a clean sign-out and the second into a sign-out at the next 401; no data crosses accounts. An id from the address bar (`/chat/:id`, `/folders/:id`) is checked as a GUID before it goes into an API path (the generated client
   interpolates it as it is).
 
 ## Verified how

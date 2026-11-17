@@ -74,6 +74,7 @@ export class AuthSession {
    * An ordinary refresh of the same user does not change it.
    */
   private epochNumber = 0;
+  private redirecting = false;
   private readonly serverSessionMayLive = signal(false);
 
   readonly user = this.profile.asReadonly();
@@ -247,14 +248,20 @@ export class AuthSession {
     this.redirectToLogin();
   }
 
+  /** Once, however many requests fail together: the router's URL only changes when the first navigation has finished. */
   redirectToLogin(): void {
     const current = this.router.url;
-    if (current === '/login' || current.startsWith('/login?')) {
+    if (this.redirecting || current === '/login' || current.startsWith('/login?')) {
       return;
     }
 
+    this.redirecting = true;
     const returnUrl = safeReturnUrl(current, '/');
-    void this.router.navigate(['/login'], { queryParams: returnUrl === '/' ? {} : { returnUrl } });
+    void Promise.resolve(
+      this.router.navigate(['/login'], { queryParams: returnUrl === '/' ? {} : { returnUrl } }),
+    ).finally(() => {
+      this.redirecting = false;
+    });
   }
 
   private accept(response: AuthResponse): void {

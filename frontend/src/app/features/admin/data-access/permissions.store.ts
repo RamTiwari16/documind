@@ -150,10 +150,20 @@ export class PermissionsStore {
     this.saveError.set(null);
     this.foldersApi.getFolderPermissions(id).subscribe({
       next: (latest) => {
-        if (this.folderId() !== id || this.draft() !== sent) {
+        if (this.folderId() !== id || this.saved() !== opened) {
           // Another folder was chosen meanwhile (or the same one chosen again, which starts a new draft): this save belongs to a screen
           // that is gone, and must not send a draft the person is no longer looking at.
           this.saving.set(false);
+          return;
+        }
+
+        if (this.draft() !== sent) {
+          // The list was edited while the permissions were being read again. What was sent for saving is not what is on screen: send
+          // neither, and say so (the edits are kept).
+          this.saving.set(false);
+          this.saveError.set(
+            'The list changed while it was being saved, so nothing was saved. Check it and press Save again.',
+          );
           return;
         }
 

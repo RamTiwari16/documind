@@ -55,11 +55,15 @@ export class ChatStream {
       throw new ApiError(404, null, 'That chat was not found.', null, null, null);
     }
 
-    let response = await this.post(chatId, content, signal, this.tokens.token());
-    if (response.status === 401) {
+    // The same rules as the HTTP interceptor (ADR-013): a request belongs to the sign-in it was made under, and with no token there is no
+    // session to renew (refreshing would sign a signed-out client back in).
+    const usedToken = this.tokens.token();
+    const epoch = this.session.epoch();
+    let response = await this.post(chatId, content, signal, usedToken);
+    if (response.status === 401 && usedToken !== null && this.session.epoch() === epoch) {
       const token = await this.refreshToken();
       response = await this.post(chatId, content, signal, token);
-      if (response.status === 401) {
+      if (response.status === 401 && this.session.epoch() === epoch) {
         this.session.expire();
       }
     }

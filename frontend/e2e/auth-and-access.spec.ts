@@ -45,8 +45,12 @@ test.describe('the session', () => {
     await expect(page).toHaveURL(/\/chat$/); // restored without the login page
 
     await page.getByRole('button', { name: 'Account menu' }).click();
+    const signedOut = page.waitForResponse(
+      (r) => r.url().endsWith('/api/auth/logout') && r.request().method() === 'POST',
+    );
     await page.getByRole('menuitem', { name: 'Sign out' }).click();
-    await expect(page).toHaveURL(/\/login/);
+    await expect(page).toHaveURL(/\/login/); // the app leaves at once, without waiting for the server ...
+    expect((await signedOut).status()).toBe(204); // ... and once the server has answered, the refresh cookie is revoked
 
     await page.goto('/chat');
     await expect(page).toHaveURL(/\/login\?returnUrl=%2Fchat$/);

@@ -30,26 +30,33 @@ export function account(who: Who): Account {
 export async function signIn(page: Page, who: Account, startAt = '/login'): Promise<string> {
   await page.goto(startAt);
 
-  for (let attempt = 0; ; attempt++) {
-    await page.getByLabel('Email').fill(who.email);
-    await fillSecret(page, 'Password', who.password);
-    const answer = page.waitForResponse(
-      (r) => r.url().endsWith('/api/auth/login') && r.request().method() === 'POST',
-    );
-    await page.getByRole('button', { name: 'Sign in' }).click();
-    const response = await answer;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      await page.getByLabel('Email').fill(who.email);
+      await fillSecret(page, 'Password', who.password);
+      const answer = page.waitForResponse(
+        (r) => r.url().endsWith('/api/auth/login') && r.request().method() === 'POST',
+      );
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      const response = await answer;
 
-    if (response.status() === 429 && attempt < 2) {
-      const wait = Number(response.headers()['retry-after'] ?? '60');
-      await page.waitForTimeout((Number.isFinite(wait) ? Math.min(wait, 70) : 60) * 1000 + 500);
-      continue;
+      if (response.status() === 429 && attempt < 2) {
+        const wait = Number(response.headers()['retry-after'] ?? '60');
+        await page.waitForTimeout((Number.isFinite(wait) ? Math.min(wait, 70) : 60) * 1000 + 500);
+        continue;
+      }
+
+      if (!response.ok()) {
+        await clearSecret(page, 'Password');
+        return '';
+      }
+
+      return ((await response.json()) as { accessToken: string }).accessToken;
     }
-
-    if (!response.ok()) {
-      return '';
-    }
-
-    return ((await response.json()) as { accessToken: string }).accessToken;
+  } catch (failure) {
+    // Playwright takes a snapshot of the page when a test fails and puts it in the report; the typed password must not be in it.
+    await clearSecret(page, 'Password');
+    throw failure;
   }
 }
 
@@ -66,13 +73,29 @@ export async function apiToken(request: APIRequestContext, who: Account): Promis
 }
 
 /**
- * Types a secret into a labelled field. If that fails, Playwright's error would print the typed value in its call log (and CI would put
- * it in the log and the report), so the failure is rethrown without it.
+ * Puts a secret into a labelled field without Playwright knowing what it is. `fill()` writes the value into the step title ("Fill "...""),
+ * which the HTML report keeps, and into the call log of its error; `evaluate()` titles the step "Evaluate" and keeps its arguments to itself.
+ * Traces are off in CI (they would record the argument). The app's form listens to `input`, so that event is sent.
+ * If it fails, the error says so without the value.
  */
 async function fillSecret(page: Page, label: string, value: string): Promise<void> {
   try {
-    await page.getByLabel(label).fill(value);
+    await page.getByLabel(label).evaluate((element, secret) => {
+      const input = element as HTMLInputElement;
+      input.value = secret;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
   } catch {
     throw new Error(`Could not type into the "${label}" field (the value is not shown).`);
   }
+}
+
+/** Empties a secret field (best effort), so a page snapshot taken after a failure does not contain what was typed. */
+async function clearSecret(page: Page, label: string): Promise<void> {
+  await page
+    .getByLabel(label)
+    .evaluate((element) => {
+      (element as HTMLInputElement).value = '';
+    })
+    .catch(() => undefined);
 }
