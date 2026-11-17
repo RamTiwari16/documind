@@ -20,6 +20,7 @@ public sealed record ChangeRoleRequest(Role? Role);
 public sealed class AdminUsersController : ApiControllerBase
 {
     [HttpGet(Name = "ListUsers")]
+    [ProducesResponseType<PagedResult<UserProfile>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> ListAsync(
         [FromServices] IQueryHandler<ListUsersQuery, PagedResult<UserProfile>> handler,
         CancellationToken cancellationToken,
@@ -31,6 +32,7 @@ public sealed class AdminUsersController : ApiControllerBase
     }
 
     [HttpPost(Name = "CreateUser")]
+    [ProducesResponseType<UserProfile>(StatusCodes.Status201Created)]
     public async Task<IActionResult> CreateAsync(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateUserRequest? body,
         [FromServices] ICommandHandler<CreateUserCommand, UserProfile> handler,
@@ -51,6 +53,7 @@ public sealed class AdminUsersController : ApiControllerBase
     }
 
     [HttpPut("{id:guid}/role", Name = "ChangeUserRole")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> ChangeRoleAsync(
         Guid id,
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ChangeRoleRequest? body,

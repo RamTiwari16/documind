@@ -20,6 +20,7 @@ public sealed record SetPermissionsRequest(IReadOnlyList<GrantDto>? Grants);
 public sealed class FoldersController : ApiControllerBase
 {
     [HttpGet(Name = "ListMyFolders")]
+    [ProducesResponseType<IReadOnlyList<FolderSummary>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> ListMineAsync(
         [FromServices] IQueryHandler<ListMyFoldersQuery, IReadOnlyList<FolderSummary>> handler, CancellationToken cancellationToken)
     {
@@ -28,6 +29,7 @@ public sealed class FoldersController : ApiControllerBase
     }
 
     [HttpGet("{id:guid}", Name = "GetFolder")]
+    [ProducesResponseType<FolderDetail>(StatusCodes.Status200OK)]
     [RequireFolderAccess(Policies.CanReadFolder)]
     public async Task<IActionResult> GetAsync(
         Guid id, [FromServices] IQueryHandler<GetFolderQuery, FolderDetail> handler, CancellationToken cancellationToken)
@@ -37,6 +39,7 @@ public sealed class FoldersController : ApiControllerBase
     }
 
     [HttpPost(Name = "CreateFolder")]
+    [ProducesResponseType<FolderSummary>(StatusCodes.Status201Created)]
     [Authorize(Policies.RequireAdmin)]
     public async Task<IActionResult> CreateAsync(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateFolderRequest? body,
@@ -50,6 +53,7 @@ public sealed class FoldersController : ApiControllerBase
     }
 
     [HttpGet("{id:guid}/permissions", Name = "GetFolderPermissions")]
+    [ProducesResponseType<IReadOnlyList<FolderGrantEntry>>(StatusCodes.Status200OK)]
     [Authorize(Policies.RequireAdmin)]
     public async Task<IActionResult> GetPermissionsAsync(
         Guid id,
@@ -61,6 +65,7 @@ public sealed class FoldersController : ApiControllerBase
     }
 
     [HttpPut("{id:guid}/permissions", Name = "SetFolderPermissions")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     [Authorize(Policies.RequireAdmin)]
     public async Task<IActionResult> SetPermissionsAsync(
         Guid id,

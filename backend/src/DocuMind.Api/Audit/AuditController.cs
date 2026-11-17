@@ -13,6 +13,7 @@ namespace DocuMind.Api.Audit;
 public sealed class AuditController : ApiControllerBase
 {
     [HttpGet(Name = "ListAuditLogs")]
+    [ProducesResponseType<PagedResult<AuditLogItem>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> ListAsync(
         [FromServices] IQueryHandler<ListAuditLogsQuery, PagedResult<AuditLogItem>> handler,
         CancellationToken cancellationToken,
