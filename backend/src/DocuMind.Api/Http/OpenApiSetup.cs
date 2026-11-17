@@ -145,7 +145,8 @@ internal static class OpenApiSetup
 
         // The only two anonymous routes this switch adds. Everything else stays behind the fallback policy.
         app.MapOpenApi().AllowAnonymous();
-        app.MapScalarApiReference(options => options.AddDocument(DocumentName)).AllowAnonymous();
+        // The UI's default web fonts come from a CDN; the page is for developers and should not call out.
+        app.MapScalarApiReference(options => options.AddDocument(DocumentName).DisableDefaultFonts()).AllowAnonymous();
         return app;
     }
 }

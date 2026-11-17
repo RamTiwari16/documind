@@ -6,7 +6,6 @@ import {
   provideBrowserGlobalErrorListeners,
 } from '@angular/core';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
-import { provideMarkdown } from 'ngx-markdown';
 import { AuthSession } from './core/auth/auth-session';
 import { authInterceptor } from './core/http/auth.interceptor';
 import { correlationInterceptor } from './core/http/correlation.interceptor';
@@ -17,8 +16,6 @@ import { routes } from './app.routes';
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
-    // Markdown parsing for answers; what may reach the page is decided by shared/markdown (DOMPurify), not by this.
-    provideMarkdown(),
     provideRouter(routes, withComponentInputBinding()),
     // Outermost first: the id is set once, errors become ApiError on the way out, and the auth interceptor (innermost) sees the raw
     // HttpErrorResponse it needs for 401 recovery (ADR-013).

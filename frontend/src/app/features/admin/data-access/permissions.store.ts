@@ -133,6 +133,11 @@ export class PermissionsStore {
     this.saveError.set(null);
   }
 
+  /**
+   * Saves the draft. The server takes the whole set (PUT replaces it), so a draft made from an old copy would silently undo what another
+   * Admin changed in the meantime, including bringing back a grant they removed. So the grants are read again first, and if they are not
+   * what this page opened with, nothing is saved: the page says so and shows what the folder has now.
+   */
   save(): void {
     const id = this.folderId();
     if (id === null || this.saving() || !this.dirty()) {
@@ -140,21 +145,52 @@ export class PermissionsStore {
     }
 
     const sent = this.draft();
+    const opened = this.saved();
     this.saving.set(true);
     this.saveError.set(null);
+    this.foldersApi.getFolderPermissions(id).subscribe({
+      next: (latest) => {
+        if (this.folderId() !== id) {
+          this.saving.set(false);
+          return;
+        }
+
+        if (!sameGrants(latest.map(toRow), opened)) {
+          this.saving.set(false);
+          this.selectFolder(id);
+          this.saveError.set(
+            'Somebody else changed this folder’s permissions after you opened it. Your changes were not saved; the current permissions are shown. Make your changes again.',
+          );
+          return;
+        }
+
+        this.put(id, sent);
+      },
+      error: (failure: unknown) => {
+        this.saveError.set(messageOf(failure));
+        this.saving.set(false);
+      },
+    });
+  }
+
+  private put(id: string, sent: readonly GrantRow[]): void {
     this.foldersApi
       .setFolderPermissions(id, {
         grants: sent.map((g) => ({ userId: g.userId, access: g.access })),
       })
       .subscribe({
         complete: () => {
-          this.saved.set(sent);
           this.saving.set(false);
-          this.justSaved.set(true);
+          if (this.folderId() === id) {
+            this.saved.set(sent);
+            this.justSaved.set(true);
+          }
         },
         error: (failure: unknown) => {
-          this.saveError.set(messageOf(failure));
           this.saving.set(false);
+          if (this.folderId() === id) {
+            this.saveError.set(messageOf(failure));
+          }
         },
       });
   }

@@ -2,8 +2,14 @@ import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { inject } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
+import { Router, provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
+import { By } from '@angular/platform-browser';
+import { Observable } from 'rxjs';
+import { ChatEvent } from './features/chat/data-access/chat-events';
+import { ChatStream } from './features/chat/data-access/chat-stream.service';
+import { ChatStore } from './features/chat/data-access/chat.store';
+import { ChatPage } from './features/chat/pages/chat.page';
 import { provideMarkdown } from 'ngx-markdown';
 import { routes } from './app.routes';
 import { AuthSession } from './core/auth/auth-session';
@@ -17,7 +23,7 @@ function setup() {
     providers: [
       provideHttpClient(withInterceptors([errorInterceptor])),
       provideHttpClientTesting(),
-      provideRouter(routes),
+      provideRouter(routes, withComponentInputBinding()),
       provideMarkdown(),
       { provide: CURRENT_ROLE, useFactory: () => inject(AuthSession).role },
     ],
@@ -190,5 +196,171 @@ describe('the route table', () => {
     await go('/admin/users');
 
     expect(pageTitle()).toBe('Not allowed · DocuMind');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------- the chat area (review M-1)
+
+/** Counts how many times a stream was abandoned (unsubscribed) without ever emitting. */
+class RecordingStream {
+  asked = 0;
+  unsubscribed = 0;
+
+  send(): Observable<ChatEvent> {
+    this.asked++;
+    return new Observable<ChatEvent>(() => () => {
+      this.unsubscribed++;
+    });
+  }
+}
+
+/** The store the routed chat page was given (its own `store` field: the page is the one place that is certain to see the shell's providers). */
+function chatPageOf(page: RouterTestingHarness): ChatPage {
+  return page.fixture.debugElement.query(By.directive(ChatPage)).componentInstance as ChatPage;
+}
+
+function storeOf(chat: ChatPage): ChatStore {
+  return (chat as unknown as { store: ChatStore }).store;
+}
+
+describe('the chat area owns its state (review M-1)', () => {
+  const CHAT = '3f2c9a1e-5b7d-4c1a-9d0e-2a6b8c4d7e10';
+  const messagesUrl = (r: { url: string; method: string }) =>
+    r.url === `/api/chats/${CHAT}/messages` && r.method === 'GET';
+  const aliceSays = {
+    items: [
+      {
+        id: 'm1',
+        role: 'User',
+        content: 'A SECRET QUESTION',
+        citations: null,
+        intent: null,
+        model: null,
+        templateVersion: null,
+        tokensIn: null,
+        tokensOut: null,
+        fallbackUsed: false,
+        createdAt: '2026-11-17T10:00:00Z',
+      },
+    ],
+    page: 1,
+    pageSize: 200,
+    totalCount: 1,
+  };
+
+  function setupChat() {
+    const stream = new RecordingStream();
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClientTesting(),
+        provideRouter(routes, withComponentInputBinding()),
+        { provide: CURRENT_ROLE, useFactory: () => inject(AuthSession).role },
+        { provide: ChatStream, useValue: stream },
+      ],
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    return { stream, http: TestBed.inject(HttpTestingController) };
+  }
+
+  afterEach(() => {
+    harness = null;
+    TestBed.resetTestingModule();
+  });
+
+  it("a user who signs in after another one on the same tab does not see the first one's conversation, and the server is asked", async () => {
+    const { http } = setupChat();
+    signIn('Viewer');
+    const page = await RouterTestingHarness.create();
+    await page.navigateByUrl(`/chat/${CHAT}`);
+    await page.fixture.whenStable();
+    http.expectOne(messagesUrl).flush(aliceSays);
+    http
+      .match((r) => r.url === '/api/chats')
+      .forEach((r) => r.flush({ items: [], page: 1, pageSize: 50, totalCount: 0 }));
+    await page.fixture.whenStable();
+    expect((page.fixture.nativeElement as HTMLElement).textContent).toContain('A SECRET QUESTION');
+
+    // Alice's session ends (a revoked refresh token, an expiry, an Admin changing her role) ...
+    TestBed.inject(AuthSession).expire();
+    await page.fixture.whenStable();
+    expect(TestBed.inject(Router).url).toContain('/login');
+    // ... and Bob signs in on the same tab and follows the returnUrl.
+    signIn('Viewer');
+    await page.navigateByUrl(`/chat/${CHAT}`);
+    await page.fixture.whenStable();
+
+    // A fresh store has to ask the server, which says that chat is not Bob's.
+    http
+      .expectOne(messagesUrl)
+      .flush({ detail: 'That chat was not found.' }, { status: 404, statusText: 'Not Found' });
+    http
+      .match((r) => r.url === '/api/chats')
+      .forEach((r) => r.flush({ items: [], page: 1, pageSize: 50, totalCount: 0 }));
+    await page.fixture.whenStable();
+
+    const shown = (page.fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(shown).not.toContain('A SECRET QUESTION');
+    expect(shown).toContain('That chat was not found.');
+  });
+
+  it('leaving the chat area aborts an answer that is still streaming', async () => {
+    const { stream, http } = setupChat();
+    signIn('Viewer');
+    const page = await RouterTestingHarness.create();
+    await page.navigateByUrl(`/chat/${CHAT}`);
+    await page.fixture.whenStable();
+    const chat = chatPageOf(page);
+    http.expectOne(messagesUrl).flush({ items: [], page: 1, pageSize: 200, totalCount: 0 });
+    http
+      .match((r) => r.url === '/api/chats')
+      .forEach((r) => r.flush({ items: [], page: 1, pageSize: 50, totalCount: 0 }));
+    await page.fixture.whenStable();
+    storeOf(chat).send('a question', () => undefined);
+    expect(stream.asked).toBe(1);
+    expect(stream.unsubscribed).toBe(0);
+
+    await page.navigateByUrl('/folders');
+    http.match(() => true).forEach((r) => r.flush([]));
+
+    expect(stream.unsubscribed).toBe(1);
+  });
+
+  it('does NOT lose the answer when a new chat gets its address (the page is re-created, the store is not)', async () => {
+    const { stream, http } = setupChat();
+    signIn('Viewer');
+    const page = await RouterTestingHarness.create();
+    await page.navigateByUrl('/chat');
+    await page.fixture.whenStable();
+    const first = chatPageOf(page);
+    http
+      .match(() => true)
+      .forEach((r) => r.flush({ items: [], page: 1, pageSize: 50, totalCount: 0 }));
+    const store = storeOf(first);
+
+    store.send('first question', () => undefined);
+    http
+      .expectOne((r) => r.method === 'POST' && r.url === '/api/chats')
+      .flush(
+        {
+          id: CHAT,
+          title: 'New chat',
+          createdAt: '2026-11-17T10:00:00Z',
+          updatedAt: '2026-11-17T10:00:00Z',
+        },
+        { status: 201, statusText: 'Created' },
+      );
+    expect(stream.asked).toBe(1);
+
+    await page.navigateByUrl(`/chat/${CHAT}`); // what the page does once the chat exists
+    await page.fixture.whenStable();
+    const second = chatPageOf(page);
+    http
+      .match(() => true)
+      .forEach((r) => r.flush({ items: [], page: 1, pageSize: 50, totalCount: 0 }));
+
+    expect(second).not.toBe(first); // the page was created again ...
+    expect(storeOf(second)).toBe(store); // ... with the same store
+    expect(stream.unsubscribed).toBe(0);
   });
 });

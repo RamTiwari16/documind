@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { Router, provideRouter } from '@angular/router';
 import { provideMarkdown } from 'ngx-markdown';
+import { AnswerRenderer } from '../../../shared/markdown/answer-renderer';
 import { Observable, Subject } from 'rxjs';
 import { ApiError } from '../../../core/http/api-error';
 import { errorInterceptor } from '../../../core/http/error.interceptor';
@@ -74,6 +75,7 @@ async function render(chatId: string | null = null, chats: ChatSummary[] = []) {
       provideHttpClientTesting(),
       provideRouter([]),
       provideMarkdown(),
+      AnswerRenderer,
       ChatStore,
       { provide: ChatStream, useValue: stream },
     ],

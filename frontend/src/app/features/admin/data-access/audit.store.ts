@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import type { Subscription } from 'rxjs';
 import { AdminUsersService as UsersApi } from '../../../core/api/generated/admin-users/admin-users.service';
 import { AuditService as AuditApi } from '../../../core/api/generated/audit/audit.service';
 import { messageOf } from '../../../core/http/api-error';
@@ -51,10 +52,14 @@ export class AuditStore {
     this.loadPage(Math.min(Math.max(1, page), this.pageCount()));
   }
 
+  /** Only the newest request may answer: applying filter F2 right after F1 must not end with F1's rows under F2's filter. */
+  private request: Subscription | null = null;
+
   private loadPage(page: number): void {
+    this.request?.unsubscribe();
     this.loading.set(true);
     this.error.set(null);
-    this.auditApi.listAuditLogs(toParams(this.filters(), page)).subscribe({
+    this.request = this.auditApi.listAuditLogs(toParams(this.filters(), page)).subscribe({
       next: (result) => {
         this.items.set(result.items);
         this.page.set(result.page);

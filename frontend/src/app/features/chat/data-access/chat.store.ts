@@ -3,6 +3,7 @@ import { Observable, Subscription, map, of } from 'rxjs';
 import { ChatsService as ChatsApi } from '../../../core/api/generated/chats/chats.service';
 import { ApiError, messageOf } from '../../../core/http/api-error';
 import type { AiCitation, ChatMessageItem, ChatSummary } from '../../../shared/api/models';
+import { isGuid } from '../../../shared/util/guid';
 import { ChatEvent } from './chat-events';
 import { ChatStream } from './chat-stream.service';
 
@@ -50,6 +51,10 @@ export class ChatStore {
   private readonly stream = inject(ChatStream);
 
   private active: Subscription | null = null;
+  /** Creating the chat (before the question can be sent); Stop must be able to cancel it too. */
+  private creating: { subscription: Subscription; question: string } | null = null;
+  /** The bubbles of the question being asked, so a failed send takes them away again. */
+  private pending: { user: string; assistant: string } | null = null;
   private counter = 0;
 
   readonly chats = signal<readonly ChatSummary[]>([]);
@@ -69,7 +74,10 @@ export class ChatStore {
   readonly unsentQuestion = signal<string | null>(null);
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.active?.unsubscribe());
+    inject(DestroyRef).onDestroy(() => {
+      this.active?.unsubscribe();
+      this.creating?.subscription.unsubscribe();
+    });
   }
 
   loadChats(): void {
@@ -97,10 +105,19 @@ export class ChatStore {
     this.chatId.set(id);
     this.messages.set([]);
     this.messagesError.set(null);
+    this.messagesLoading.set(false); // an answer still on its way for the chat that was open must not leave the bar spinning
     this.sendError.set(null);
-    if (id !== null) {
-      this.loadMessages(id);
+    if (id === null) {
+      return;
     }
+
+    if (!isGuid(id)) {
+      // It comes from the address bar. Not a GUID cannot be a chat, so nothing is asked of the server (the id would go into a URL path).
+      this.messagesError.set('That chat was not found.');
+      return;
+    }
+
+    this.loadMessages(id);
   }
 
   /**
@@ -124,10 +141,18 @@ export class ChatStore {
     this.sendError.set(null);
     this.unsentQuestion.set(null);
     this.status.set('sending');
-    this.ensureChat(onCreated).subscribe({
-      next: (chatId) => this.ask(chatId, text),
-      error: (failure: unknown) => this.fail(failure, text),
+    const subscription = this.ensureChat(onCreated).subscribe({
+      next: (chatId) => {
+        this.creating = null;
+        this.ask(chatId, text);
+      },
+      error: (failure: unknown) => {
+        this.creating = null;
+        this.fail(failure, text);
+      },
     });
+    // A synchronous answer (an existing chat) has already cleared it above.
+    this.creating = subscription.closed ? null : { subscription, question: question };
   }
 
   /** The page has put the unsent question back in the box. */
@@ -137,6 +162,15 @@ export class ChatStore {
 
   /** The Stop button: aborts the request. What has arrived stays on screen, marked as not saved. */
   stop(): void {
+    if (this.creating !== null) {
+      // Stopped before the question was even sent: nothing was asked, so the question goes back in the box.
+      this.creating.subscription.unsubscribe();
+      this.unsentQuestion.set(this.creating.question);
+      this.creating = null;
+      this.status.set('idle');
+      return;
+    }
+
     if (this.active === null) {
       return;
     }
@@ -181,6 +215,7 @@ export class ChatStore {
 
   private ask(chatId: string, text: string): void {
     const n = ++this.counter;
+    this.pending = { user: `u${n}`, assistant: `a${n}` };
     this.messages.update((list) => [
       ...list,
       { key: `u${n}`, role: 'user', text, citations: [], state: 'complete' },
@@ -208,7 +243,11 @@ export class ChatStore {
         this.loadChats(); // the first question gave the chat its title
         break;
       case 'error':
-        this.discardAndReload(chatId, ERROR_WORDS[event.code] ?? event.message);
+        this.discardAndReload(
+          chatId,
+          (Object.hasOwn(ERROR_WORDS, event.code) ? ERROR_WORDS[event.code] : undefined) ??
+            event.message,
+        );
         break;
       default:
         break; // meta (and, from M6, tool): nothing to show yet
@@ -227,8 +266,18 @@ export class ChatStore {
     this.loadMessages(chatId);
   }
 
+  /**
+   * The question could not be answered and the question goes back in the box, so the bubbles of this attempt (the question and the empty
+   * answer) go away too: otherwise sending it again shows the same question twice. If the server did save it (a 502 comes after the save),
+   * it shows up the next time the conversation is read.
+   */
   private fail(failure: unknown, question: string): void {
-    this.messages.update((list) => list.filter((m) => m.state !== 'streaming'));
+    const pending = this.pending;
+    this.messages.update((list) =>
+      list.filter(
+        (m) => m.state !== 'streaming' && m.key !== pending?.user && m.key !== pending?.assistant,
+      ),
+    );
     this.sendError.set(sendFailureWords(failure));
     this.unsentQuestion.set(question);
     this.finish();
@@ -237,6 +286,7 @@ export class ChatStore {
   private finish(): void {
     this.active?.unsubscribe();
     this.active = null;
+    this.pending = null;
     this.status.set('idle');
   }
 

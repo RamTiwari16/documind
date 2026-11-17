@@ -165,6 +165,7 @@ ESLint toolchain, none in a package added in M4).
 | marked | 18.2.1 | MIT | The Markdown parser (peer of ngx-markdown) |
 | dompurify | 3.4.18 | MPL-2.0 OR Apache-2.0 | The sanitiser every answer goes through (M4, ADR-014) |
 | orval | 8.48.0 | MIT | Generates the API client from the OpenAPI snapshot (dev, M4, ADR-015) |
+| @vitest/coverage-v8 | 5.1.0 | MIT | Coverage for the unit tests (dev, M4); `npm test` fails below 80% statements, lines and functions for `core/` and `data-access/` |
 | @playwright/test | 1.65.1 | Apache-2.0 | End-to-end tests (dev, M4). Downloads a Chromium build for the tests only; nothing is redistributed |
 | @types/node | 24.10.1 | MIT | Types for the e2e code and the tool scripts (dev) |
 | rxjs | 7.8.2 | Apache-2.0 | Streams |

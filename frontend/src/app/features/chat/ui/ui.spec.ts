@@ -2,6 +2,7 @@ import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideMarkdown } from 'ngx-markdown';
+import { AnswerRenderer } from '../../../shared/markdown/answer-renderer';
 import type { ChatSummary } from '../../../shared/api/models';
 import { ChatListComponent } from './chat-list.component';
 import { COMPOSER_MAX_CHARS, ComposerComponent } from './composer.component';
@@ -114,7 +115,7 @@ const message = (over: Partial<MessageView> & Pick<MessageView, 'role' | 'text'>
 });
 
 async function renderMessages(messages: MessageView[], busy = false) {
-  TestBed.configureTestingModule({ providers: [provideMarkdown()] });
+  TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const fixture = TestBed.createComponent(MessagesHost);
   fixture.componentInstance.messages.set(messages);
@@ -362,5 +363,39 @@ describe('ComposerComponent', () => {
     await fixture.whenStable();
 
     expect(box().value).toBe('Restored question');
+  });
+});
+
+describe('MessageListComponent while an answer streams (review)', () => {
+  it('does not re-render the answers that are already finished on every token of the one that is arriving', async () => {
+    const { host, root, fixture } = await renderMessages([
+      { key: 'u1', role: 'user', text: 'first question', citations: [], state: 'complete' },
+      {
+        key: 'a1',
+        role: 'assistant',
+        text: 'First answer [1]',
+        citations: [{ n: 1, documentId: 'd', fileName: 'a.pdf', page: 1 }],
+        state: 'complete',
+      },
+      { key: 'a2', role: 'assistant', text: '', citations: [], state: 'streaming' },
+    ]);
+    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
+    const renderer = fixture.debugElement.injector.get(AnswerRenderer);
+    const toFragment = vi.spyOn(renderer, 'toFragment');
+
+    let streamed = '';
+    for (const token of ['The ', 'second ', 'answer ', 'is ', 'arriving']) {
+      streamed += token;
+      host.messages.update((list) =>
+        list.map((m) => (m.key === 'a2' ? { ...m, text: streamed } : m)),
+      );
+      await fixture.whenStable();
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const painted = toFragment.mock.calls.map(([markdown]) => markdown);
+    expect(painted.length).toBeGreaterThan(0);
+    expect(painted.every((markdown) => !markdown.startsWith('First answer'))).toBe(true);
   });
 });

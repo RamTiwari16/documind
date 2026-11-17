@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import type { Subscription } from 'rxjs';
 import { AdminUsersService as UsersApi } from '../../../core/api/generated/admin-users/admin-users.service';
 import { ApiError, messageOf } from '../../../core/http/api-error';
 import type { CreateUserRequest, Role, UserProfile } from '../../../shared/api/models';
@@ -22,10 +23,14 @@ export class UsersStore {
   readonly actionError = signal<string | null>(null);
   readonly pageCount = computed(() => Math.max(1, Math.ceil(this.totalCount() / USERS_PAGE_SIZE)));
 
+  /** Only the newest request may answer: an older one that arrives late would show another page's rows under this page's number. */
+  private loadingRequest: Subscription | null = null;
+
   load(page = this.page()): void {
+    this.loadingRequest?.unsubscribe();
     this.loading.set(true);
     this.error.set(null);
-    this.api.listUsers({ page, pageSize: USERS_PAGE_SIZE }).subscribe({
+    this.loadingRequest = this.api.listUsers({ page, pageSize: USERS_PAGE_SIZE }).subscribe({
       next: (result) => {
         this.users.set(result.items);
         this.page.set(result.page);

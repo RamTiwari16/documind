@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { provideMarkdown } from 'ngx-markdown';
+import { MarkdownService, provideMarkdown } from 'ngx-markdown';
 import { applyCitations, sanitizeAnswerHtml } from './answer-html';
 import { AnswerRenderer } from './answer-renderer';
 
@@ -35,10 +35,13 @@ const ALLOWED_TAGS = new Set([
   'TD',
   'A',
   'BUTTON',
+  'SPAN',
 ]);
 const ALLOWED_ATTRS: Record<string, readonly string[]> = {
   A: ['href', 'title', 'target', 'rel'],
   BUTTON: ['type', 'class', 'data-n', 'aria-label'],
+  SPAN: ['class'],
+  P: ['title', 'class'],
 };
 
 /** The structural checks every element of a rendered answer must pass (A9). */
@@ -57,6 +60,16 @@ function checkElements(root: ParentNode, shown: string): void {
       expect(element.getAttribute('href'), shown).toMatch(/^https?:\/\//i);
       expect(element.getAttribute('rel'), shown).toBe('noopener noreferrer');
       expect(element.getAttribute('target'), shown).toBe('_blank');
+    }
+
+    if (element.tagName === 'P' && element.hasAttribute('class')) {
+      expect(element.className, shown).toBe('plain');
+    }
+
+    if (element.tagName === 'SPAN') {
+      // only the destination label our own pass adds after a link
+      expect(element.className, shown).toBe('host');
+      expect(element.previousElementSibling?.tagName, shown).toBe('A');
     }
 
     if (element.tagName === 'BUTTON') {
@@ -409,7 +422,7 @@ describe('the whole pipeline: markdown to a safe fragment', () => {
   const answerRenderer = () => TestBed.inject(AnswerRenderer);
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideMarkdown()] });
+    TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
   });
 
   afterEach(() => delete (window as unknown as Record<string, unknown>)['__pwned']);
@@ -497,6 +510,77 @@ describe('the whole pipeline: markdown to a safe fragment', () => {
 
         assertSafe(await answerRenderer().toFragment(input, new Set([1, 2])), input);
       }
+    },
+  );
+});
+
+describe('the destination of a link, and the plain-text fallback (review)', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  const render = (markdown: string) =>
+    TestBed.inject(AnswerRenderer).toFragment(markdown, new Set([1]));
+  const labels = (fragment: DocumentFragment) =>
+    Array.from(fragment.querySelectorAll('span.host')).map((span) => span.textContent);
+
+  it('shows where each link goes, in text the model cannot style: a bare domain that marked turned into a link included', async () => {
+    const fragment = await render(
+      'See [the policy](https://example.test/policy) and www.evil.test/c?d=SECRET and https://other.test/x.',
+    );
+
+    expect(labels(fragment)).toEqual([' (example.test)', ' (www.evil.test)', ' (other.test)']);
+    expect(text(fragment)).toContain('the policy (example.test)');
+    assertSafe(fragment, 'links');
+  });
+
+  it('shows the real host, not a look-alike in the link text', async () => {
+    const fragment = await render('[https://bank.example/login](https://evil.test/phish)');
+
+    expect(labels(fragment)).toEqual([' (evil.test)']);
+  });
+
+  it('shows an answer that is far too long as plain text, untouched and inert', async () => {
+    const long = '**bold** <img src=x onerror=alert(1)> '.repeat(1000);
+
+    const fragment = await render(long);
+
+    expect(fragment.querySelectorAll('*')).toHaveLength(1);
+    expect(fragment.querySelector('p.plain')?.textContent).toBe(long);
+    assertSafe(fragment, 'long');
+  });
+
+  it.each([
+    ['a run of quote markers', '> '.repeat(40) + 'deep'],
+    [
+      'nested lists',
+      Array.from({ length: 40 }, (_, i) => `${'  '.repeat(i)}- level ${i}`).join('\n'),
+    ],
+  ])('shows %s, which would build a very deep tree, as plain text', async (_name, input) => {
+    const fragment = await render(input);
+
+    expect(fragment.querySelector('p.plain')?.textContent).toBe(input);
+    expect(fragment.querySelector('blockquote, ul, ol')).toBeNull();
+  });
+
+  it('shows the text as it is when the parser blows its stack, instead of failing (a blank bubble looks like a finished answer)', async () => {
+    const markdown = TestBed.inject(MarkdownService);
+    vi.spyOn(markdown, 'parse').mockRejectedValue(
+      new RangeError('Maximum call stack size exceeded'),
+    );
+
+    const fragment = await render('some *answer*');
+
+    expect(fragment.querySelector('p.plain')?.textContent).toBe('some *answer*');
+  });
+
+  it.each(['*'.repeat(5000), '['.repeat(4000), '_'.repeat(6000), '`'.repeat(3000)])(
+    'never throws and never produces anything unsafe for input that is known to stress parsers (%s...)',
+    async (input) => {
+      const fragment = await render(input.slice(0, 5000));
+
+      assertSafe(fragment, input.slice(0, 40));
     },
   );
 });
