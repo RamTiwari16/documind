@@ -154,17 +154,15 @@ describe('ChatStore', () => {
 
       store.open(CHAT);
       expect(store.messagesLoading()).toBe(true);
-      http
-        .expectOne(isMessages(CHAT))
-        .flush(
-          paged([
-            stored('m1', 'User', 'What is the leave policy?'),
-            stored('m2', 'Assistant', '24 days [1]', {
-              citations: [{ n: 1, documentId: 'd', fileName: 'Leave.pdf', page: 3 }],
-            }),
-            stored('m3', 'Assistant', 'No citations here'),
-          ]),
-        );
+      http.expectOne(isMessages(CHAT)).flush(
+        paged([
+          stored('m1', 'User', 'What is the leave policy?'),
+          stored('m2', 'Assistant', '24 days [1]', {
+            citations: [{ n: 1, documentId: 'd', fileName: 'Leave.pdf', page: 3 }],
+          }),
+          stored('m3', 'Assistant', 'No citations here'),
+        ]),
+      );
 
       expect(store.messages().map((m) => [m.role, m.text, m.citations.length, m.state])).toEqual([
         ['user', 'What is the leave policy?', 0, 'complete'],

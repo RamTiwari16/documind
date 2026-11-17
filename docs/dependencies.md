@@ -20,6 +20,8 @@ Python table lists every package in `uv.lock`. Add a row in the same commit that
 | Microsoft.EntityFrameworkCore.Design | 10.0.14 | MIT | Design-time only (`dotnet ef migrations`); `PrivateAssets=all`, never flows to consumers |
 | Microsoft.AspNetCore.Identity.EntityFrameworkCore | 10.0.14 | MIT | ASP.NET Core Identity tables and `UserManager` (Infrastructure) |
 | Microsoft.AspNetCore.Authentication.JwtBearer | 10.0.14 | MIT | Bearer token validation (Api) |
+| Microsoft.AspNetCore.OpenApi | 10.0.14 | MIT | The OpenAPI document (Api, M4, ADR-015). Brings Microsoft.OpenApi 2.x (MIT) |
+| Scalar.AspNetCore | 3.0.1 | MIT | API reference UI; mapped only when `OpenApi:Enabled=true` (Api, M4, ADR-015) |
 | Microsoft.IdentityModel.JsonWebTokens | 8.19.2 | MIT | Creates the access JWT (Infrastructure); same version family JwtBearer uses |
 | FluentValidation | 12.2.0 | Apache-2.0 | A validator for every command and query (Application) |
 | System.Security.Cryptography.Pkcs | 10.0.14 | MIT | **Security pin**: transitive dependency of the SQL client at 9.0.11, which has GHSA-2fmv-rv2c-59x7 and GHSA-846f-f764-76mx (fixed in 10.0.13). Remove once the parent moves past it |
@@ -152,17 +154,30 @@ Follow-up: Starlette warns that `TestClient` with `httpx` is deprecated in favou
 
 ## npm (`frontend/package.json`)
 
-| Package | Version | Licence |
-|---|---|---|
-| @angular/* (common, compiler, core, forms, platform-browser, router, build, cli, compiler-cli) | 22.2.x | MIT |
-| rxjs | 7.8.2 | Apache-2.0 |
-| tslib | 2.9.1 | 0BSD |
-| typescript | 6.0.3 | Apache-2.0 |
-| vitest / jsdom | 5.1.0 / 30.1.3 | MIT |
-| eslint / @eslint/js | 10.14.0 / 10.0.1 | MIT |
-| angular-eslint / typescript-eslint | 22.6.0 / 8.71.0 | MIT |
-| eslint-plugin-boundaries | 7.4.1 | MIT |
-| prettier | 3.9.10 | MIT |
+Licences read from each package's `package.json` on 2026-11-17 (M4); `npm audit --audit-level=high` exits 0 (nine moderate advisories, all in the
+ESLint toolchain, none in a package added in M4).
+
+| Package | Version | Licence | Used for |
+|---|---|---|---|
+| @angular/* (common, compiler, core, forms, platform-browser, router, build, cli, compiler-cli) | 22.2.x | MIT | The framework |
+| @angular/material, @angular/cdk | 22.2.7 | MIT | UI components (M4); no icon font and no web font (CSP), icons are inline SVG |
+| ngx-markdown | 22.1.1 | MIT | Markdown to HTML for answers (M4, ADR-014); only the parser is used. Its optional peer `marked-katex-extension` is **not** installed and is declared external in `angular.json` |
+| marked | 18.2.1 | MIT | The Markdown parser (peer of ngx-markdown) |
+| dompurify | 3.4.18 | MPL-2.0 OR Apache-2.0 | The sanitiser every answer goes through (M4, ADR-014) |
+| orval | 8.48.0 | MIT | Generates the API client from the OpenAPI snapshot (dev, M4, ADR-015) |
+| @playwright/test | 1.65.1 | Apache-2.0 | End-to-end tests (dev, M4). Downloads a Chromium build for the tests only; nothing is redistributed |
+| @types/node | 24.10.1 | MIT | Types for the e2e code and the tool scripts (dev) |
+| rxjs | 7.8.2 | Apache-2.0 | Streams |
+| tslib | 2.9.1 | 0BSD | TypeScript helpers |
+| typescript | 6.0.3 | Apache-2.0 | Compiler |
+| vitest / jsdom | 5.1.0 / 30.1.3 | MIT | Unit tests |
+| eslint / @eslint/js | 10.14.0 / 10.0.1 | MIT | Lint |
+| angular-eslint / typescript-eslint | 22.6.0 / 8.71.0 | MIT | Lint rules |
+| eslint-plugin-boundaries | 7.4.1 | MIT | Folder boundaries (spec 4.4) |
+| prettier | 3.9.10 | MIT | Formatting (also formats the generated client) |
+
+Not an npm package: the Material Icons **paths** used by `shared/ui/icon.component.ts` (send, stop, upload, delete, refresh, warning, add) are
+Apache-2.0 (Google Material Icons); they are drawn inline, no font or image is loaded.
 
 ## Tools and container images
 
