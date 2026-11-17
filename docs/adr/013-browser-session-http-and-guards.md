@@ -58,7 +58,10 @@ usability only. This ADR records how the Angular app honours both.
    the answer, because a page left up for the length of a slow request keeps polling and keeps offering a question box (what it sends then has no
    token, see above); the login page shows the warning when the answer, or the time limit, arrives. (The cost: a reload or a closed tab in the few milliseconds before the
    request reaches the server cancels it, as closing the tab always could, and the cookie stays valid; the e2e test therefore waits for the server's
-   answer before it reloads.) If the server was not reached, the HttpOnly refresh cookie is still valid for up to 7 days and on a shared computer the next
+   answer before it reloads.) **Sign-in waits for the sign-out request** (`AuthSession.signingOut`, at most the 8-second limit; the login page says so and
+   the form cannot be submitted): the server's answer deletes the refresh cookie, and one that arrived after the next person's sign-in would delete theirs.
+   And `redirectToLogin` yields to a navigation to `/login` that is already under way (the shell's, with the login chunk still loading), so a late failure
+   cannot send the user there a second time with the page they just left as `returnUrl`. If the server was not reached, the HttpOnly refresh cookie is still valid for up to 7 days and on a shared computer the next
    page load would restore this user, so the login page shows a warning with a "try signing out again" button until a sign-out reaches the server.
    Changing a role (Admin)
    rotates the target's security stamp, so the confirmation dialog says the person is signed out of every session, with a stronger warning when it
@@ -81,7 +84,9 @@ usability only. This ADR records how the Angular app honours both.
   got a 401 and refreshed with the still-live cookie, which signed the client back in. Fixed by never refreshing for a request that carried no
   token, leaving the page at once, and guarding the second-401 `expire()` with the epoch. A discarded answer's `Set-Cookie` is still applied by the
   browser: a late refresh answer can leave its cookie in the jar after somebody else signed in, and a late logout answer deletes the current cookie.
-  The account check turns the first into a clean sign-out and the second into a sign-out at the next 401; no data crosses accounts. An id from the address bar (`/chat/:id`, `/folders/:id`) is checked as a GUID before it goes into an API path (the generated client
+  The account check turns the first into a clean sign-out and the second into a sign-out at the next 401; no data crosses accounts. **Round 4** (both reviewers) found the fixes' own edges: the nginx limit counted POST only, so any other method walked round it
+  (ADR-008); a late refresh failure redirected over an explicit sign-out whose login page was still loading; and a sign-in could overlap a slow
+  sign-out whose answer would delete the new cookie. An id from the address bar (`/chat/:id`, `/folders/:id`) is checked as a GUID before it goes into an API path (the generated client
   interpolates it as it is).
 
 ## Verified how

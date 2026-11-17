@@ -307,6 +307,29 @@ describe('AuthSession: identity', () => {
       expect(session.signOutIncomplete()).toBe(true);
     });
 
+    it('is signingOut while a sign-out request is on its way, and not after its answer, its failure or its time limit', async () => {
+      vi.useFakeTimers();
+      signIn(ALICE);
+      expect(session.signingOut()).toBe(false);
+
+      session.logout().subscribe();
+      const answered = http.expectOne('/api/auth/logout');
+      expect(session.signingOut()).toBe(true);
+      answered.flush(null, { status: 204, statusText: 'No Content' });
+      expect(session.signingOut()).toBe(false);
+
+      session.logout().subscribe();
+      http.expectOne('/api/auth/logout').error(new ProgressEvent('error'));
+      expect(session.signingOut()).toBe(false);
+
+      session.retrySignOut().subscribe();
+      const hung = http.expectOne('/api/auth/logout');
+      expect(session.signingOut()).toBe(true);
+      await vi.advanceTimersByTimeAsync(101);
+      expect(hung.cancelled).toBe(true);
+      expect(session.signingOut()).toBe(false);
+    });
+
     it('a slow retry that answers after somebody signed in does not touch their session or set a stale warning', () => {
       session.retrySignOut().subscribe();
       const slow = http.expectOne('/api/auth/logout');

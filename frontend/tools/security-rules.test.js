@@ -162,11 +162,63 @@ test('ADR-013: the token store is read only by the interceptor, the stream clien
 });
 
 const nginxConf = fs.readFileSync(path.join(__dirname, '..', 'nginx.conf'), 'utf8');
-/** nginx.conf without comments, one entry per line. */
-const nginxLines = nginxConf
-  .split(/\r?\n/)
-  .map((line) => line.replace(/#.*$/, '').replace(/\s+/g, ' ').trim())
-  .filter(Boolean);
+
+/**
+ * nginx.conf as nginx reads it, in the part that matters here: comments removed, then split into statements (ended by `;`) and blocks (opened
+ * by `{`, closed by `}`), with quoted text kept whole. Each statement knows the blocks it is inside, so a header set in a `location` is
+ * found wherever it sits on the line. A `{` inside an unquoted word is reported: nginx ends the word there (a regex containing `}` or `;`
+ * must be quoted, as its documentation says), so that line would not load.
+ */
+function parseNginx(text) {
+  const statements = [];
+  const problems = [];
+  const stack = [];
+  let current = '';
+  let quote = null;
+  for (const ch of text.replace(/#.*$/gm, '')) {
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === ';') {
+      statements.push({ blocks: [...stack], text: current.replace(/\s+/g, ' ').trim() });
+      current = '';
+    } else if (ch === '{') {
+      if (current.length > 0 && !/\s$/.test(current)) {
+        problems.push(`an unquoted "{" inside a word: ${current.trim().slice(-50)}{`);
+      }
+
+      stack.push(current.replace(/\s+/g, ' ').trim());
+      current = '';
+    } else if (ch === '}') {
+      stack.pop();
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  return { statements, problems, balanced: stack.length === 0 && quote === null };
+}
+
+const nginx = parseNginx(nginxConf);
+
+test('nginx.conf: it is read as intended (quotes closed, blocks balanced, no unquoted brace inside a regex)', () => {
+  assert.deepEqual(nginx.problems, []);
+  assert.ok(nginx.balanced, 'unbalanced braces or quotes');
+  assert.ok(
+    nginx.statements.some(
+      (s) =>
+        s.text.startsWith('proxy_pass') &&
+        s.blocks.some((b) => b.startsWith('location ~ "^/api/folders/')),
+    ),
+    'the upload location (with its quoted regex) was not found',
+  );
+});
 
 test('A17: the nginx Content-Security-Policy is exactly this (any other directive or source is a deliberate change to this test)', () => {
   const header = /add_header Content-Security-Policy "([^"]+)"/.exec(nginxConf);
@@ -197,49 +249,73 @@ test('A17: the nginx Content-Security-Policy is exactly this (any other directiv
   });
 });
 
+test('A17: the two other security headers have exactly these values', () => {
+  const headers = nginx.statements
+    .filter((s) => s.text.startsWith('add_header'))
+    .map((s) => s.text);
+  assert.ok(headers.includes('add_header X-Content-Type-Options "nosniff" always'));
+  assert.ok(headers.includes('add_header Referrer-Policy "no-referrer" always'));
+});
+
 test('A17: every security header is set for the whole server and with `always` (an add_header inside a location silently drops them for it)', () => {
-  const stack = [];
-  const headers = [];
-  for (const line of nginxLines) {
-    // A block opens with a line that ends in " {" (a regex such as [0-9a-f]{36} has braces of its own) and closes with a line that is "}".
-    if (/ \{$/.test(line)) {
-      stack.push(line.replace(/ \{$/, ''));
-    } else if (line === '}') {
-      stack.pop();
-    } else if (/^add_header\b/.test(line)) {
-      headers.push({ line, inLocation: stack.some((block) => /^location\b/.test(block)) });
-    }
-  }
+  const headers = nginx.statements.filter((s) => s.text.startsWith('add_header'));
 
   assert.deepEqual(
-    headers.filter((h) => h.inLocation).map((h) => h.line),
+    headers.filter((h) => h.blocks.some((b) => b.startsWith('location'))).map((h) => h.text),
     [],
     'an add_header inside a location block replaces every header set at server level for that location',
   );
-  assert.deepEqual(headers.map((h) => h.line.split(/\s+/)[1]).sort(), [
+  assert.deepEqual(headers.map((h) => h.text.split(' ')[1]).sort(), [
     'Content-Security-Policy',
     'Referrer-Policy',
     'X-Content-Type-Options',
   ]);
-  for (const { line } of headers) {
-    assert.match(line, /\salways;$/, `${line} would not be sent with an error response`);
+  for (const { text } of headers) {
+    assert.match(text, / always$/, `${text} would not be sent with an error response`);
   }
 });
 
-test('nginx: only POST is counted by the upload limits (the 2-second status poll is a GET on the same address)', () => {
+test('nginx: the upload limits do not count the status poll (a bodyless GET) and count everything else, so changing the method is no way round them', () => {
+  const map = nginx.statements.filter((s) => s.blocks.some((b) => b.startsWith('map ')));
+  const header = nginxConf.match(/^map\s+("[^"]+")\s+\$upload_limit_key\s*\{/m);
+  assert.ok(header, 'the upload limit key must come from a map named $upload_limit_key');
+  assert.equal(header[1], '"$request_method:$content_length$http_transfer_encoding"');
   assert.ok(
-    nginxLines.includes('map $request_method $upload_limit_key {'),
-    'the upload limit key must come from a map on the request method',
+    map.some((s) => s.text === 'default $binary_remote_addr'),
+    'the default key is the client address',
   );
-  assert.ok(nginxLines.includes('POST $binary_remote_addr;'), 'only POST gets a key');
-  assert.ok(nginxLines.includes('default "";'), 'every other method must get an empty key');
-  const zones = nginxLines.filter((line) => /^limit_(conn|req)_zone\b/.test(line));
+
+  // The one exemption, evaluated as nginx would (the first matching regex wins; the source string is method:length+transfer-encoding).
+  const exempt = map.find((s) => /^"~.*" ""$/.test(s.text));
+  assert.ok(exempt, 'no regex entry with an empty result');
+  const pattern = new RegExp(/^"~(.*)" ""$/.exec(exempt.text)[1]);
+  const counted = (method, contentLength = '', transferEncoding = '') =>
+    !pattern.test(`${method}:${contentLength}${transferEncoding}`);
+
+  assert.equal(counted('GET'), false, 'the status poll');
+  assert.equal(counted('HEAD'), false);
+  assert.equal(counted('POST', '20971520'), true, 'an upload');
+  assert.equal(counted('POST'), true);
+  for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS', 'PROPFIND', 'get']) {
+    assert.equal(counted(method, '22000000'), true, `${method} with a body`);
+    assert.equal(counted(method), true, `${method} without one (never exempt)`);
+  }
+
+  assert.equal(counted('GET', '22000000'), true, 'a GET that declares a body');
+  assert.equal(counted('GET', '', 'chunked'), true, 'a GET with a chunked body');
+  assert.equal(
+    counted('GET', '0'),
+    true,
+    'an explicit length is counted too (browsers do not send one on a GET)',
+  );
+
+  const zones = nginx.statements.filter((s) => /^limit_(conn|req)_zone /.test(s.text));
   assert.equal(zones.length, 2);
-  for (const zone of zones) {
+  for (const { text } of zones) {
     assert.match(
-      zone,
+      text,
       /^limit_(conn|req)_zone \$upload_limit_key /,
-      `${zone} is not keyed on the method-aware key`,
+      `${text} is not keyed on the map`,
     );
   }
 });

@@ -116,3 +116,40 @@ describe('LoginPage: one sign-out retry at a time (review round 2)', () => {
     http.verify();
   });
 });
+
+describe('LoginPage: not while the previous sign-out is on its way (review round 4)', () => {
+  it('says so, does not let anybody sign in, and lets them once the server has answered', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClientTesting(),
+        provideRouter([]),
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    TestBed.inject(AuthSession).logout().subscribe();
+    const logout = http.expectOne('/api/auth/logout'); // the server has not answered yet
+    const fixture = TestBed.createComponent(LoginPage);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const submit = () => root.querySelector('button[type=submit]') as HTMLButtonElement;
+
+    expect(root.textContent).toContain('Finishing signing you out');
+    expect(submit().disabled).toBe(true);
+    expect(root.querySelector('mat-progress-bar')).toBeNull(); // it is not "Signing in"
+    // Even without the button (a keyboard submit, a script): the answer to the sign-out would delete the refresh cookie this sign-in starts.
+    (
+      fixture.componentInstance as unknown as {
+        signIn(credentials: { email: string; password: string }): void;
+      }
+    ).signIn({ email: 'a@x.test', password: 'pw' });
+    http.expectNone('/api/auth/login');
+
+    logout.flush(null, { status: 204, statusText: 'No Content' });
+    await fixture.whenStable();
+
+    expect(root.textContent).not.toContain('Finishing signing you out');
+    expect(submit().disabled).toBe(false);
+    http.verify();
+  });
+});

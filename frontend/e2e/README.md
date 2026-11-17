@@ -47,5 +47,5 @@ With `RabbitMq__Enabled=false` an uploaded document stays "Waiting to be process
 `docker compose up -d`, then `E2E_STACK=full E2E_BASE_URL=http://localhost:4200 npx playwright test` with the passwords from `.env`
 (`SEED_*_PASSWORD`). The `docker` job in `.github/workflows/ci.yml` does this, passes **only** those three passwords to the test process, runs with
 traces off (a trace records the typed password and the access token) and uploads the HTML report when it fails. The sign-in helper puts the
-password in with `evaluate` (Playwright titles a `fill` step with the value, and the HTML report keeps step titles), clears the field when a sign-in
-fails (the failure snapshot is in the report), and `::add-mask::` keeps the three values out of the log. Do not `fill()` a secret in a test.
+password in with `evaluate` (Playwright titles a `fill` step with the value, and the HTML report keeps step titles), clears the field whatever happens
+(a failure snapshot is in the report), and `::add-mask::` keeps the three values out of the log. Do not `fill()` a secret in a test.

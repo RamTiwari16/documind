@@ -555,6 +555,7 @@ describe('a save that belongs to a screen that is gone (review round 2)', () => 
     http.expectNone((r) => r.method === 'PUT');
     expect(store.saving()).toBe(false);
     expect(store.draft().map((g) => g.displayName)).toEqual(['Ada']);
+    expect(store.saveError()).toBeNull(); // no message about a list the person is no longer looking at
   });
 
   it('says so, and keeps the edits, when the list was edited while the permissions were being read again', () => {

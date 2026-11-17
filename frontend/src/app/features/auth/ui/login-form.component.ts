@@ -65,12 +65,14 @@ export interface LoginCredentials {
       @if (busy()) {
         <mat-progress-bar mode="indeterminate" aria-label="Signing in" />
       }
-      <button mat-flat-button type="submit" [disabled]="busy()">Sign in</button>
+      <button mat-flat-button type="submit" [disabled]="busy() || waiting()">Sign in</button>
     </form>
   `,
 })
 export class LoginFormComponent {
   readonly busy = input(false);
+  /** Something else must finish first (the previous sign-out): the form cannot be submitted, and says nothing about signing in. */
+  readonly waiting = input(false);
   readonly error = input<string | null>(null);
   readonly submitted = output<LoginCredentials>();
 
@@ -92,7 +94,7 @@ export class LoginFormComponent {
   }
 
   protected submit(): void {
-    if (this.busy()) {
+    if (this.busy() || this.waiting()) {
       return;
     }
 

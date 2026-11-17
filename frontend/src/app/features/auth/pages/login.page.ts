@@ -34,7 +34,15 @@ import { LoginCredentials, LoginFormComponent } from '../ui/login-form.component
           </button>
         </div>
       }
-      <app-login-form [busy]="busy()" [error]="error()" (submitted)="signIn($event)" />
+      @if (session.signingOut()) {
+        <p class="muted" aria-live="polite">Finishing signing you out…</p>
+      }
+      <app-login-form
+        [busy]="busy()"
+        [waiting]="session.signingOut()"
+        [error]="error()"
+        (submitted)="signIn($event)"
+      />
     </main>
   `,
 })
@@ -57,7 +65,8 @@ export class LoginPage {
   }
 
   protected signIn(credentials: LoginCredentials): void {
-    if (this.busy()) {
+    // Not while the previous sign-out is still on its way: its answer would delete the refresh cookie of the session this starts.
+    if (this.busy() || this.session.signingOut()) {
       return;
     }
 
