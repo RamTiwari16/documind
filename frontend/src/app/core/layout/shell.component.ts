@@ -80,7 +80,13 @@ export class ShellComponent {
   protected readonly session = inject(AuthSession);
   private readonly router = inject(Router);
 
+  /**
+   * The session is forgotten at once (`logout()` clears it before it calls the server), and so is the screen: the page must not stay up for
+   * the length of a slow or hung sign-out request, still polling and still offering a question box. The login page shows the warning if the
+   * server was not reached, when the answer (or the time limit) arrives.
+   */
   protected signOut(): void {
-    this.session.logout().subscribe({ complete: () => void this.router.navigateByUrl('/login') });
+    this.session.logout().subscribe();
+    void this.router.navigateByUrl('/login');
   }
 }

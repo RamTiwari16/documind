@@ -48,9 +48,11 @@ test('there are production files to scan (the scan itself works)', () => {
   assert.ok(production.some(({ file }) => file === 'app/core/auth/token-store.ts'));
 });
 
-test('A9: nothing writes HTML into the page: no innerHTML, outerHTML, insertAdjacentHTML, document.write or [innerHTML]', () => {
+test('A9: nothing writes HTML into the page: no innerHTML, outerHTML, insertAdjacentHTML, document.write, setHTMLUnsafe, parseHTMLUnsafe, srcdoc or [innerHTML]', () => {
   assert.deepEqual(
-    filesMatching(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/),
+    filesMatching(
+      /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?|setHTMLUnsafe|parseHTMLUnsafe|srcdoc)\b/,
+    ),
     [],
   );
 });
@@ -159,9 +161,15 @@ test('ADR-013: the token store is read only by the interceptor, the stream clien
   ]);
 });
 
-test('A17: the nginx Content-Security-Policy allows what the app needs and nothing more', () => {
-  const conf = fs.readFileSync(path.join(__dirname, '..', 'nginx.conf'), 'utf8');
-  const header = /add_header Content-Security-Policy "([^"]+)"/.exec(conf);
+const nginxConf = fs.readFileSync(path.join(__dirname, '..', 'nginx.conf'), 'utf8');
+/** nginx.conf without comments, one entry per line. */
+const nginxLines = nginxConf
+  .split(/\r?\n/)
+  .map((line) => line.replace(/#.*$/, '').replace(/\s+/g, ' ').trim())
+  .filter(Boolean);
+
+test('A17: the nginx Content-Security-Policy is exactly this (any other directive or source is a deliberate change to this test)', () => {
+  const header = /add_header Content-Security-Policy "([^"]+)"/.exec(nginxConf);
   assert.ok(header, 'nginx.conf has no Content-Security-Policy header');
   const policy = Object.fromEntries(
     header[1]
@@ -174,19 +182,64 @@ test('A17: the nginx Content-Security-Policy allows what the app needs and nothi
       }),
   );
 
-  for (const directive of ['default-src', 'script-src', 'connect-src', 'base-uri', 'form-action']) {
-    assert.deepEqual(policy[directive], ["'self'"], `${directive} must be 'self' only`);
+  // style 'unsafe-inline': Angular component styles. img data: the Material components' inline icons. Nothing else leaves 'self'.
+  assert.deepEqual(policy, {
+    'default-src': ["'self'"],
+    'script-src': ["'self'"],
+    'style-src': ["'self'", "'unsafe-inline'"],
+    'img-src': ["'self'", 'data:'],
+    'font-src': ["'self'"],
+    'connect-src': ["'self'"],
+    'base-uri': ["'self'"],
+    'object-src': ["'none'"],
+    'form-action': ["'self'"],
+    'frame-ancestors': ["'none'"],
+  });
+});
+
+test('A17: every security header is set for the whole server and with `always` (an add_header inside a location silently drops them for it)', () => {
+  const stack = [];
+  const headers = [];
+  for (const line of nginxLines) {
+    // A block opens with a line that ends in " {" (a regex such as [0-9a-f]{36} has braces of its own) and closes with a line that is "}".
+    if (/ \{$/.test(line)) {
+      stack.push(line.replace(/ \{$/, ''));
+    } else if (line === '}') {
+      stack.pop();
+    } else if (/^add_header\b/.test(line)) {
+      headers.push({ line, inLocation: stack.some((block) => /^location\b/.test(block)) });
+    }
   }
 
-  assert.deepEqual(policy['object-src'], ["'none'"]);
-  assert.deepEqual(policy['frame-ancestors'], ["'none'"]);
-  assert.ok(!header[1].includes('unsafe-eval'), 'unsafe-eval must never be allowed');
-  assert.ok(
-    !policy['script-src'].includes("'unsafe-inline'"),
-    'inline scripts must never be allowed',
+  assert.deepEqual(
+    headers.filter((h) => h.inLocation).map((h) => h.line),
+    [],
+    'an add_header inside a location block replaces every header set at server level for that location',
   );
+  assert.deepEqual(headers.map((h) => h.line.split(/\s+/)[1]).sort(), [
+    'Content-Security-Policy',
+    'Referrer-Policy',
+    'X-Content-Type-Options',
+  ]);
+  for (const { line } of headers) {
+    assert.match(line, /\salways;$/, `${line} would not be sent with an error response`);
+  }
+});
+
+test('nginx: only POST is counted by the upload limits (the 2-second status poll is a GET on the same address)', () => {
   assert.ok(
-    !header[1].includes(' *') && !header[1].includes('http:') && !header[1].includes('https:'),
-    'no wildcard or remote origin',
+    nginxLines.includes('map $request_method $upload_limit_key {'),
+    'the upload limit key must come from a map on the request method',
   );
+  assert.ok(nginxLines.includes('POST $binary_remote_addr;'), 'only POST gets a key');
+  assert.ok(nginxLines.includes('default "";'), 'every other method must get an empty key');
+  const zones = nginxLines.filter((line) => /^limit_(conn|req)_zone\b/.test(line));
+  assert.equal(zones.length, 2);
+  for (const zone of zones) {
+    assert.match(
+      zone,
+      /^limit_(conn|req)_zone \$upload_limit_key /,
+      `${zone} is not keyed on the method-aware key`,
+    );
+  }
 });

@@ -146,7 +146,9 @@ jobs:
       - run: npm ci
       - name: Known-vulnerable npm packages that ship (high and critical in the runtime dependencies fail the build)
         run: npm audit --omit=dev --audit-level=high
-      - name: Known-vulnerable npm packages in the build and test tooling (reported, not blocking while an advisory has no fix; see PROGRESS.md)
+      - name: Known-vulnerable npm packages in the build and test tooling (a critical advisory fails the build)
+        run: npm audit --audit-level=critical
+      - name: Known-vulnerable npm packages in the build and test tooling, high (reported, not blocking while an advisory has no fix; see PROGRESS.md)
         continue-on-error: true
         run: npm audit --audit-level=high
       - run: npm run lint

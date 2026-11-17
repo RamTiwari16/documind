@@ -106,8 +106,9 @@ describe('LoginPage: one sign-out retry at a time (review round 2)', () => {
     button().click();
     await fixture.whenStable();
     expect(button().disabled).toBe(true);
-    button().click(); // a second click while the first is still going does nothing
-    const retry = http.expectOne('/api/auth/logout');
+    // A second try while the first is still going does nothing, even when the button is bypassed (a disabled button cannot be clicked).
+    (fixture.componentInstance as unknown as { retrySignOut(): void }).retrySignOut();
+    const retry = http.expectOne('/api/auth/logout'); // exactly one request is out
     retry.error(new ProgressEvent('error'));
     await fixture.whenStable();
 

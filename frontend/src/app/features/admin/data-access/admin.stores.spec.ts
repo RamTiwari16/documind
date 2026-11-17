@@ -556,4 +556,28 @@ describe('a save that belongs to a screen that is gone (review round 2)', () => 
     expect(store.saving()).toBe(false);
     expect(store.draft().map((g) => g.displayName)).toEqual(['Ada']);
   });
+
+  it('says so, and keeps the edits, when the list was edited while the permissions were being read again', () => {
+    const { store, http } = setup(PermissionsStore);
+    store.load();
+    http
+      .expectOne('/api/folders')
+      .flush([{ id: 'f1', name: 'Circulars', description: '', canWrite: true }]);
+    http.expectOne(isUsers).flush(paged([user('u1', 'Ada'), user('u2', 'Bob')]));
+    store.selectFolder('f1');
+    http.expectOne('/api/folders/f1/permissions').flush([grant('u1', 'Ada', 'Write')]);
+    store.add('u2', 'Read');
+
+    store.save();
+    const read = http.expectOne(
+      (r) => r.method === 'GET' && r.url === '/api/folders/f1/permissions',
+    );
+    store.setAccess('u2', 'Write'); // one more change, before the answer
+    read.flush([grant('u1', 'Ada', 'Write')]);
+
+    http.expectNone((r) => r.method === 'PUT'); // neither the old draft nor the new one was sent
+    expect(store.saving()).toBe(false);
+    expect(store.saveError()).toContain('nothing was saved');
+    expect(store.draft().find((g) => g.userId === 'u2')?.access).toBe('Write'); // the edit is still there
+  });
 });

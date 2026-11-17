@@ -216,6 +216,17 @@ describe('authInterceptor', () => {
       },
     );
 
+    it('does not refresh for a request that carried no token: nobody is signed in, so there is no session to renew', () => {
+      const { http, controller } = setup();
+      let failure: unknown;
+
+      http.get('/api/me').subscribe({ error: (e: unknown) => (failure = e) });
+      controller.expectOne('/api/me').flush(null, unauthorized);
+
+      controller.expectNone('/api/auth/refresh'); // a refresh here would sign a signed-out client back in
+      expect((failure as ApiError).status).toBe(401);
+    });
+
     it('does not try to recover a 401 from another origin', () => {
       const { http, controller } = setup();
 

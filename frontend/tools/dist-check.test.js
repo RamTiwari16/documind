@@ -35,7 +35,7 @@ test('A17: no JavaScript file uses eval or the Function constructor', () => {
   assert.deepEqual(offenders, []);
 });
 
-test("A17: nothing loads from another origin (connect-src, font-src and img-src are 'self' in nginx.conf)", () => {
+test('A17: the built page loads nothing from another origin and bundles no web font (the policy itself is pinned in security-rules.test.js)', () => {
   const remote = [index, ...files.filter((f) => f.endsWith('.css')).map(read)].flatMap((text) =>
     [
       ...text.matchAll(/(?:src|href)=["'](https?:)?\/\/[^"']+|url\(\s*["']?(https?:)?\/\/[^)]+/gi),

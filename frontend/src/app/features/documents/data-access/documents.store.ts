@@ -53,7 +53,12 @@ export class DocumentsStore {
   /** Deleted during this visit: a poll or a page that was already on its way must not bring them back. */
   private readonly removedIds = new Set<string>();
   /** Added by an upload during this visit: a poll that was asked before the upload finished must not hide them. */
-  private readonly addedDocuments = new Map<string, DocumentSummary>();
+  private readonly addedDocuments = new Map<
+    string,
+    { readonly document: DocumentSummary; readonly afterRequest: number }
+  >();
+  /** Counts the polls started; an uploaded document records how many had started when its upload finished. */
+  private pollsStarted = 0;
   private draining = false;
   private active: { id: number; subscription: Subscription; finish: () => void } | null = null;
 
@@ -314,7 +319,10 @@ export class DocumentsStore {
               }
 
               const created = event.body as DocumentSummary;
-              this.addedDocuments.set(created.id, created);
+              this.addedDocuments.set(created.id, {
+                document: created,
+                afterRequest: this.pollsStarted,
+              });
               this.documents.update((current) => [
                 created,
                 ...current.filter((d) => d.id !== created.id),
@@ -363,13 +371,14 @@ export class DocumentsStore {
     }
 
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(PAGE_SIZE, this.documents().length));
+    const started = ++this.pollsStarted;
     this.documentsApi.listFolderDocuments(folderId, { page: 1, pageSize }).subscribe({
       next: (page) => {
         if (this.folderId !== folderId) {
           return;
         }
 
-        this.mergePoll(page.items, page.totalCount, pageSize);
+        this.mergePoll(page.items, page.totalCount, pageSize, started);
         if (!this.hasInFlight()) {
           this.watchStartedAt = null;
         }
@@ -392,15 +401,32 @@ export class DocumentsStore {
    * A poll sees the first `pageSize` documents. When that is everything, it replaces the list. When the list is longer (the reader pressed
    * "Show more"), it must not cut the list back: it updates the documents it saw, adds new ones at the top, and leaves the rest alone.
    * Whatever was deleted here during this visit stays deleted, even if the poll's answer was already on its way.
+   * `started` is this poll's number: a document this visit uploaded stays in the list when a poll asked BEFORE the upload finished does not
+   * list it yet, but a poll asked after it is the authority: a document it does not list is gone (somebody else deleted it), and must not
+   * stay as a "Processing" row that keeps the page polling. (A long list cannot say that: the poll saw only part of it.)
    */
-  private mergePoll(items: readonly DocumentSummary[], totalCount: number, pageSize: number): void {
+  private mergePoll(
+    items: readonly DocumentSummary[],
+    totalCount: number,
+    pageSize: number,
+    started: number,
+  ): void {
     const seen = items.filter((d) => !this.removedIds.has(d.id));
     if (totalCount <= pageSize) {
-      // What this visit uploaded stays, even if a poll that was asked before the upload finished does not list it yet.
       const listed = new Set(seen.map((d) => d.id));
-      const mine = [...this.addedDocuments.values()].filter(
-        (d) => !listed.has(d.id) && !this.removedIds.has(d.id),
-      );
+      const mine: DocumentSummary[] = [];
+      for (const [id, entry] of this.addedDocuments) {
+        if (listed.has(id) || this.removedIds.has(id)) {
+          continue;
+        }
+
+        if (started > entry.afterRequest) {
+          this.addedDocuments.delete(id);
+        } else {
+          mine.push(entry.document);
+        }
+      }
+
       this.documents.set([...mine, ...seen]);
     } else {
       const known = new Set(this.documents().map((d) => d.id));

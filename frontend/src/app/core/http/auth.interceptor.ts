@@ -13,7 +13,8 @@ import { statusOf } from './api-error';
  * refresh, which the server would take for token reuse. A second 401, or a refresh the server refuses, ends the session.
  * A request belongs to the sign-in it was made under (the session's epoch): if the user signed out, or somebody else signed in, while it was
  * on its way, its 401 is just an error. It is neither refreshed nor replayed: replaying it would run it with the NEXT user's token, and
- * refreshing for it would sign the client back in with a cookie that may still be live.
+ * refreshing for it would sign the client back in with a cookie that may still be live. The same goes for a request that carried no token
+ * at all (made after sign-out, while the page was still on screen): there is nothing to renew, and a refresh would revive the session.
  * Login, refresh and logout are never touched.
  */
 export const authInterceptor: HttpInterceptorFn = (request, next) => {
@@ -34,7 +35,9 @@ export const authInterceptor: HttpInterceptorFn = (request, next) => {
 
   return send(usedToken).pipe(
     catchError((error: unknown) => {
-      if (statusOf(error) !== 401 || session.epoch() !== epoch) {
+      // No token was sent: nobody was signed in (or the user had just signed out), so there is no session to renew. Only start-up
+      // may begin a session from the cookie; refreshing here would sign a signed-out client back in.
+      if (usedToken === null || statusOf(error) !== 401 || session.epoch() !== epoch) {
         return throwError(() => error);
       }
 
@@ -56,7 +59,8 @@ export const authInterceptor: HttpInterceptorFn = (request, next) => {
         switchMap((token) =>
           send(token).pipe(
             catchError((second: unknown) => {
-              if (statusOf(second) === 401) {
+              // Only for the sign-in this request was made under: a slow replay of an earlier user's request must not end the next one's.
+              if (statusOf(second) === 401 && session.epoch() === epoch) {
                 session.expire();
               }
 

@@ -1,5 +1,6 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { EnvironmentInjector, createEnvironmentInjector } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { errorInterceptor } from '../../../core/http/error.interceptor';
 import type { DocumentStatus, DocumentSummary } from '../../../shared/api/models';
@@ -229,14 +230,43 @@ describe('DocumentsStore: late answers (review round 2)', () => {
     expect(store.documents().map((d) => d.id)).toEqual(['b', 'c']);
   });
 
-  it('sends nothing for a file that was still being checked when the page went away', async () => {
+  it('does not keep a document somebody else deleted: a poll asked after the upload finished is the authority', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const { store, http } = setup();
     open(store, http, A, []);
+    store.upload([pdf('new.pdf')]);
+    const upload = await vi.waitFor(() => http.expectOne((r) => r.method === 'POST'));
+    upload.flush(doc('new', 'Pending'), { status: 201, statusText: 'Created' });
+    expect(store.documents().map((d) => d.id)).toEqual(['new']);
+
+    vi.advanceTimersByTime(POLL_FAST_MS);
+    http.expectOne(isList(A)).flush(page([])); // asked after the upload, and it is not there any more
+
+    expect(store.documents()).toEqual([]);
+    vi.advanceTimersByTime(120_000);
+    http.expectNone(isList(A)); // no ghost "Processing" row, so nothing is waited for and the page stops polling
+  });
+
+  it('sends nothing for a file that was still being checked when the page went away', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([errorInterceptor])),
+        provideHttpClientTesting(),
+      ],
+    });
+    controller = TestBed.inject(HttpTestingController);
+    // The store gets an injector of its own, so only the PAGE goes away: the HTTP client stays alive and WOULD send the request.
+    const pageInjector = createEnvironmentInjector(
+      [DocumentsStore],
+      TestBed.inject(EnvironmentInjector),
+    );
+    const store = pageInjector.get(DocumentsStore);
+    open(store, controller, A, []);
 
     store.upload([pdf()]);
-    TestBed.resetTestingModule(); // the page is gone while the file is read
+    pageInjector.destroy(); // the page is gone while the file is read
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    http.expectNone((r) => r.method === 'POST');
+    controller.expectNone((r) => r.method === 'POST');
   });
 });

@@ -84,12 +84,16 @@ describe('ShellComponent', () => {
     await fixture.whenStable();
     (document.querySelector('button[mat-menu-item]') as HTMLButtonElement).click();
 
+    // At once, before the server has answered: a slow or hung sign-out must not leave the page on screen (still polling, still offering a
+    // question box) for as long as the request takes. A request it made in that time would have no token.
+    expect(navigate).toHaveBeenCalledWith('/login');
+    expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
+
     TestBed.inject(HttpTestingController)
       .expectOne('/api/auth/logout')
       .flush(null, { status: 204, statusText: 'No Content' });
     await fixture.whenStable();
 
     expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(false);
-    expect(navigate).toHaveBeenCalledWith('/login');
   });
 });

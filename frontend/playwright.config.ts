@@ -15,7 +15,8 @@ export default defineConfig({
   fullyParallel: false,
   retries: process.env['CI'] ? 1 : 0,
   // CI signs in more often than the API's limit of 10 a minute allows, and a sign-in then waits out the rate limit (e2e/support/accounts.ts).
-  timeout: process.env['CI'] ? 240_000 : 60_000,
+  // The API allows 10 sign-ins a minute and the suite signs in about 17 times: `signIn` may wait out a whole minute (a 429's Retry-After).
+  timeout: process.env['CI'] ? 240_000 : 150_000,
   expect: { timeout: 10_000 },
   reporter: process.env['CI'] ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: {

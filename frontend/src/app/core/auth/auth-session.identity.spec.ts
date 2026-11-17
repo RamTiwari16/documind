@@ -210,6 +210,23 @@ describe('AuthSession: identity', () => {
       expect(tokens.token()).toBe('bob-token');
     });
 
+    it("does not end the next user's session when its replay is refused after the user changed", () => {
+      signIn(ALICE);
+      const client = TestBed.inject(HttpClient);
+      client.get('/api/me').subscribe({ error: () => undefined });
+      http.expectOne('/api/me').flush(null, { status: 401, statusText: 'Unauthorized' });
+      http.expectOne('/api/auth/refresh').flush({ ...ALICE, accessToken: 'alice-token-2' });
+      const replay = http.expectOne('/api/me'); // slow: Alice's second try is still out
+
+      session.endSession();
+      signIn(BOB);
+      replay.flush(null, { status: 401, statusText: 'Unauthorized' });
+
+      expect(session.user()?.displayName).toBe('Bob');
+      expect(session.isAuthenticated()).toBe(true);
+      expect(vi.mocked(TestBed.inject(Router).navigate)).not.toHaveBeenCalled();
+    });
+
     it('is still recovered normally when the user has not changed (the epoch is the same across a refresh)', () => {
       signIn(ALICE);
       const client = TestBed.inject(HttpClient);
@@ -223,6 +240,43 @@ describe('AuthSession: identity', () => {
       replay.flush({ ok: true });
 
       expect(body).toEqual({ ok: true });
+    });
+  });
+
+  describe('a request made after the user signed out, while the page is still on screen', () => {
+    it('is not refreshed for: a poll that fires during a slow sign-out must not sign the client back in', () => {
+      signIn(ALICE);
+      session.logout().subscribe();
+      http.expectOne('/api/auth/logout'); // the server has not answered yet
+      const client = TestBed.inject(HttpClient);
+      let failure: unknown;
+
+      client.get('/api/folders/x/documents').subscribe({ error: (e: unknown) => (failure = e) });
+      const poll = http.expectOne('/api/folders/x/documents');
+      expect(poll.request.headers.has('Authorization')).toBe(false); // nobody is signed in any more
+      poll.flush(null, { status: 401, statusText: 'Unauthorized' });
+
+      http.expectNone('/api/auth/refresh'); // the cookie is still live until the server answers: a refresh would use it
+      expect(failure).toMatchObject({ status: 401 });
+      expect(session.isAuthenticated()).toBe(false);
+      expect(tokens.token()).toBeNull();
+    });
+  });
+
+  describe('several requests that wait on a refresh which turns out to be another account', () => {
+    it('send the user to the login page once, not once per request', () => {
+      signIn(ALICE);
+      const client = TestBed.inject(HttpClient);
+      for (let i = 0; i < 3; i++) {
+        client.get(`/api/r/${i}`).subscribe({ error: () => undefined });
+      }
+
+      for (const request of http.match((r) => r.url.startsWith('/api/r/'))) {
+        request.flush(null, { status: 401, statusText: 'Unauthorized' });
+      }
+      http.expectOne('/api/auth/refresh').flush(BOB); // another tab signed in as somebody else
+
+      expect(vi.mocked(TestBed.inject(Router).navigate)).toHaveBeenCalledTimes(1);
     });
   });
 
