@@ -41,15 +41,13 @@ async function render(
   fixture.componentRef.setInput('id', 'f1');
   fixture.detectChanges();
   const http = TestBed.inject(HttpTestingController);
-  http
-    .expectOne('/api/folders/f1')
-    .flush({
-      id: 'f1',
-      name: 'Public Circulars',
-      description,
-      canWrite,
-      createdAt: '2026-11-01T00:00:00Z',
-    });
+  http.expectOne('/api/folders/f1').flush({
+    id: 'f1',
+    name: 'Public Circulars',
+    description,
+    canWrite,
+    createdAt: '2026-11-01T00:00:00Z',
+  });
   http
     .expectOne(isList)
     .flush({ items: documents, page: 1, pageSize: 50, totalCount: documents.length });
