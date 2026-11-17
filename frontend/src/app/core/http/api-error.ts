@@ -95,3 +95,8 @@ function retryAfter(error: HttpErrorResponse): number | null {
 
   return Math.min(Number(header), 3600);
 }
+
+/** The words to show a person for any failure: the server's message for an ApiError, a neutral sentence for anything else. */
+export function messageOf(error: unknown): string {
+  return error instanceof ApiError ? error.message : 'Something went wrong. Please try again.';
+}

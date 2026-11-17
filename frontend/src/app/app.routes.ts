@@ -22,8 +22,15 @@ export const routes: Routes = [
       },
       {
         path: 'folders',
-        loadChildren: () =>
-          import('./features/folders/pages/folders.routes').then((m) => m.FOLDER_ROUTES),
+        title: 'Folders · DocuMind',
+        loadComponent: () =>
+          import('./features/folders/pages/folders.page').then((m) => m.FoldersPage),
+      },
+      {
+        path: 'folders/:id',
+        title: 'Documents · DocuMind',
+        loadComponent: () =>
+          import('./features/documents/pages/documents.page').then((m) => m.DocumentsPage),
       },
       {
         path: 'admin',
