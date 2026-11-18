@@ -50,9 +50,11 @@ Integration tests that need Docker are marked/segregated and are not part of the
 
 - `uv` was installed with `pip install --user uv`; it is **not on PATH** in some shells. Prefix with
   `PATH="$PATH:/c/Users/Ram/AppData/Roaming/Python/Python313/Scripts"` or call the full path to `uv.exe`.
-- **Docker Desktop is not installed** (still true in M2). Compose files and Dockerfiles are validated by CI only.
-  Anything needing Testcontainers/Compose (the RabbitMQ and Qdrant server tests, the image build, the compose smoke tests) has not run locally:
-  M2 was built without it, see "Known gaps" in PROGRESS.md.
+- **Docker Desktop is installed** (since after M4; M1 to M3 were built without it). Its `resources\bin` folder
+  (`C:\Users\Ram\AppData\Local\Programs\DockerDesktop\resources\bin`) is **not on PATH** in agent shells: add it to PATH for the
+  session, or `docker pull` and `docker build` fail with "docker-credential-desktop not found". If port 4200 is taken, publish the
+  frontend elsewhere with a compose override file kept outside the repo (`ports: !override`). What has run in Docker so far is
+  recorded in PROGRESS.md ("M4 close-out: first Docker run").
 - `gh` CLI is not installed: merge locally with `git merge --no-ff`.
 - SQL Server **LocalDB** (`(localdb)\MSSQLLocalDB`) is installed and is what the API integration tests use here.
 - Running the API locally needs secrets in user-secrets (never in a file in git):
