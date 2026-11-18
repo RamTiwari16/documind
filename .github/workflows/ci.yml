@@ -144,11 +144,25 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - name: Known-vulnerable npm packages (high and critical fail the build; moderate dev-tooling advisories are tracked in PROGRESS.md)
+      - name: Known-vulnerable npm packages that ship (high and critical in the runtime dependencies fail the build)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Known-vulnerable npm packages in the build and test tooling (a critical advisory fails the build)
+        run: npm audit --audit-level=critical
+      - name: Known-vulnerable npm packages in the build and test tooling, high (reported, not blocking while an advisory has no fix; see PROGRESS.md)
+        continue-on-error: true
         run: npm audit --audit-level=high
       - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck:e2e
+      - name: The generated API client matches the OpenAPI snapshot (ADR-015; the snapshot itself is checked by the backend tests)
+        run: |
+          npm run api:generate
+          git status --porcelain -- src/app/core/api src/app/shared/api
+          test -z "$(git status --porcelain -- src/app/core/api src/app/shared/api)"
       - run: npm test
       - run: npm run build
+      - name: The production build works with the nginx CSP and keeps admin and markdown code out of the first download
+        run: npm run check:dist
 
   # Secrets must never be committed (spec 2). Scans the full history of the branch.
   secret-scan:
@@ -307,6 +321,35 @@ jobs:
           done
           for _ in $(seq 1 30); do test "$(points)" = 0 && break; sleep 2; done
           test "$(points)" = 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: End-to-end tests (Playwright in a real browser, through nginx, against the real API, worker and Qdrant)
+        working-directory: frontend
+        run: |
+          set -eu
+          npm ci
+          npx playwright install --with-deps chromium
+          # Only the three demo passwords go to the test process (and so to the browser it starts), not the database, JWT, Qdrant or broker secrets.
+          pw() { grep "^$1=" ../.env | head -n 1 | cut -d= -f2-; }
+          # Keep the values out of the log even if a test failure prints them.
+          for name in SEED_ADMIN_PASSWORD SEED_MANAGER_PASSWORD SEED_VIEWER_PASSWORD; do echo "::add-mask::$(pw $name)"; done
+          # No model key in CI: the question is answered by a scripted event stream (the client path is what is tested), and the
+          # real-model test is skipped unless E2E_REAL_LLM=1 and a key are set (see frontend/e2e/README.md).
+          # localhost, not 127.0.0.1: it is the address the sign-in and refresh-cookie behaviour was verified on (the ports are published on
+          # 127.0.0.1 only; the browser falls back to it).
+          E2E_BASE_URL=http://localhost:4200 E2E_STACK=full \
+            E2E_ADMIN_PASSWORD="$(pw SEED_ADMIN_PASSWORD)" E2E_MANAGER_PASSWORD="$(pw SEED_MANAGER_PASSWORD)" E2E_VIEWER_PASSWORD="$(pw SEED_VIEWER_PASSWORD)" \
+            npx playwright test
+      - name: Upload the Playwright report (screenshots and errors; traces are off in CI because they record typed passwords and tokens)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
+          retention-days: 3
       - name: Show logs on failure
         if: failure()
         run: docker compose logs --no-color --tail 200
@@ -314,4 +357,4 @@ jobs:
         if: always()
         run: docker compose down -v
 
-  # Spec 8: e2e (Playwright) joins this workflow in M4; the nightly LLM evaluation job joins in M7.
+  # Spec 8: e2e (Playwright) runs in the `docker` job above; the nightly LLM evaluation job joins in M7.

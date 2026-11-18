@@ -10,21 +10,13 @@ describe('App', () => {
     }).compileComponents();
   });
 
-  it('shows the product name as the page heading', async () => {
+  it('is only a router outlet: every screen brings its own layout (the shell for signed-in pages, the login page on its own)', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
 
-    const heading = (fixture.nativeElement as HTMLElement).querySelector('h1');
+    const root = fixture.nativeElement as HTMLElement;
 
-    expect(heading?.textContent).toContain('DocuMind');
-  });
-
-  it('hosts the router outlet inside the main landmark', async () => {
-    const fixture = TestBed.createComponent(App);
-    await fixture.whenStable();
-
-    const outlet = (fixture.nativeElement as HTMLElement).querySelector('main router-outlet');
-
-    expect(outlet).not.toBeNull();
+    expect(root.querySelector('router-outlet')).not.toBeNull();
+    expect(root.querySelector('main')).toBeNull();
   });
 });

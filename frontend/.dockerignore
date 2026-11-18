@@ -6,3 +6,6 @@ coverage/
 Dockerfile
 **/.env*
 **/*.pfx
+e2e/
+test-results/
+playwright-report/
