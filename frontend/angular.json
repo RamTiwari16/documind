@@ -30,7 +30,8 @@
                 "input": "public"
               }
             ],
-            "styles": ["src/styles.scss"]
+            "styles": ["src/styles.scss"],
+            "externalDependencies": ["marked-katex-extension"]
           },
           "configurations": {
             "production": {
@@ -77,7 +78,17 @@
           "defaultConfiguration": "development"
         },
         "test": {
-          "builder": "@angular/build:unit-test"
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "coverageInclude": ["src/app/core/**/*.ts", "src/app/features/*/data-access/**/*.ts"],
+            "coverageExclude": ["**/*.spec.ts", "src/app/core/api/generated/**"],
+            "coverageReporters": ["text-summary", "json-summary"],
+            "coverageThresholds": {
+              "statements": 80,
+              "lines": 80,
+              "functions": 80
+            }
+          }
         },
         "lint": {
           "builder": "@angular-eslint/builder:lint",

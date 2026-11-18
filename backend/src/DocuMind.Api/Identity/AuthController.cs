@@ -20,6 +20,7 @@ public sealed record AuthResponse(string AccessToken, string TokenType, int Expi
 public sealed class AuthController : ApiControllerBase
 {
     [HttpPost("auth/login", Name = "Login")]
+    [ProducesResponseType<AuthResponse>(StatusCodes.Status200OK)]
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.Login)]
     public async Task<IActionResult> LoginAsync(
@@ -33,6 +34,7 @@ public sealed class AuthController : ApiControllerBase
     }
 
     [HttpPost("auth/refresh", Name = "RefreshToken")]
+    [ProducesResponseType<AuthResponse>(StatusCodes.Status200OK)]
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.Refresh)]
     [ServiceFilter(typeof(SameOriginFilter))]
@@ -58,6 +60,7 @@ public sealed class AuthController : ApiControllerBase
     }
 
     [HttpPost("auth/logout", Name = "Logout")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     [AllowAnonymous]
     [ServiceFilter(typeof(SameOriginFilter))]
     public async Task<IActionResult> LogoutAsync(
@@ -71,6 +74,7 @@ public sealed class AuthController : ApiControllerBase
 
     /// <summary>Authenticated (the fallback policy applies): who am I?</summary>
     [HttpGet("me", Name = "GetMe")]
+    [ProducesResponseType<UserProfile>(StatusCodes.Status200OK)]
     public async Task<IActionResult> MeAsync(
         [FromServices] IQueryHandler<GetCurrentUserQuery, UserProfile> handler,
         CancellationToken cancellationToken)

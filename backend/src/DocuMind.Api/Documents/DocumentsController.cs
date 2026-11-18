@@ -22,6 +22,7 @@ public sealed class DocumentsController : ApiControllerBase
     // Filters run in order: the cheap per-user limit first (Order -1), then folder access (Order 0, a database read).
     // The JWT travels in the Authorization header, not a cookie: nothing for a forged form post to ride on, so no antiforgery token.
     [HttpPost("folders/{id:guid}/documents", Name = "UploadDocument")]
+    [ProducesResponseType<DocumentSummary>(StatusCodes.Status201Created)]
     [ServiceFilter(typeof(UploadRateLimitFilter), Order = -1)]
     [RequireFolderAccess(Policies.CanWriteFolder)]
     [UploadSizeLimit]
@@ -73,6 +74,7 @@ public sealed class DocumentsController : ApiControllerBase
                 : UnreadableForm.ToProblem();
 
     [HttpGet("folders/{id:guid}/documents", Name = "ListFolderDocuments")]
+    [ProducesResponseType<PagedResult<DocumentSummary>>(StatusCodes.Status200OK)]
     [RequireFolderAccess(Policies.CanReadFolder)]
     public async Task<IActionResult> ListAsync(
         Guid id,
@@ -86,6 +88,7 @@ public sealed class DocumentsController : ApiControllerBase
     }
 
     [HttpGet("documents/{id:guid}", Name = "GetDocument")]
+    [ProducesResponseType<DocumentSummary>(StatusCodes.Status200OK)]
     [RequireDocumentFolderAccess(Policies.CanReadFolder)]
     public async Task<IActionResult> GetAsync(
         Guid id, [FromServices] IQueryHandler<GetDocumentQuery, DocumentSummary> handler, CancellationToken cancellationToken)
@@ -95,6 +98,7 @@ public sealed class DocumentsController : ApiControllerBase
     }
 
     [HttpDelete("documents/{id:guid}", Name = "DeleteDocument")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     [RequireDocumentFolderAccess(Policies.CanWriteFolder)]
     public async Task<IActionResult> DeleteAsync(
         Guid id, [FromServices] ICommandHandler<DeleteDocumentCommand> handler, CancellationToken cancellationToken)
@@ -104,6 +108,7 @@ public sealed class DocumentsController : ApiControllerBase
     }
 
     [HttpPost("documents/{id:guid}/reprocess", Name = "ReprocessDocument")]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
     [RequireDocumentFolderAccess(Policies.CanWriteFolder)]
     public async Task<IActionResult> ReprocessAsync(
         Guid id, [FromServices] ICommandHandler<ReprocessDocumentCommand> handler, CancellationToken cancellationToken)

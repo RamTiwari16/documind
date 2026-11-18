@@ -85,6 +85,7 @@ public static class ApiComposition
         ConfigureForwardedHeaders(services);
 
         services.AddHealthChecks();
+        services.AddOpenApiContract();
 
         return services;
     }
@@ -109,6 +110,7 @@ public static class ApiComposition
 
         app.MapHealthChecks("/health").AllowAnonymous();
         app.MapControllers();
+        app.MapOpenApiContract();
 
         return app;
     }
