@@ -1,8 +1,8 @@
-import { ChangeDetectionStrategy, Component, inject, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, viewChild } from '@angular/core';
 import { MatDialog } from '@angular/material/dialog';
 import { MatProgressBar } from '@angular/material/progress-bar';
 import { AuthSession } from '../../../core/auth/auth-session';
-import type { CreateUserRequest } from '../../../shared/api/models';
+import type { CreateUserRequest, Role } from '../../../shared/api/models';
 import { confirm } from '../../../shared/ui/confirm-dialog.component';
 import { PagerComponent } from '../../../shared/ui/pager.component';
 import { UsersStore } from '../data-access/users.store';
@@ -17,38 +17,69 @@ import { UserCreateFormComponent } from '../ui/user-create-form.component';
   imports: [MatProgressBar, PagerComponent, UserTableComponent, UserCreateFormComponent],
   template: `
     <section class="page">
-      <div class="page-header">
-        <h1>Users</h1>
+      <header class="dm-head">
+        <div>
+          <p class="dm-caption">Administration</p>
+          <h1>Users</h1>
+          <p class="dm-sub">
+            Who can sign in, and what each person may do. A role change signs that person out at
+            once.
+          </p>
+        </div>
+        <div class="dm-stats" [attr.aria-label]="statsLabel()" role="group">
+          @for (stat of stats(); track stat.role; let n = $index) {
+            <div class="dm-stat" [style.--n]="n">
+              <span class="dm-caption">{{ stat.role }}s</span>
+              <b>{{ stat.count }}</b>
+              <div class="dm-bar" aria-hidden="true">
+                <i [style.--share]="stat.share"></i>
+              </div>
+            </div>
+          }
+        </div>
+      </header>
+
+      <div class="dm-layout two">
+        <section class="dm-card list" aria-label="User list">
+          @if (store.loading()) {
+            <mat-progress-bar mode="indeterminate" aria-label="Loading users" />
+          }
+          @if (store.error(); as message) {
+            <p class="dm-notice" role="alert">{{ message }}</p>
+          }
+          @if (store.actionError(); as message) {
+            <p class="dm-notice" role="alert">{{ message }}</p>
+          }
+
+          <app-user-table
+            [users]="store.users()"
+            [currentUserId]="session.user()?.id ?? null"
+            [busyIds]="store.busyIds()"
+            (roleChange)="askToChangeRole($event)"
+          />
+          <div class="dm-foot">
+            <app-pager
+              [page]="store.page()"
+              [pageCount]="store.pageCount()"
+              (pageChange)="store.load($event)"
+            />
+          </div>
+        </section>
+
+        <section
+          class="dm-card dm-pad dm-fields create sticky"
+          style="--dm-delay: 0.22s"
+          aria-labelledby="new-user"
+        >
+          <h2 id="new-user">New user</h2>
+          <p class="dm-sub">They can sign in with this email and password straight away.</p>
+          <app-user-create-form
+            [busy]="store.creating()"
+            [error]="store.createError()"
+            (created)="create($event)"
+          />
+        </section>
       </div>
-
-      @if (store.loading()) {
-        <mat-progress-bar mode="indeterminate" aria-label="Loading users" />
-      }
-      @if (store.error(); as message) {
-        <p class="error-text" role="alert">{{ message }}</p>
-      }
-      @if (store.actionError(); as message) {
-        <p class="error-text" role="alert">{{ message }}</p>
-      }
-
-      <app-user-table
-        [users]="store.users()"
-        [currentUserId]="session.user()?.id ?? null"
-        [busyIds]="store.busyIds()"
-        (roleChange)="askToChangeRole($event)"
-      />
-      <app-pager
-        [page]="store.page()"
-        [pageCount]="store.pageCount()"
-        (pageChange)="store.load($event)"
-      />
-
-      <h2 id="new-user">New user</h2>
-      <app-user-create-form
-        [busy]="store.creating()"
-        [error]="store.createError()"
-        (created)="create($event)"
-      />
     </section>
   `,
 })
@@ -57,6 +88,22 @@ export class UsersPage {
   protected readonly session = inject(AuthSession);
   private readonly dialog = inject(MatDialog);
   private readonly form = viewChild(UserCreateFormComponent);
+
+  /** How many of the accounts on screen hold each role, and each one's share of them (for the bar). */
+  protected readonly stats = computed(() => {
+    const users = this.store.users();
+    return (['Admin', 'Manager', 'Viewer'] as const satisfies readonly Role[]).map((role) => {
+      const count = users.filter((user) => user.role === role).length;
+      return {
+        role,
+        count,
+        share: users.length === 0 ? 0 : Math.round((count / users.length) * 100),
+      };
+    });
+  });
+  protected readonly statsLabel = computed(() =>
+    this.store.pageCount() > 1 ? 'Accounts by role, on this page' : 'Accounts by role',
+  );
 
   constructor() {
     this.store.load(1);

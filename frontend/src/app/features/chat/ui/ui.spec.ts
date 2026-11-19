@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { provideMarkdown } from 'ngx-markdown';
 import { AnswerRenderer } from '../../../shared/markdown/answer-renderer';
 import type { ChatSummary } from '../../../shared/api/models';
@@ -23,6 +23,7 @@ afterEach(() => delete (window as unknown as Record<string, unknown>)['__pwned']
     [loading]="loading()"
     [error]="error()"
     (deleteRequested)="deleted.push($event)"
+    (navigated)="navigated = navigated + 1"
   />`,
 })
 class ListHost {
@@ -31,6 +32,7 @@ class ListHost {
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
   readonly deleted: ChatSummary[] = [];
+  navigated = 0;
 }
 
 const chat = (id: string, title: string): ChatSummary => ({
@@ -397,5 +399,127 @@ describe('MessageListComponent while an answer streams (review)', () => {
     const painted = toFragment.mock.calls.map(([markdown]) => markdown);
     expect(painted.length).toBeGreaterThan(0);
     expect(painted.every((markdown) => !markdown.startsWith('First answer'))).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------- console layout (ADR-016)
+
+describe('ChatListComponent in the console layout', () => {
+  it('says a link was followed, for New chat and for a chat, so the page can close its drawer', async () => {
+    const { host, root, fixture } = await renderList([chat('a', 'Leave policy')]);
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+
+    (root.querySelector('a.new') as HTMLAnchorElement).click();
+    (root.querySelector('a.title') as HTMLAnchorElement).click();
+    await fixture.whenStable();
+
+    expect(host.navigated).toBe(2);
+  });
+
+  it('labels the list "Recent" only when there are chats, and puts the title and the time on separate lines', async () => {
+    const empty = await renderList([]);
+    expect(empty.root.querySelector('.heading')).toBeNull();
+    TestBed.resetTestingModule();
+
+    const { root } = await renderList([chat('a', 'Leave policy')]);
+    expect(root.querySelector('.heading')?.textContent).toBe('Recent');
+    expect(root.querySelector('a.title .t')?.textContent).toBe('Leave policy');
+    // Any zone: 10:05 UTC on the 17th is the 16th, 17th or 18th somewhere.
+    expect(root.querySelector('a.title .when')?.textContent).toMatch(
+      /^Nov 1[678], \d{1,2}:\d{2} [AP]M$/,
+    );
+  });
+
+  describe('with the clock pinned', () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+    afterEach(() => vi.useRealTimers());
+
+    it('shows the time of day for a chat from this year, and the year for an older one (the day alone would be ambiguous)', async () => {
+      vi.setSystemTime(new Date('2026-11-20T12:00:00Z'));
+      const older: ChatSummary = {
+        ...chat('b', 'Travel'),
+        updatedAt: '2025-06-15T10:00:00Z',
+      };
+      const { root } = await renderList([chat('a', 'Leave policy'), older]);
+
+      const when = Array.from(root.querySelectorAll('a.title .when')).map((e) => e.textContent);
+      expect(when[0]).toMatch(/^Nov 1[678], \d{1,2}:\d{2} [AP]M$/);
+      expect(when[1]).toMatch(/^Jun 1[456], 2025$/); // 10:00 UTC on the 15th is the 14th, 15th or 16th somewhere
+    });
+  });
+
+  it('puts the whole title in a tooltip (the row cuts a long one short with an ellipsis)', async () => {
+    const { root } = await renderList([chat('a', 'A very long title about the leave policy')]);
+
+    expect(root.querySelector('a.title')?.getAttribute('title')).toBe(
+      'A very long title about the leave policy',
+    );
+  });
+});
+
+describe('MessageListComponent in the console layout', () => {
+  it('shows the thinking orb, with the words, only until the first word of the answer arrives', async () => {
+    const { host, root, fixture } = await renderMessages(
+      [
+        message({ role: 'user', text: 'q' }),
+        message({ role: 'assistant', text: '', state: 'streaming' }),
+      ],
+      true,
+    );
+
+    expect(root.querySelector('.thinking app-thinking-orb')).not.toBeNull();
+    expect(root.querySelector('.thinking')?.textContent).toContain('Thinking…');
+
+    host.messages.set([
+      message({ role: 'user', text: 'q' }),
+      message({ key: 'a', role: 'assistant', text: 'So far', state: 'streaming' }),
+    ]);
+    await fixture.whenStable();
+    expect(root.querySelector('.thinking')).toBeNull();
+  });
+
+  it('shows no orb for an answer that was stopped or has finished', async () => {
+    const { root } = await renderMessages([
+      message({ role: 'user', text: 'q1' }),
+      message({ key: 'a1', role: 'assistant', text: '', state: 'stopped' }),
+      message({ key: 'u2', role: 'user', text: 'q2' }),
+      message({ key: 'a2', role: 'assistant', text: 'Done.', state: 'complete' }),
+    ]);
+
+    expect(root.querySelector('app-thinking-orb')).toBeNull();
+  });
+
+  it('shows each question as a headline, and only a later question is not the first child (the stylesheet draws the dashed rule on those)', async () => {
+    const { root } = await renderMessages([
+      message({ role: 'user', text: 'First question?' }),
+      message({ key: 'a1', role: 'assistant', text: 'First answer.' }),
+      message({ key: 'u2', role: 'user', text: 'Second question?' }),
+    ]);
+
+    const questions = Array.from(root.querySelectorAll('li.user'));
+    expect(questions.map((li) => li.querySelector('.ask')?.textContent)).toEqual([
+      'First question?',
+      'Second question?',
+    ]);
+    expect(questions[0].matches(':first-child')).toBe(true);
+    expect(questions[1].matches(':first-child')).toBe(false); // the stylesheet draws the rule on this one only
+  });
+});
+
+describe('ComposerComponent in the console layout', () => {
+  it('always says how to send, names its round buttons for screen readers, and shows the count beside the hint only near the limit', async () => {
+    const { root, type } = await renderComposer();
+
+    expect(root.querySelector('.foot')?.textContent).toContain('Enter to send');
+    expect(root.querySelector('button[type=submit]')?.getAttribute('aria-label')).toBe(
+      'Send the question',
+    );
+    expect(root.querySelector('textarea')?.getAttribute('aria-label')).toBe(
+      'Ask a question about your documents',
+    );
+    expect(root.querySelector('.foot .count')).toBeNull();
+
+    await type('x'.repeat(COMPOSER_MAX_CHARS - 100));
+    expect(root.querySelector('.foot .count')?.textContent).toContain(`/ ${COMPOSER_MAX_CHARS}`);
   });
 });

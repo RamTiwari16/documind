@@ -18,33 +18,48 @@ export interface AuditFilterValues {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ReactiveFormsModule, MatFormField, MatLabel, MatHint, MatInput, MatButton],
   styles: `
-    form {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem 1rem;
-      align-items: flex-start;
+    :host {
+      display: block;
     }
-    select {
-      font: inherit;
-      padding: 0.75rem 0.5rem;
+    form {
+      display: grid;
+      /* Four fields in a row where there is room, two on a tablet, one on a phone; the buttons follow on a row of their own. */
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.25rem 1rem;
+      align-items: start;
+    }
+    @media (min-width: 34rem) {
+      form {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (min-width: 62rem) {
+      form {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+    mat-form-field {
+      width: 100%;
     }
     .actions {
+      grid-column: 1 / -1;
       display: flex;
+      flex-wrap: wrap;
       gap: 0.5rem;
-      padding-top: 0.5rem;
+      padding-top: 0.25rem;
     }
   `,
   template: `
     <form [formGroup]="form" (ngSubmit)="apply()" aria-label="Filter the audit log">
-      <div>
-        <label for="audit-user" class="visually-hidden">Person</label>
-        <select id="audit-user" formControlName="userId">
+      <mat-form-field>
+        <mat-label>Person</mat-label>
+        <select matNativeControl id="audit-user" formControlName="userId">
           <option value="">Everybody</option>
           @for (user of users(); track user.id) {
             <option [value]="user.id">{{ user.displayName }}</option>
           }
         </select>
-      </div>
+      </mat-form-field>
       <mat-form-field>
         <mat-label>Action starts with</mat-label>
         <input matInput formControlName="action" maxlength="100" />

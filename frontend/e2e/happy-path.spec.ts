@@ -209,11 +209,67 @@ test.describe('chat', () => {
 
     await ask(page, 'A slow question');
     await expect(page.getByText('Thinking…')).toBeVisible();
+    await expect(page.locator('app-message-list app-thinking-orb canvas')).toBeVisible();
     await page.getByRole('button', { name: 'Stop generating the answer' }).click();
 
     await expect(page.getByText('Stopped. This partial answer was not saved.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Send the question' })).toBeVisible();
     await expect(page.getByText('never shown')).toHaveCount(0);
+  });
+
+  test('on a phone-sized screen the list of chats is a drawer that starts closed, and resizing the window does not leave it over the conversation', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await signIn(page, account('viewer'));
+    const toggle = page.getByRole('button', { name: 'Show or hide your chats' });
+    const newChat = page.getByRole('link', { name: 'New chat', exact: true }); // chat titles may also begin with these words
+
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(newChat).toBeHidden();
+    await expect(page.getByLabel('Ask a question about your documents')).toBeVisible();
+
+    await toggle.click();
+    await expect(newChat).toBeVisible();
+
+    await page.setViewportSize({ width: 1280, height: 800 }); // a wide window: the list sits beside the conversation
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(newChat).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 780 }); // and narrow again: out of the way
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(newChat).toBeHidden();
+  });
+
+  test('keeps the question box on screen, and the list of chats scrolling inside its column, however many chats there are', async ({
+    page,
+  }) => {
+    const chats = Array.from({ length: 40 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      title: `Chat number ${i + 1}`,
+      createdAt: '2026-11-17T10:00:00Z',
+      updatedAt: '2026-11-17T10:00:00Z',
+    }));
+    await page.route(
+      (url) => url.pathname === '/api/chats',
+      (route) =>
+        route.request().method() === 'GET'
+          ? route.fulfill({
+              json: { items: chats, page: 1, pageSize: 50, totalCount: chats.length },
+            })
+          : route.fallback(),
+    );
+    await signIn(page, account('viewer'));
+
+    const list = page.getByRole('list', { name: 'Chats' });
+    await expect(list.getByRole('listitem')).toHaveCount(40);
+    // A grid row that sized itself to this list used to push the question box out of the window, where nothing could scroll it back.
+    await expect(page.getByLabel('Ask a question about your documents')).toBeInViewport();
+    await expect(page.getByRole('button', { name: 'Send the question' })).toBeInViewport();
+    expect(await list.evaluate((ul) => ul.scrollHeight > ul.clientHeight)).toBe(true); // the list scrolls in its own column
+    expect(
+      await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1),
+    ).toBe(true); // and the page itself does not
   });
 
   test('discards a streamed answer when the server says it was blocked, and says why', async ({

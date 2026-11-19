@@ -28,32 +28,82 @@ const STATE_TEXT = {
   imports: [MatButton, MatProgressBar, IconComponent],
   styles: `
     .drop {
-      border: 2px dashed var(--mat-sys-outline);
-      border-radius: 0.75rem;
-      padding: 1rem;
+      display: grid;
+      justify-items: center;
+      gap: 0.35rem;
+      padding: 1.5rem 1rem 1.4rem;
+      border: 2px dashed var(--dm-border);
+      border-radius: 1rem;
+      background: var(--dm-surface);
       text-align: center;
+      transition:
+        background-color 0.25s ease,
+        border-color 0.25s ease,
+        transform 0.3s var(--dm-ease);
     }
     .drop.over {
-      background: var(--mat-sys-secondary-container);
+      border-style: solid;
+      border-color: var(--dm-ink);
+      background: var(--dm-sunk);
+      transform: scale(1.01);
+    }
+    .badge {
+      display: grid;
+      place-items: center;
+      width: 3rem;
+      height: 3rem;
+      margin-bottom: 0.25rem;
+      border: 1px solid var(--dm-edge);
+      border-radius: 50%;
+      background: var(--dm-raised);
+      font-size: 1.2rem;
+      box-shadow:
+        0 1px 2px rgb(0 0 0 / 0.07),
+        0 6px 14px -8px rgb(0 0 0 / 0.3);
+    }
+    .drop.over .badge {
+      animation: lift 0.7s var(--dm-ease) infinite alternate;
+    }
+    @keyframes lift {
+      to {
+        transform: translateY(-6px);
+      }
+    }
+    .drop p {
+      margin: 0 0 0.5rem;
+      font-size: 0.875rem;
     }
     ul {
       list-style: none;
-      margin: 0.75rem 0 0;
+      margin: 0.85rem 0 0;
       padding: 0;
       display: grid;
       gap: 0.5rem;
     }
     li {
       display: grid;
-      grid-template-columns: 1fr auto;
+      grid-template-columns: minmax(0, 1fr) auto;
       gap: 0.25rem 0.75rem;
       align-items: center;
+      padding: 0.55rem 0.55rem 0.55rem 0.9rem;
+      border: 1px solid var(--dm-edge);
+      border-radius: 0.75rem;
+      background: var(--dm-surface);
+      animation: dm-row-in 0.35s var(--dm-ease) backwards;
     }
     .file {
+      font-size: 0.875rem;
+      font-weight: 600;
       overflow-wrap: anywhere;
     }
     mat-progress-bar {
       grid-column: 1 / -1;
+      margin-bottom: 0.3rem;
+    }
+    li .error-text,
+    li [role='alert'] {
+      grid-column: 1 / -1;
+      font-size: 0.8125rem;
     }
     input[type='file'] {
       display: none;
@@ -67,7 +117,8 @@ const STATE_TEXT = {
       (dragleave)="dragging.set(false)"
       (drop)="onDrop($event)"
     >
-      <p class="muted">Drop PDF files here (up to 20 MB each), or</p>
+      <span class="badge" aria-hidden="true"><app-icon name="upload" /></span>
+      <p class="dm-muted">Drop PDF files here (up to 20 MB each), or</p>
       <button mat-flat-button type="button" [disabled]="disabled()" (click)="picker.click()">
         <app-icon name="upload" /> Choose PDF files
       </button>

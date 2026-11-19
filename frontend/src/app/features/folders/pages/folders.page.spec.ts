@@ -114,4 +114,52 @@ describe('FoldersPage', () => {
 
     expect(root.textContent).toContain('Enter a name for the folder.');
   });
+
+  it('counts the folders and the ones the person may upload to, with a bar for each share', async () => {
+    const { root } = await render('Manager');
+
+    const tiles = Array.from(root.querySelectorAll('.dm-stat')).map((tile) => [
+      tile.querySelector('.dm-caption')?.textContent?.trim(),
+      tile.querySelector('b')?.textContent?.trim(),
+      tile.querySelector<HTMLElement>('.dm-bar i')?.style.getPropertyValue('--share'),
+    ]);
+    expect(tiles).toEqual([
+      ['Folders', '2', '100'],
+      ['You can upload to', '1', '50'],
+    ]);
+  });
+
+  it('draws each folder as a card with one link and a chip that says what the person may do', async () => {
+    const { root } = await render('Manager');
+
+    const cards = Array.from(root.querySelectorAll('app-folder-list li'));
+    expect(cards).toHaveLength(2);
+    expect(cards.every((card) => card.querySelectorAll('a').length === 1)).toBe(true);
+    expect(
+      cards.map((card) => [
+        card.querySelector('.dm-chip')?.textContent?.trim(),
+        card.querySelector('.dm-chip')?.getAttribute('data-tone'),
+      ]),
+    ).toEqual([
+      ['You can upload', 'ok'], // the store sorts by name: "<img…" comes before "Public Circulars"
+      ['Read only', null],
+    ]);
+    expect(cards[0].querySelector('.icon')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('puts the cards in the order they came, each starting a little after the one before (capped at the tenth)', async () => {
+    const many = Array.from({ length: 14 }, (_, i) => ({
+      id: `f${i}`,
+      name: `Folder ${i}`,
+      description: '',
+      canWrite: false,
+    }));
+    const { root } = await render('Viewer', many);
+
+    const places = Array.from(root.querySelectorAll<HTMLElement>('app-folder-list li')).map((li) =>
+      li.style.getPropertyValue('--i'),
+    );
+    expect(places.slice(0, 3)).toEqual(['0', '1', '2']);
+    expect(places.slice(10)).toEqual(['10', '10', '10', '10']);
+  });
 });
