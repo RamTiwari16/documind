@@ -1,44 +1,67 @@
 import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
-import type { AuditLogItem } from '../../../shared/api/models';
+import type { AuditLogItem, AuditOutcome } from '../../../shared/api/models';
+import { initials } from '../../../shared/ui/initials';
+
+/** The outcome's chip colour: green for success, red for a failure, amber for a refusal. */
+const TONE: Readonly<Record<AuditOutcome, string>> = {
+  Success: 'ok',
+  Failure: 'bad',
+  Denied: 'warn',
+};
 
 /**
  * The audit log. Everything here is text from the server (actions, details, ids), shown with interpolation only. The server keeps the
  * question and answer text out of the log (ADR-012), so there is none to show; AI turns show their ids, counts, flags and timings.
+ * The look is the console's shared one (`styles/_console-pages.scss`).
  */
 @Component({
   selector: 'app-audit-table',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [DatePipe],
   styles: `
-    .scroll {
-      overflow-x: auto;
+    :host {
+      --dm-table-min: 60rem;
     }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font: var(--mat-sys-body-small);
-    }
-    th,
     td {
-      padding: 0.4rem 0.6rem;
-      text-align: left;
       vertical-align: top;
-      border-bottom: 1px solid var(--mat-sys-outline-variant);
+      font-size: 0.8125rem;
     }
-    td {
+    .when {
+      white-space: nowrap;
+      color: var(--dm-muted);
+    }
+    .action {
+      font-family: var(--dm-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
       overflow-wrap: anywhere;
     }
-    .Failure {
-      color: var(--mat-sys-error);
+    .dm-avatar {
+      width: 1.7rem;
+      height: 1.7rem;
+      font-size: 0.68rem;
     }
-    .Denied {
-      color: var(--mat-sys-tertiary);
+    .dm-who {
+      gap: 0.55rem;
+      font-weight: 600;
+    }
+    .about {
+      color: var(--dm-muted);
+    }
+    .about .details {
+      display: block;
+      margin-top: 0.15rem;
+    }
+    .ai {
+      font-family: var(--dm-mono);
+      font-size: 0.75rem;
+      color: var(--dm-muted);
     }
   `,
   template: `
-    <div class="scroll">
-      <table>
+    <div class="dm-table-scroll">
+      <table class="dm-table">
         <caption class="visually-hidden">
           Audit log
         </caption>
@@ -53,29 +76,40 @@ import type { AuditLogItem } from '../../../shared/api/models';
           </tr>
         </thead>
         <tbody>
-          @for (entry of items(); track entry.id) {
-            <tr>
-              <td>{{ entry.occurredAt | date: 'medium' }}</td>
+          @for (entry of items(); track entry.id; let i = $index) {
+            <tr [style.--i]="i < 12 ? i : 12">
+              <td class="when">{{ entry.occurredAt | date: 'medium' }}</td>
               <td>
                 @if (nameOf(entry.userId); as name) {
-                  {{ name }}
+                  <div class="dm-who">
+                    <span
+                      class="dm-avatar"
+                      aria-hidden="true"
+                      [attr.data-initials]="initialsOf(name)"
+                    ></span>
+                    <span>{{ name }}</span>
+                  </div>
                 } @else if (entry.userId) {
                   <span class="muted">{{ entry.userId }}</span>
                 } @else {
                   <span class="muted">not signed in</span>
                 }
               </td>
-              <td>{{ entry.action }}</td>
-              <td [class]="entry.outcome">{{ entry.outcome }}</td>
+              <td class="action">{{ entry.action }}</td>
               <td>
+                <span class="dm-chip dot" [attr.data-tone]="toneOf(entry.outcome)">{{
+                  entry.outcome
+                }}</span>
+              </td>
+              <td class="about">
                 @if (entry.resourceType) {
                   {{ entry.resourceType }} {{ entry.resourceId }}
                 }
                 @if (entry.details) {
-                  <br /><span class="muted">{{ entry.details }}</span>
+                  <span class="details">{{ entry.details }}</span>
                 }
               </td>
-              <td>{{ aiSummary(entry) }}</td>
+              <td class="ai">{{ aiSummary(entry) }}</td>
             </tr>
           }
         </tbody>
@@ -87,6 +121,9 @@ export class AuditTableComponent {
   readonly items = input.required<readonly AuditLogItem[]>();
   /** User id to display name, for the users the Admin list returned. */
   readonly names = input<ReadonlyMap<string, string>>(new Map());
+
+  protected readonly initialsOf = initials;
+  protected readonly toneOf = (outcome: AuditOutcome) => TONE[outcome];
 
   protected nameOf(id: string | null | undefined): string | null {
     return id ? (this.names().get(id) ?? null) : null;

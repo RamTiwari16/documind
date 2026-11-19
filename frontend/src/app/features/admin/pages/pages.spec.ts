@@ -91,6 +91,39 @@ describe('UsersPage', () => {
     ).toEqual(['Ada (you)', 'Bob']);
   });
 
+  it('counts the accounts by role, with a bar for each share', async () => {
+    const { root } = await render([
+      user('1', 'Ada', 'Admin'),
+      user('2', 'Bob'),
+      user('3', 'Cy'),
+      user('4', 'Di', 'Manager'),
+    ]);
+
+    const stats = Array.from(root.querySelectorAll('.dm-stat')).map((s) => [
+      s.querySelector('.dm-caption')?.textContent?.trim(),
+      s.querySelector('b')?.textContent?.trim(),
+      s.querySelector<HTMLElement>('.dm-bar i')?.style.getPropertyValue('--share'),
+    ]);
+    expect(stats).toEqual([
+      ['Admins', '1', '25'],
+      ['Managers', '1', '25'],
+      ['Viewers', '2', '50'],
+    ]);
+    expect(root.querySelector('.dm-stats')?.getAttribute('aria-label')).toBe('Accounts by role');
+    expect(root.querySelector('.dm-stat .dm-bar')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('puts the list and the form in cards, with the heading the form is named by', async () => {
+    const { root } = await render([user('1', 'Ada', 'Admin')]);
+
+    expect(root.querySelectorAll('.dm-card')).toHaveLength(2);
+    expect(root.querySelector('h1')?.textContent).toBe('Users');
+    expect(root.querySelector('.create')?.getAttribute('aria-labelledby')).toBe('new-user');
+    expect(root.querySelector('#new-user')?.textContent).toBe('New user');
+    expect(root.querySelector('.list app-user-table')).not.toBeNull();
+    expect(root.querySelector('.create app-user-create-form')).not.toBeNull();
+  });
+
   it('asks before changing a role, warning that the person is signed out, and changes it only after a yes', async () => {
     const { fixture, http, root } = await render([user('1', 'Ada', 'Admin'), user('2', 'Bob')]);
 
@@ -204,6 +237,41 @@ describe('UsersPage', () => {
 // ------------------------------------------------------------------------------------------------------------- permissions
 
 describe('PermissionsPage', () => {
+  it('counts the people with access once a folder is chosen, and shows no counts before', async () => {
+    const { root, pick } = await render();
+    expect(root.querySelector('.dm-stats')).toBeNull();
+
+    await pick('f1');
+
+    const tiles = Array.from(root.querySelectorAll('.dm-stat')).map((tile) => [
+      tile.querySelector('.dm-caption')?.textContent?.trim(),
+      tile.querySelector('b')?.textContent?.trim(),
+      tile.querySelector<HTMLElement>('.dm-bar i')?.style.getPropertyValue('--share'),
+    ]);
+    expect(tiles).toEqual([
+      ['With access', '1', '100'],
+      ['Read', '0', '0'],
+      ['Write', '1', '100'],
+    ]);
+  });
+
+  it('draws Write as the strong access pill, and says "unsaved" with a pulsing marker once something changes', async () => {
+    const { fixture, root, pick } = await render();
+    await pick('f1');
+    expect(root.querySelector('app-grants-editor .dm-pick')?.getAttribute('data-level')).toBe(
+      'high',
+    );
+    expect(root.querySelector('.state')).toBeNull();
+
+    (root.querySelector('app-grants-editor tbody button') as HTMLButtonElement).click(); // Remove Ada
+    await fixture.whenStable();
+
+    const state = root.querySelector('.bar .state.dirty') as HTMLElement;
+    expect(state.textContent).toContain('unsaved changes');
+    expect(state.getAttribute('role')).toBe('status');
+    expect(root.querySelector('.dm-stat b')?.textContent?.trim()).toBe('0'); // the tiles follow the draft
+  });
+
   const grants: FolderGrantEntry[] = [
     {
       userId: 'u1',
@@ -338,14 +406,70 @@ describe('PermissionsPage', () => {
 // ------------------------------------------------------------------------------------------------------------------ audit
 
 describe('AuditPage', () => {
+  it('shows each result as a coloured chip and counts the results on the page', async () => {
+    const { root } = await render([
+      entry('e1', 'auth.login'),
+      entry('e2', 'auth.login', 'Failure'),
+      entry('e3', 'folder.read', 'Denied'),
+    ]);
+
+    expect(
+      Array.from(root.querySelectorAll('app-audit-table .dm-chip')).map((chip) => [
+        chip.textContent?.trim(),
+        chip.getAttribute('data-tone'),
+      ]),
+    ).toEqual([
+      ['Success', 'ok'],
+      ['Failure', 'bad'],
+      ['Denied', 'warn'],
+    ]);
+    expect(
+      Array.from(root.querySelectorAll('.dm-stat')).map((tile) => [
+        tile.querySelector('.dm-caption')?.textContent?.trim(),
+        tile.querySelector('b')?.textContent?.trim(),
+      ]),
+    ).toEqual([
+      ['Succeeded', '1'],
+      ['Denied', '1'],
+      ['Failed', '1'],
+    ]);
+  });
+
+  it('puts the filters, then the entries, in cards, with the number of entries under the table', async () => {
+    const { root } = await render();
+
+    expect(root.querySelectorAll('.dm-card')).toHaveLength(2);
+    expect(root.querySelector('.filters app-audit-filter-form')).not.toBeNull();
+    expect(root.querySelector('.results app-audit-table')).not.toBeNull();
+    expect(root.querySelector('.results .dm-foot')?.textContent).toContain('1 entry');
+  });
+
+  it('keeps the person filter a real, labelled select (a native one, in a Material field)', async () => {
+    const { root } = await render();
+
+    const select = root.querySelector('select#audit-user') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    expect(select.closest('mat-form-field')?.querySelector('mat-label')?.textContent).toBe(
+      'Person',
+    );
+    expect(Array.from(select.options).map((o) => o.textContent?.trim())).toEqual([
+      'Everybody',
+      'Ada',
+    ]);
+  });
+
   const isAudit = (r: { url: string; method: string }) =>
     r.url === '/api/admin/audit' && r.method === 'GET';
-  const entry = (id: string, action: string) => ({
+  const entry = (
+    id: string,
+    action: string,
+    outcome: 'Success' | 'Failure' | 'Denied' = 'Success',
+  ) => ({
     id,
     occurredAt: '2026-11-17T10:00:00Z',
     userId: 'u1',
     action,
-    outcome: 'Success' as const,
+    outcome,
     resourceType: null,
     resourceId: null,
     correlationId: null,

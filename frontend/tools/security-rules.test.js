@@ -69,9 +69,25 @@ test('A9: the only code that builds DOM from model text is shared/markdown, and 
 });
 
 test('A1: the access token is never put in localStorage, sessionStorage, IndexedDB or a cookie', () => {
-  assert.deepEqual(
-    filesMatching(/\b(localStorage|sessionStorage|indexedDB|document\.cookie)\b/),
-    [],
+  // One file is allowed to touch the storage, and only to remember which palette the person chose (ADR-016). The list is pinned: a second file
+  // that wants the storage has to be added here on purpose, with a reason.
+  assert.deepEqual(filesMatching(/\b(localStorage|sessionStorage|indexedDB|document\.cookie)\b/), [
+    'app/core/theme/theme.ts',
+  ]);
+});
+
+test('A1: the one file that uses localStorage knows nothing about sessions, tokens or the user, and stores one key holding a palette name', () => {
+  const theme = production.find(({ file }) => file === 'app/core/theme/theme.ts');
+  assert.ok(theme);
+  assert.doesNotMatch(theme.code, /\b(token|auth|session|user|jwt|password|email)\b/i);
+  assert.deepEqual(theme.code.match(/\blocalStorage\.(\w+)\(/g).sort(), [
+    'localStorage.getItem(',
+    'localStorage.setItem(',
+  ]);
+  assert.equal(
+    (theme.code.match(/setItem\(/g) ?? []).length,
+    1,
+    'only the palette name is written',
   );
 });
 
@@ -318,4 +334,13 @@ test('nginx: the upload limits do not count the status poll (a bodyless GET) and
       `${text} is not keyed on the map`,
     );
   }
+});
+
+test('ADR-016: the app never asks for a device: no microphone, camera, location, notifications or audio capture (the orb is decorative; the component it was adapted from listened to the microphone)', () => {
+  assert.deepEqual(
+    filesMatching(
+      /\b(getUserMedia|webkitGetUserMedia|mozGetUserMedia|getDisplayMedia|mediaDevices|geolocation|AudioContext|webkitAudioContext|MediaRecorder|Notification\.requestPermission|navigator\.permissions|navigator\.bluetooth|navigator\.usb)\b/,
+    ),
+    [],
+  );
 });

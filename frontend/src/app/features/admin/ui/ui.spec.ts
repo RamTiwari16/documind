@@ -63,6 +63,76 @@ describe('UserTableComponent', () => {
     expect(root.querySelectorAll('tbody tr')[0].textContent).not.toContain('(you)');
   });
 
+  describe('the look', () => {
+    it('paints initials in an avatar that is not part of the text, so names read and copy as before', async () => {
+      const { root } = await renderTable([user('1', 'Asha Admin'), user('2', 'bob')]);
+
+      const avatars = Array.from(root.querySelectorAll('tbody .dm-avatar'));
+      expect(avatars.map((a) => a.getAttribute('data-initials'))).toEqual(['AA', 'B']);
+      expect(avatars.every((a) => a.getAttribute('aria-hidden') === 'true')).toBe(true);
+      expect(avatars.every((a) => a.textContent === '')).toBe(true);
+    });
+
+    it('takes initials from the first two words, and copes with a blank or an astral-plane first letter', async () => {
+      const { root } = await renderTable([
+        user('1', '  priya  kumari  sharma '),
+        user('2', '\u{1d56c}lice Cooper'),
+        user('3', ' '),
+      ]);
+
+      expect(
+        Array.from(root.querySelectorAll('tbody .dm-avatar')).map((a) =>
+          a.getAttribute('data-initials'),
+        ),
+      ).toEqual(['PK', '\u{1d56c}C', '']);
+    });
+
+    it('colours the role chooser by role, and keeps the real select with its name', async () => {
+      const { root } = await renderTable([
+        user('1', 'Ada', 'Admin'),
+        user('2', 'Mo', 'Manager'),
+        user('3', 'Vi', 'Viewer'),
+      ]);
+
+      expect(
+        Array.from(root.querySelectorAll('tbody .dm-pick')).map((p) =>
+          p.getAttribute('data-level'),
+        ),
+      ).toEqual(['high', 'mid', 'low']);
+      expect(root.querySelector('select[aria-label="Role of Ada"]')).not.toBeNull();
+    });
+
+    it('marks the row whose role is being saved, and only that one', async () => {
+      const { host, fixture, root } = await renderTable([user('1', 'Ada'), user('2', 'Bob')]);
+      expect(root.querySelectorAll('tbody tr.busy')).toHaveLength(0);
+
+      host.busy.set(new Set(['2']));
+      await fixture.whenStable();
+
+      const rows = Array.from(root.querySelectorAll('tbody tr'));
+      expect(rows.map((r) => r.classList.contains('busy'))).toEqual([false, true]);
+      expect((rows[1].querySelector('select') as HTMLSelectElement).disabled).toBe(true);
+    });
+
+    it('staggers the rows by their place, capped so that a long page does not take seconds', async () => {
+      const many = Array.from({ length: 20 }, (_, i) => user(String(i), `User ${i}`));
+      const { root } = await renderTable(many);
+
+      const places = Array.from(root.querySelectorAll<HTMLElement>('tbody tr')).map((r) =>
+        r.style.getPropertyValue('--i'),
+      );
+      expect(places.slice(0, 3)).toEqual(['0', '1', '2']);
+      expect(places[11]).toBe('11');
+      expect(places.slice(12)).toEqual(Array(8).fill('12'));
+    });
+
+    it('shows the language as a tag, still as its code', async () => {
+      const { root } = await renderTable([user('1', 'Ada')]);
+
+      expect(root.querySelector('tbody .dm-chip')?.textContent?.trim()).toBe('en');
+    });
+  });
+
   it('hands a role choice up and puts the chooser back to what the server has', async () => {
     const { host, root } = await renderTable([user('2', 'Bob')]);
 

@@ -8,7 +8,7 @@
     "watch": "ng build --watch --configuration development",
     "test": "ng test --no-watch --coverage && npm run test:architecture",
     "lint": "ng lint",
-    "test:architecture": "node --test tools/boundaries.test.js tools/security-rules.test.js",
+    "test:architecture": "node --test tools/boundaries.test.js tools/security-rules.test.js tools/palette-contrast.test.js",
     "format:check": "prettier --check \"src/**/*.{ts,html,scss}\"",
     "api:generate": "orval --config orval.config.ts",
     "api:check": "npm run api:generate && git diff --exit-code -- src/app/core/api src/app/shared/api",
@@ -30,6 +30,7 @@
     "dompurify": "3.4.18",
     "marked": "18.2.1",
     "ngx-markdown": "22.1.1",
+    "ogl": "1.0.11",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"
   },

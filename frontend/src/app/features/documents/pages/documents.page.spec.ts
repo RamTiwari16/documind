@@ -167,4 +167,56 @@ describe('DocumentsPage', () => {
     ).toContain('That folder was not found.');
     expect((fixture.nativeElement as HTMLElement).querySelector('h1')).toBeNull();
   });
+
+  it('counts the documents by state: all, ready, in progress (waiting or processing) and failed', async () => {
+    const { root } = await render(true, [
+      doc('a'),
+      doc('b', 'b.pdf', { status: 'Failed', errorCode: 'Document.Unreadable' }),
+      doc('c', 'c.pdf', { status: 'Pending' }),
+      doc('d', 'd.pdf', { status: 'Processing' }),
+    ]);
+
+    const tiles = Array.from(root.querySelectorAll('.dm-stat')).map((tile) => [
+      tile.querySelector('.dm-caption')?.textContent?.trim(),
+      tile.querySelector('b')?.textContent?.trim(),
+      tile.querySelector<HTMLElement>('.dm-bar i')?.style.getPropertyValue('--share'),
+    ]);
+    expect(tiles).toEqual([
+      ['Documents', '4', '100'],
+      ['Ready', '1', '25'],
+      ['In progress', '2', '50'],
+      ['Failed', '1', '25'],
+    ]);
+  });
+
+  it('shows each status as a coloured chip, and only work that is still going on pulses', async () => {
+    const { root } = await render(true, [
+      doc('a'),
+      doc('b', 'b.pdf', { status: 'Failed', errorCode: 'Document.Unreadable' }),
+      doc('c', 'c.pdf', { status: 'Pending' }),
+      doc('d', 'd.pdf', { status: 'Processing' }),
+    ]);
+
+    const chips = Array.from(root.querySelectorAll('app-document-list .dm-chip')).map((chip) => [
+      chip.getAttribute('data-status'),
+      chip.getAttribute('data-tone'),
+      chip.classList.contains('live'),
+    ]);
+    expect(chips).toEqual([
+      ['Ready', 'ok', false],
+      ['Failed', 'bad', false],
+      ['Pending', 'warn', true],
+      ['Processing', 'info', true],
+    ]);
+  });
+
+  it('has the documents and the upload in cards, and a way back whose arrow is not part of its name', async () => {
+    const { root } = await render(true, [doc('a')]);
+
+    expect(root.querySelectorAll('.dm-card').length).toBeGreaterThanOrEqual(2);
+    const back = root.querySelector('a.dm-back') as HTMLAnchorElement;
+    expect(back.getAttribute('href')).toBe('/folders');
+    expect(back.querySelector('span')?.getAttribute('aria-hidden')).toBe('true');
+    expect(root.querySelector('#documents-heading')?.textContent).toBe('Documents');
+  });
 });
