@@ -39,15 +39,19 @@ async function render(returnUrl: string | null = null) {
   const fixture = TestBed.createComponent(LoginPage);
   await fixture.whenStable();
   const root = fixture.nativeElement as HTMLElement;
+  /** The two steps of the form: the email and Continue, then the password and the arrow that signs in. */
   const fill = async (email: string, password: string) => {
-    for (const [selector, value] of [
-      ['input[type=email]', email],
-      ['input[type=password]', password],
-    ]) {
+    const type = (selector: string, value: string) => {
       const input = root.querySelector(selector) as HTMLInputElement;
       input.value = value;
       input.dispatchEvent(new Event('input'));
-    }
+    };
+    type('input[aria-label=Email]', email);
+    await fixture.whenStable();
+    (root.querySelector('button[aria-label="Continue with email"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    type('input[aria-label=Password]', password);
+    await fixture.whenStable();
     (root.querySelector('button[type=submit]') as HTMLButtonElement).click();
     await fixture.whenStable();
   };
@@ -67,6 +71,37 @@ describe('LoginPage', () => {
 
     expect(TestBed.inject(AuthSession).isAuthenticated()).toBe(true);
     expect(navigate).toHaveBeenCalledWith('/');
+  });
+
+  it('shows the thinking orb in a "Signing you in…" card only while a sign-in is being checked, and takes it away when the server answers', async () => {
+    const { fixture, root, http, fill } = await render();
+    // The unit-test DOM has no WebGL, so the plain disc stands in; it follows the same input as the real orb's intensity.
+    const overlay = () => root.querySelector('.overlay');
+    expect(overlay()).toBeNull();
+    expect(root.querySelector('p[role=status]')?.textContent?.trim()).toBe(''); // there from the start, so that it is announced when it fills
+    expect(root.querySelector('app-thinking-orb')).toBeNull(); // no orb at rest: it is the sign of work being done
+
+    await fill('ada@example.test', 'pw');
+    expect(overlay()?.textContent).toContain('Signing you in');
+    expect(overlay()?.getAttribute('aria-hidden')).toBe('true'); // the card is for the eyes; the live region below says it in words
+    expect(root.querySelector('p[role=status]')?.textContent).toContain('Signing you in');
+    expect(overlay()?.querySelector('app-thinking-orb .fallback.thinking')).not.toBeNull();
+    expect((fixture.nativeElement as HTMLElement).classList.contains('busy')).toBe(true); // the page tells its stylesheet, which pauses the background
+
+    http.expectOne('/api/auth/login').flush({}, { status: 401, statusText: 'Unauthorized' });
+    await fixture.whenStable();
+    expect(overlay()).toBeNull();
+    expect(root.querySelector('p[role=status]')?.textContent?.trim()).toBe('');
+    expect((fixture.nativeElement as HTMLElement).classList.contains('busy')).toBe(false);
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('not correct');
+  });
+
+  it('has the brand, the soft background (hidden from assistive technology), and one h1', async () => {
+    const { root } = await render();
+
+    expect(root.querySelector('.brand')?.textContent).toContain('DocuMind');
+    expect(root.querySelector('.blobs')?.getAttribute('aria-hidden')).toBe('true');
+    expect(root.querySelectorAll('h1')).toHaveLength(1);
   });
 
   it('goes back to where the user was heading when that is an in-app path', async () => {

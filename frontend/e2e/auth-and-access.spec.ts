@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { account, signIn } from './support/accounts';
+import { account, enterCredentials, signIn } from './support/accounts';
 
 // Sign-in, sessions and what each role may reach (spec 6 components 13 and 14, acceptance A1, A4, A6).
 // Needs only the API and the app, no Docker: see e2e/README.md. The server decides; the screens only follow.
@@ -17,15 +17,68 @@ test.describe('signing in', () => {
     await expect(page.getByRole('heading', { name: 'Ask about your documents' })).toBeVisible();
   });
 
+  test('while a sign-in is being checked the page shows the thinking orb, drawn under the nginx policy with nothing refused, and does not move', async ({
+    page,
+  }) => {
+    // A Content-Security-Policy violation is reported as a console error, so this also proves the orb needs nothing the policy forbids.
+    const problems: string[] = [];
+    page.on('console', (message) => {
+      // The 401 is the page asking, before anybody is signed in, whether a session cookie exists.
+      if (message.type() === 'error' && !/status of 401/.test(message.text())) {
+        problems.push(message.text());
+      }
+    });
+    page.on('pageerror', (error) => problems.push(error.message));
+    await page.route('**/api/auth/login', () => undefined); // never answered: the sign-in stays "being checked"
+
+    await page.goto('/login');
+    await expect(page.locator('app-thinking-orb')).toHaveCount(0); // no orb at rest
+    await enterCredentials(page, 'someone@example.test', 'typed-but-never-sent-anywhere');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    // Said in words by the live region that is in the page from the start, and shown by the card with the orb (which is hidden from readers).
+    await expect(page.getByRole('status').filter({ hasText: 'Signing you in' })).toHaveCount(1);
+    await expect(page.locator('.overlay app-thinking-orb canvas')).toBeVisible();
+    await expect(page.locator('app-thinking-orb .fallback')).toHaveCount(0); // the real orb, not the plain disc
+    // Focus moved between the steps: the page must not have been scrolled by it (it was, once, by the background shapes it crops).
+    expect(
+      await page.evaluate(() => {
+        const main = document.querySelector('main')?.getBoundingClientRect();
+        return [main?.x, main?.y];
+      }),
+    ).toEqual([0, 0]);
+    expect(problems).toEqual([]);
+  });
+
+  test('the keyboard alone signs in: Enter in the email field goes on, Enter in the password field sends it', async ({
+    page,
+  }) => {
+    await page.route('**/api/auth/login', () => undefined); // never answered; the request is what is looked for
+    await page.goto('/login');
+    const email = page.getByLabel('Email', { exact: true });
+    const password = page.getByLabel('Password', { exact: true });
+
+    await email.fill('someone@example.test');
+    await email.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Enter your password' })).toBeVisible();
+    await expect(password).toBeFocused(); // the cursor is already where the next key goes
+
+    const sent = page.waitForRequest(
+      (request) => request.url().endsWith('/api/auth/login') && request.method() === 'POST',
+    );
+    await enterCredentials(page, 'someone@example.test', 'typed-but-never-sent-anywhere');
+    await password.press('Enter'); // implicit submission, through a button that was out of reach until there was a password
+    await sent;
+  });
+
   test('a wrong password gets one generic message and does not sign in', async ({ page }) => {
     await page.goto('/login');
-    await page.getByLabel('Email').fill(account('viewer').email);
-    await page.getByLabel('Password').fill('definitely-not-the-password');
+    await enterCredentials(page, account('viewer').email, 'definitely-not-the-password');
     await page.getByRole('button', { name: 'Sign in' }).click();
 
     await expect(page.getByRole('alert')).toContainText('email or password is not correct');
     await expect(page).toHaveURL(/\/login/);
-    await expect(page.getByLabel('Password')).toHaveValue(''); // a refused password is not kept on screen
+    await expect(page.getByLabel('Password', { exact: true })).toHaveValue(''); // a refused password is not kept on screen
   });
 
   test('a returnUrl that points at another site is ignored (A4)', async ({ page, baseURL }) => {

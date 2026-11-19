@@ -28,8 +28,14 @@ export const MIN_PASSWORD_LENGTH = 12;
   styles: `
     form {
       display: grid;
-      gap: 0.5rem;
-      max-width: 32rem;
+      gap: 0.25rem;
+    }
+    button[type='submit'] {
+      margin-top: 0.5rem;
+      transition: transform 0.25s var(--dm-ease);
+    }
+    button[type='submit']:not(:disabled):hover {
+      transform: translateY(-2px);
     }
   `,
   template: `
@@ -50,7 +56,7 @@ export const MIN_PASSWORD_LENGTH = 12;
           <mat-error>Enter a name.</mat-error>
         }
       </mat-form-field>
-      <mat-form-field>
+      <mat-form-field subscriptSizing="dynamic">
         <mat-label>Password</mat-label>
         <input
           matInput

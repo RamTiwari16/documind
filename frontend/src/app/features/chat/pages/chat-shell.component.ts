@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { provideMarkdown } from 'ngx-markdown';
 import { AnswerRenderer } from '../../../shared/markdown/answer-renderer';
+import { ChatLayout } from '../data-access/chat-layout';
 import { ChatStore } from '../data-access/chat.store';
 
 /**
@@ -19,7 +20,7 @@ import { ChatStore } from '../data-access/chat.store';
   selector: 'app-chat-shell',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterOutlet],
-  providers: [ChatStore, AnswerRenderer, provideMarkdown()],
+  providers: [ChatStore, ChatLayout, AnswerRenderer, provideMarkdown()],
   template: '<router-outlet />',
 })
 export class ChatShell {}

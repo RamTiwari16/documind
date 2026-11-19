@@ -103,3 +103,45 @@ test('A6: the markdown parser and the sanitiser are only downloaded with the cha
     'DOMPurify is in the initial download',
   );
 });
+
+test('A6: the WebGL orb (the ogl library and its shader) is a lazy chunk of its own, downloaded when an orb is first shown and by nobody before', () => {
+  const initial = new Set(
+    [...index.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"]+\.js)"/gi)].map((m) =>
+      m[1].replace(/^\//, ''),
+    ),
+  );
+  assert.ok(
+    initial.size > 0,
+    'no script of the first page was found in index.html (the regex broke?)',
+  );
+  const js = files.filter((f) => f.endsWith('.js'));
+  // ogl's own error message, and a name only the orb's shader contains.
+  const oglFiles = js.filter((f) => read(f).includes('unable to create webgl context'));
+  const shaderFiles = js.filter((f) => /snoise3/.test(read(f)));
+  assert.ok(oglFiles.length > 0, 'ogl was not found in the build (the marker changed?)');
+  assert.ok(
+    shaderFiles.length > 0,
+    "the orb's shader was not found in the build (the marker changed?)",
+  );
+  assert.deepEqual(
+    oglFiles.filter((f) => initial.has(f)),
+    [],
+    'ogl is in the initial download',
+  );
+  assert.deepEqual(
+    shaderFiles.filter((f) => initial.has(f)),
+    [],
+    "the orb's shader is in the initial download",
+  );
+});
+
+test("ADR-016: no built chunk (the app's, ogl's, Angular's) can ask for the microphone, camera or location", () => {
+  const asking = files
+    .filter((f) => f.endsWith('.js'))
+    .filter((f) =>
+      /getusermedia|getDisplayMedia|\.mediaDevices|\.geolocation|new\s+(?:window\.)?(?:webkit)?AudioContext\b|MediaRecorder/i.test(
+        read(f),
+      ),
+    );
+  assert.deepEqual(asking, []);
+});

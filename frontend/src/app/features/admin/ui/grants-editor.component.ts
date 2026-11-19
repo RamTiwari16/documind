@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { MatButton } from '@angular/material/button';
 import type { FolderAccessLevel, UserProfile } from '../../../shared/api/models';
+import { IconComponent } from '../../../shared/ui/icon.component';
+import { initials } from '../../../shared/ui/initials';
 
 export interface GrantView {
   readonly userId: string;
@@ -14,107 +16,154 @@ const LEVELS: readonly FolderAccessLevel[] = ['Read', 'Write'];
 /**
  * Who may read or write one folder. Edits are handed up one by one; nothing is saved here. Read lets a person see and ask about the
  * documents; Write also lets a Manager upload and delete. Admins see every folder whatever is listed.
+ * The look is the console's shared one (`styles/_console-pages.scss`).
  */
 @Component({
   selector: 'app-grants-editor',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [MatButton],
+  imports: [MatButton, IconComponent],
   styles: `
-    table {
-      width: 100%;
-      border-collapse: collapse;
+    :host {
+      display: block;
     }
-    th,
-    td {
-      padding: 0.5rem 0.75rem;
-      text-align: left;
-      border-bottom: 1px solid var(--mat-sys-outline-variant);
+    .dm-table {
+      --dm-table-min: 30rem;
+    }
+    .email {
+      display: block;
+      margin-top: 0.1rem;
+      color: var(--dm-muted);
+      font-size: 0.8125rem;
+      font-weight: 400;
       overflow-wrap: anywhere;
     }
-    select {
-      font: inherit;
-      padding: 0.25rem;
+    .col-access {
+      width: 9rem;
+    }
+    .col-remove {
+      width: 1%;
+      text-align: right;
+    }
+    td.remove {
+      text-align: right;
+      white-space: nowrap;
+    }
+    .nobody {
+      margin: 0;
+      padding: 2rem 1.25rem;
+      text-align: center;
     }
     .add {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.5rem;
-      align-items: center;
-      margin-top: 1rem;
+      align-items: flex-end;
+      gap: 0.75rem;
+      padding: 0.9rem 1rem 1rem;
+      border-top: 1px solid var(--dm-edge);
+      background: color-mix(in srgb, var(--dm-sunk) 38%, var(--dm-raised));
+    }
+    .add .person {
+      flex: 1 1 16rem;
+      min-width: 0;
+    }
+    .add .person select {
+      width: 100%;
+    }
+    .add button {
+      min-height: 2.5rem;
     }
   `,
   template: `
     @if (rows().length > 0) {
-      <table>
-        <caption class="visually-hidden">
-          People with access to this folder
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">Person</th>
-            <th scope="col">Access</th>
-            <th scope="col"><span class="visually-hidden">Remove</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (row of rows(); track row.userId) {
+      <div class="dm-table-scroll">
+        <table class="dm-table">
+          <caption class="visually-hidden">
+            People with access to this folder
+          </caption>
+          <thead>
             <tr>
-              <td>
-                {{ row.displayName }} <span class="muted">{{ row.email }}</span>
-              </td>
-              <td>
-                <select
-                  [attr.aria-label]="'Access of ' + row.displayName"
-                  [value]="row.access"
-                  (change)="chooseAccess($event, row)"
-                >
-                  @for (level of levels; track level) {
-                    <option [value]="level" [selected]="level === row.access">{{ level }}</option>
-                  }
-                </select>
-              </td>
-              <td>
-                <button
-                  mat-button
-                  type="button"
-                  [attr.aria-label]="'Remove access of ' + row.displayName"
-                  (click)="removed.emit(row.userId)"
-                >
-                  Remove
-                </button>
-              </td>
+              <th scope="col">Person</th>
+              <th scope="col" class="col-access">Access</th>
+              <th scope="col" class="col-remove"><span class="visually-hidden">Remove</span></th>
             </tr>
-          }
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.userId; let i = $index) {
+              <tr [style.--i]="i < 12 ? i : 12">
+                <td>
+                  <div class="dm-who">
+                    <span
+                      class="dm-avatar"
+                      aria-hidden="true"
+                      [attr.data-initials]="initialsOf(row.displayName)"
+                    ></span>
+                    <span>
+                      {{ row.displayName }} <span class="email">{{ row.email }}</span>
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <span class="dm-pick" [attr.data-level]="row.access === 'Write' ? 'high' : 'low'">
+                    <select
+                      [attr.aria-label]="'Access of ' + row.displayName"
+                      [value]="row.access"
+                      (change)="chooseAccess($event, row)"
+                    >
+                      @for (level of levels; track level) {
+                        <option [value]="level" [selected]="level === row.access">
+                          {{ level }}
+                        </option>
+                      }
+                    </select>
+                  </span>
+                </td>
+                <td class="remove">
+                  <button
+                    mat-button
+                    type="button"
+                    [attr.aria-label]="'Remove access of ' + row.displayName"
+                    (click)="removed.emit(row.userId)"
+                  >
+                    <app-icon name="delete" /> Remove
+                  </button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
     } @else {
-      <p class="muted">Nobody has been given access to this folder (an Admin always can).</p>
+      <p class="nobody dm-muted">
+        Nobody has been given access to this folder (an Admin always can).
+      </p>
     }
 
     @if (addable().length > 0) {
       <div class="add">
-        <label for="grant-user">Add a person</label>
-        <select id="grant-user" #user (change)="chosen.set(user.value)">
-          <option value="">Choose…</option>
-          @for (candidate of addable(); track candidate.id) {
-            <option [value]="candidate.id">
-              {{ candidate.displayName }} ({{ candidate.email }})
-            </option>
-          }
-        </select>
+        <div class="person">
+          <label for="grant-user" class="dm-caption dm-label">Add a person</label>
+          <select id="grant-user" class="dm-select" #user (change)="chosen.set(user.value)">
+            <option value="">Choose…</option>
+            @for (candidate of addable(); track candidate.id) {
+              <option [value]="candidate.id">
+                {{ candidate.displayName }} ({{ candidate.email }})
+              </option>
+            }
+          </select>
+        </div>
         <label for="grant-level" class="visually-hidden">Access for the new person</label>
-        <select id="grant-level" #level>
+        <select id="grant-level" class="dm-select" #level>
           @for (option of levels; track option) {
             <option [value]="option">{{ option }}</option>
           }
         </select>
         <button
-          mat-stroked-button
+          mat-flat-button
           type="button"
           [disabled]="chosen() === ''"
           (click)="add(user, level)"
         >
-          Add
+          <app-icon name="add" /> Add
         </button>
       </div>
     }
@@ -131,6 +180,7 @@ export class GrantsEditorComponent {
 
   protected readonly levels = LEVELS;
   protected readonly chosen = signal('');
+  protected readonly initialsOf = initials;
 
   protected chooseAccess(event: Event, row: GrantView): void {
     const access = LEVELS.find((l) => l === (event.target as HTMLSelectElement).value);
