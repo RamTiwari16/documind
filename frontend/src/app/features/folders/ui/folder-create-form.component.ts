@@ -20,8 +20,14 @@ export interface NewFolder {
   styles: `
     form {
       display: grid;
-      gap: 0.5rem;
-      max-width: 32rem;
+      gap: 0.25rem;
+    }
+    button[type='submit'] {
+      margin-top: 0.5rem;
+      transition: transform 0.25s var(--dm-ease);
+    }
+    button[type='submit']:not(:disabled):hover {
+      transform: translateY(-2px);
     }
   `,
   template: `

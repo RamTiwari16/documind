@@ -49,14 +49,14 @@ describe('LoginPage after a sign-out that did not reach the server', () => {
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
 
-    expect(root.querySelector('[role=status]')?.textContent).toContain(
+    expect(root.querySelector('.notice')?.textContent).toContain(
       'may still be active for up to 7 days',
     );
-    (root.querySelector('[role=status] button') as HTMLButtonElement).click();
+    (root.querySelector('.notice button') as HTMLButtonElement).click();
     http.expectOne('/api/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
     await fixture.whenStable();
 
-    expect(root.querySelector('[role=status]')).toBeNull();
+    expect(root.querySelector('.notice')).toBeNull();
   });
 
   it('keeps the warning when the second try fails too', async () => {
@@ -67,11 +67,11 @@ describe('LoginPage after a sign-out that did not reach the server', () => {
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
 
-    (root.querySelector('[role=status] button') as HTMLButtonElement).click();
+    (root.querySelector('.notice button') as HTMLButtonElement).click();
     http.expectOne('/api/auth/logout').error(new ProgressEvent('error'));
     await fixture.whenStable();
 
-    expect(root.querySelector('[role=status]')).not.toBeNull();
+    expect(root.querySelector('.notice')).not.toBeNull();
   });
 
   it('shows nothing when the sign-out reached the server', async () => {
@@ -81,7 +81,7 @@ describe('LoginPage after a sign-out that did not reach the server', () => {
     const fixture = TestBed.createComponent(LoginPage);
     await fixture.whenStable();
 
-    expect((fixture.nativeElement as HTMLElement).querySelector('[role=status]')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.notice')).toBeNull();
   });
 });
 
@@ -101,7 +101,7 @@ describe('LoginPage: one sign-out retry at a time (review round 2)', () => {
     const fixture = TestBed.createComponent(LoginPage);
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
-    const button = () => root.querySelector('[role=status] button') as HTMLButtonElement;
+    const button = () => root.querySelector('.notice button') as HTMLButtonElement;
 
     button().click();
     await fixture.whenStable();
@@ -132,11 +132,22 @@ describe('LoginPage: not while the previous sign-out is on its way (review round
     const fixture = TestBed.createComponent(LoginPage);
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
+    const type = async (selector: string, value: string) => {
+      const input = root.querySelector(selector) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+    };
+    // The password step is where the Sign in button is: walk to it.
+    await type('input[aria-label=Email]', 'a@x.test');
+    (root.querySelector('button[aria-label="Continue with email"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    await type('input[aria-label=Password]', 'pw');
     const submit = () => root.querySelector('button[type=submit]') as HTMLButtonElement;
 
     expect(root.textContent).toContain('Finishing signing you out');
     expect(submit().disabled).toBe(true);
-    expect(root.querySelector('mat-progress-bar')).toBeNull(); // it is not "Signing in"
+    expect(root.querySelector('.overlay')).toBeNull(); // it is not "Signing you in"
     // Even without the button (a keyboard submit, a script): the answer to the sign-out would delete the refresh cookie this sign-in starts.
     (
       fixture.componentInstance as unknown as {

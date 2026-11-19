@@ -11,6 +11,7 @@ import { errorInterceptor } from '../../../core/http/error.interceptor';
 import type { ChatMessageItem, ChatSummary } from '../../../shared/api/models';
 import { ChatEvent } from '../data-access/chat-events';
 import { ChatStream } from '../data-access/chat-stream.service';
+import { ChatLayout } from '../data-access/chat-layout';
 import { ChatStore } from '../data-access/chat.store';
 import { ChatPage } from './chat.page';
 
@@ -77,11 +78,13 @@ async function render(chatId: string | null = null, chats: ChatSummary[] = []) {
       provideMarkdown(),
       AnswerRenderer,
       ChatStore,
+      ChatLayout,
       { provide: ChatStream, useValue: stream },
     ],
   });
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+  vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
   controller = TestBed.inject(HttpTestingController);
   const fixture = TestBed.createComponent(ChatPage);
   if (chatId !== null) {
@@ -112,6 +115,31 @@ async function render(chatId: string | null = null, chats: ChatSummary[] = []) {
   };
 }
 
+/** A controllable `matchMedia` for the one breakpoint the page asks about: `narrow` is what it answers, `set` is a window being resized. */
+function stubViewport(narrow: boolean) {
+  const listeners = new Set<(event: { matches: boolean }) => void>();
+  const query = {
+    matches: narrow,
+    addEventListener: (_: string, listener: (event: { matches: boolean }) => void) =>
+      listeners.add(listener),
+    removeEventListener: (_: string, listener: (event: { matches: boolean }) => void) =>
+      listeners.delete(listener),
+  };
+  vi.stubGlobal('matchMedia', () => query);
+  return {
+    listeners,
+    set(next: boolean) {
+      query.matches = next;
+      listeners.forEach((listener) => listener({ matches: next }));
+    },
+  };
+}
+
+const sidebar = (root: HTMLElement) => root.querySelector('aside.side') as HTMLElement;
+const isOpen = (root: HTMLElement) => root.querySelector('.console')?.classList.contains('open');
+const toggle = (root: HTMLElement) =>
+  root.querySelector('button[aria-label="Show or hide your chats"]') as HTMLButtonElement;
+
 async function ask(
   fixture: { whenStable(): Promise<unknown> },
   root: HTMLElement,
@@ -133,6 +161,7 @@ describe('ChatPage', () => {
       controller = null;
       TestBed.inject(MatDialog).closeAll();
       TestBed.resetTestingModule();
+      vi.unstubAllGlobals();
       delete (window as unknown as Record<string, unknown>)['__pwned'];
     }
   });
@@ -140,8 +169,263 @@ describe('ChatPage', () => {
   it('starts as an empty chat that says what to do', async () => {
     const { root } = await render();
 
-    expect(root.querySelector('app-empty-state h2')?.textContent).toBe('Ask about your documents');
+    expect(root.querySelector('.welcome h2')?.textContent).toBe('Ask about your documents');
+    expect(root.querySelectorAll('.welcome .tip')).toHaveLength(3);
     expect(root.querySelector('textarea')).not.toBeNull();
+  });
+
+  it('titles a new chat "New chat" and an open one by its own title', async () => {
+    const fresh = await render();
+    expect(fresh.root.querySelector('h1.title')?.textContent).toBe('New chat');
+    TestBed.resetTestingModule();
+
+    const { root, opened, fixture } = await render(CHAT, [summary(CHAT, 'Leave policy')]);
+    opened?.flush(paged([]));
+    await fixture.whenStable();
+    expect(root.querySelector('h1.title')?.textContent).toBe('Leave policy');
+  });
+
+  it('does not call an open conversation "New chat" when its title is not in the list (an older chat, or the list has not arrived)', async () => {
+    const { root, opened, fixture } = await render(CHAT, []); // the list came back without it
+    opened?.flush(
+      paged([stored('m1', 'User', 'What is the travel allowance for a night out of town?')]),
+    );
+    await fixture.whenStable();
+
+    expect(root.querySelector('h1.title')?.textContent).toBe(
+      'What is the travel allowance for a night out of town?',
+    );
+  });
+
+  it('says "Conversation" for an open chat that is neither in the list nor has a question yet, and cuts a long first question short', async () => {
+    const empty = await render(CHAT, []);
+    empty.opened?.flush(paged([]));
+    await empty.fixture.whenStable();
+    expect(empty.root.querySelector('h1.title')?.textContent).toBe('Conversation');
+    TestBed.resetTestingModule();
+
+    const { root, opened, fixture } = await render(CHAT, []);
+    opened?.flush(paged([stored('m1', 'User', 'x'.repeat(200))]));
+    await fixture.whenStable();
+    expect(root.querySelector('h1.title')?.textContent).toBe('x'.repeat(60));
+  });
+
+  it('shows an Answering… status in the header only while an answer is arriving', async () => {
+    const { fixture, root, stream, http } = await render();
+    expect(root.querySelector('.status')).toBeNull();
+
+    await ask(fixture, root, 'q');
+    http
+      .expectOne((r) => r.method === 'POST')
+      .flush(summary(CHAT, 'New chat'), { status: 201, statusText: 'Created' });
+    stream.events.next({ type: 'token', text: 'Part' });
+    await fixture.whenStable();
+    expect(root.querySelector('.status')?.textContent).toContain('Answering…');
+
+    stream.events.next({
+      type: 'done',
+      tokensIn: 1,
+      tokensOut: 1,
+      fallbackUsed: false,
+      guardrailFlags: [],
+      messageId: 'm2',
+    });
+    http.expectOne(isChats).flush(paged([summary(CHAT, 'q')]));
+    await fixture.whenStable();
+    expect(root.querySelector('.status')).toBeNull();
+  });
+
+  describe('the list of chats', () => {
+    it('is open beside the conversation on a wide screen, and the button hides and shows it (a hidden list is also out of the tab order)', async () => {
+      stubViewport(false);
+      const { fixture, root } = await render();
+
+      expect(isOpen(root)).toBe(true);
+      expect(toggle(root).getAttribute('aria-expanded')).toBe('true');
+      expect(sidebar(root).hasAttribute('inert')).toBe(false);
+
+      toggle(root).click();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+      expect(toggle(root).getAttribute('aria-expanded')).toBe('false');
+      expect(sidebar(root).hasAttribute('inert')).toBe(true);
+
+      toggle(root).click();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(true);
+    });
+
+    it('is a closed drawer on a narrow screen, and closes again after a chat is chosen, on Escape and on a tap outside it', async () => {
+      stubViewport(true);
+      const { fixture, root } = await render(null, [summary(CHAT, 'Leave policy')]);
+      expect(isOpen(root)).toBe(false);
+      expect(sidebar(root).hasAttribute('inert')).toBe(true);
+
+      toggle(root).click();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(true);
+      (root.querySelector('app-chat-list a.title') as HTMLAnchorElement).click();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+
+      toggle(root).click();
+      await fixture.whenStable();
+      root
+        .querySelector('.console')
+        ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+
+      toggle(root).click();
+      await fixture.whenStable();
+      (root.querySelector('button.scrim') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+    });
+
+    it('stays open on Escape or after a chat is chosen when the screen is wide (it is a column there, not a drawer)', async () => {
+      stubViewport(false);
+      const { fixture, root } = await render(null, [summary(CHAT, 'Leave policy')]);
+
+      root
+        .querySelector('.console')
+        ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      (root.querySelector('app-chat-list a.title') as HTMLAnchorElement).click();
+      await fixture.whenStable();
+
+      expect(isOpen(root)).toBe(true);
+    });
+
+    it('takes the keyboard into a drawer when it opens, and gives it back to the button when it closes (Escape, a chat, the Close button, a tap outside)', async () => {
+      stubViewport(true);
+      const { fixture, root } = await render(null, [summary(CHAT, 'Leave policy')]);
+      const first = () => root.querySelector('#chat-sidebar a') as HTMLElement;
+      const reopen = async () => {
+        toggle(root).click();
+        await fixture.whenStable();
+        expect(document.activeElement).toBe(first());
+      };
+      const escape = () =>
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+
+      await reopen();
+      escape();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+      expect(document.activeElement).toBe(toggle(root));
+
+      await reopen();
+      (root.querySelector('app-chat-list a.title') as HTMLAnchorElement).click(); // a chat is chosen
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(toggle(root));
+
+      await reopen();
+      (root.querySelector('button.close') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+      expect(document.activeElement).toBe(toggle(root));
+
+      await reopen();
+      (root.querySelector('button.scrim') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(toggle(root));
+    });
+
+    it('hands the keyboard to the toggle button of the page that replaces this one (choosing a chat can make the page anew, and the old page is gone before it can)', async () => {
+      stubViewport(true);
+      const first = await render();
+      TestBed.inject(ChatLayout).requestToggleFocus(); // what the old page did as its drawer closed
+      first.fixture.destroy(); // and was destroyed
+
+      const again = TestBed.createComponent(ChatPage);
+      again.detectChanges();
+      controller?.expectOne(isChats).flush(paged([]));
+      await again.whenStable();
+
+      expect(document.activeElement).toBe(toggle(again.nativeElement as HTMLElement));
+      expect(TestBed.inject(ChatLayout).takeToggleFocus()).toBe(false); // taken, not left for the next page
+    });
+
+    it('does not move the keyboard when a page is made and nothing asked for it', async () => {
+      stubViewport(true);
+      const { root } = await render();
+
+      expect(document.activeElement).not.toBe(toggle(root));
+    });
+
+    it('has a Close button inside the drawer for a keyboard or a screen reader, and keeps the tap-away backdrop out of both', async () => {
+      stubViewport(true);
+      const { root } = await render();
+
+      expect(root.querySelector('button.close')?.getAttribute('aria-label')).toBe(
+        'Close the list of chats',
+      );
+      const scrim = root.querySelector('button.scrim') as HTMLElement;
+      expect(scrim.getAttribute('aria-hidden')).toBe('true');
+      expect(scrim.getAttribute('tabindex')).toBe('-1');
+    });
+
+    it('makes the page behind an open drawer inert (so Tab cannot reach the question box under the backdrop), and only then', async () => {
+      stubViewport(true);
+      const { fixture, root } = await render();
+      const main = root.querySelector('section.main') as HTMLElement;
+      expect(main.hasAttribute('inert')).toBe(false);
+
+      toggle(root).click();
+      await fixture.whenStable();
+      expect(main.hasAttribute('inert')).toBe(true);
+
+      (root.querySelector('button.close') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(main.hasAttribute('inert')).toBe(false);
+    });
+
+    it('does not make the page inert, or move the keyboard, when the list is a column on a wide screen', async () => {
+      stubViewport(false);
+      const { fixture, root } = await render();
+      const main = root.querySelector('section.main') as HTMLElement;
+      const box = root.querySelector('textarea') as HTMLTextAreaElement;
+      box.focus();
+
+      toggle(root).click(); // hide the column
+      await fixture.whenStable();
+      toggle(root).click(); // and show it again
+      await fixture.whenStable();
+
+      expect(main.hasAttribute('inert')).toBe(false);
+      expect(document.activeElement).not.toBe(root.querySelector('#chat-sidebar a'));
+    });
+
+    it('keeps a list the person hid hidden when the page is created again (a new chat gets its address: the page is made anew)', async () => {
+      stubViewport(false);
+      const first = await render();
+      toggle(first.root).click();
+      await first.fixture.whenStable();
+      expect(isOpen(first.root)).toBe(false);
+
+      const again = TestBed.createComponent(ChatPage); // same chat area, so the same ChatLayout
+      again.detectChanges();
+      controller?.expectOne(isChats).flush(paged([]));
+      await again.whenStable();
+
+      expect(isOpen(again.nativeElement as HTMLElement)).toBe(false);
+    });
+
+    it('follows the window across the breakpoint: out of the way when it becomes narrow, back beside the conversation when it becomes wide', async () => {
+      const viewport = stubViewport(false);
+      const { fixture, root } = await render();
+      expect(isOpen(root)).toBe(true);
+
+      viewport.set(true); // a window made smaller, or a phone turned upright
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(false);
+
+      viewport.set(false);
+      await fixture.whenStable();
+      expect(isOpen(root)).toBe(true);
+    });
   });
 
   it('shows the conversation of the chat in the address, and the list with it highlighted', async () => {
@@ -327,6 +611,6 @@ describe('ChatPage', () => {
     await fixture.whenStable();
 
     expect(root.querySelector('[role=alert]')?.textContent).toContain('That chat was not found.');
-    expect(root.querySelector('app-empty-state')).toBeNull();
+    expect(root.querySelector('.welcome')).toBeNull();
   });
 });

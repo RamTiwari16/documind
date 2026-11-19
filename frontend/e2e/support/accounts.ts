@@ -32,8 +32,7 @@ export async function signIn(page: Page, who: Account, startAt = '/login'): Prom
 
   try {
     for (let attempt = 0; ; attempt++) {
-      await page.getByLabel('Email').fill(who.email);
-      await fillSecret(page, 'Password', who.password);
+      await enterCredentials(page, who.email, who.password);
       const answer = page.waitForResponse(
         (r) => r.url().endsWith('/api/auth/login') && r.request().method() === 'POST',
       );
@@ -59,6 +58,20 @@ export async function signIn(page: Page, who: Account, startAt = '/login'): Prom
   }
 }
 
+/**
+ * Types the email and the password into the sign-in form, which has two steps: the email (then Continue), and the password. It does not press
+ * Sign in. After a refused sign-in the form is still on its password step with the email in place, so Continue is only pressed on the first.
+ * The labels are matched exactly: "Email" is also part of the button "Continue with email", and "Password" of "Show password".
+ */
+export async function enterCredentials(page: Page, email: string, password: string): Promise<void> {
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  if (await page.getByRole('heading', { name: 'Welcome back' }).isVisible()) {
+    await page.getByRole('button', { name: 'Continue with email' }).click();
+  }
+
+  await fillSecret(page, 'Password', password);
+}
+
 /** A token for API set-up from a test (it counts toward the login rate limit, so tests keep these few). */
 export async function apiToken(request: APIRequestContext, who: Account): Promise<string> {
   const response = await request.post('/api/auth/login', {
@@ -79,7 +92,7 @@ export async function apiToken(request: APIRequestContext, who: Account): Promis
  */
 async function fillSecret(page: Page, label: string, value: string): Promise<void> {
   try {
-    await page.getByLabel(label).evaluate((element, secret) => {
+    await page.getByLabel(label, { exact: true }).evaluate((element, secret) => {
       const input = element as HTMLInputElement;
       input.value = secret;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -94,7 +107,7 @@ async function fillSecret(page: Page, label: string, value: string): Promise<voi
  * the field is usually gone already (`count()` does not wait), and a field that vanishes meanwhile costs one second at most.
  */
 async function clearSecret(page: Page, label: string): Promise<void> {
-  const field = page.getByLabel(label);
+  const field = page.getByLabel(label, { exact: true });
   if ((await field.count().catch(() => 0)) === 0) {
     return;
   }

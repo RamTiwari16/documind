@@ -38,14 +38,34 @@ import { AnswerRenderer } from './answer-renderer';
     }
     :host ::ng-deep th,
     :host ::ng-deep td {
-      border: 1px solid var(--mat-sys-outline-variant);
+      border: 1px solid var(--dm-rule);
       padding: 0.25rem 0.5rem;
+    }
+    :host ::ng-deep th {
+      background: var(--dm-sunk);
     }
     :host ::ng-deep pre {
       overflow-x: auto;
-      padding: 0.5rem;
-      background: var(--mat-sys-surface-container);
+      padding: 0.625rem 0.75rem;
+      background: var(--dm-sunk);
       border-radius: 0.5rem;
+    }
+    :host ::ng-deep code {
+      font-family: var(--dm-mono);
+      font-size: 0.86em;
+      font-weight: 600;
+    }
+    :host ::ng-deep :not(pre) > code {
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--dm-sunk);
+    }
+    /* An answer's headings stay small: at the page's heading size one would look like the start of a new turn, which a hostile document could use. */
+    :host ::ng-deep :is(h1, h2, h3, h4, h5, h6) {
+      margin: 1rem 0 0.4rem;
+      font-size: 1.0625rem;
+      font-weight: 700;
+      line-height: 1.4;
     }
     :host ::ng-deep p.plain {
       white-space: pre-wrap;
@@ -60,17 +80,23 @@ import { AnswerRenderer } from './answer-renderer';
     :host ::ng-deep blockquote {
       margin-inline: 0;
       padding-inline-start: 0.75rem;
-      border-inline-start: 3px solid var(--mat-sys-outline-variant);
+      border-inline-start: 3px solid var(--dm-rule);
     }
     :host ::ng-deep button.cite {
-      font: var(--mat-sys-label-small);
-      color: var(--mat-sys-primary);
-      background: var(--mat-sys-secondary-container);
+      font-family: var(--dm-mono);
+      font-size: 0.75em;
+      font-weight: 700;
+      color: var(--dm-ink);
+      background: var(--dm-sunk);
       border: 0;
-      border-radius: 0.5rem;
-      padding: 0 0.3rem;
+      border-radius: 4px;
+      padding: 0.05rem 0.35rem;
       margin: 0 0.1rem;
       cursor: pointer;
+      transition: background-color 0.2s ease;
+    }
+    :host ::ng-deep button.cite:hover {
+      background: var(--dm-rule);
     }
   `,
   template: '',

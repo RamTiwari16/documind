@@ -1,10 +1,9 @@
 @use '@angular/material' as mat;
+@use './styles/console-pages';
 
-// Material 3, light or dark by the user's system setting. No web font and no icon font: the nginx CSP is `font-src 'self'`
+// Material 3 underneath, repainted with the console palettes below. No web font and no icon font: the nginx CSP is `font-src 'self'`
 // (nginx.conf), so text uses the system font and icons are inline SVG (shared/ui/icon).
 html {
-  color-scheme: light dark;
-
   @include mat.theme(
     (
       color: mat.$azure-palette,
@@ -30,6 +29,113 @@ html {
       density: 0,
     )
   );
+
+  --dm-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --dm-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dm-bar-height: 3.125rem;
+  // Boundaries (computed from the palette on this element, so they follow a theme change): `edge` outlines panels and cards, clearly visible
+  // (at least 1.9:1 on the page and on raised panels); `border` outlines what a person acts in, the question box (at least 3:1, WCAG 1.4.11).
+  // `tools/palette-contrast.test.js` recomputes both for every palette.
+  --dm-edge: color-mix(in srgb, var(--dm-ink) 34%, var(--dm-surface));
+  --dm-border: color-mix(in srgb, var(--dm-ink) 54%, var(--dm-surface));
+
+  // Every Material component reads these, so the other screens (folders, admin) sit on the same palette without being redrawn.
+  --mat-sys-surface: var(--dm-surface);
+  --mat-sys-background: var(--dm-surface);
+  --mat-sys-on-surface: var(--dm-ink);
+  --mat-sys-on-background: var(--dm-ink);
+  --mat-sys-on-surface-variant: var(--dm-muted);
+  --mat-sys-surface-variant: var(--dm-sunk);
+  --mat-sys-surface-container-lowest: var(--dm-surface);
+  --mat-sys-surface-container-low: var(--dm-raised);
+  --mat-sys-surface-container: var(--dm-raised);
+  --mat-sys-surface-container-high: var(--dm-raised);
+  --mat-sys-surface-container-highest: var(--dm-sunk);
+  --mat-sys-primary: var(--dm-ink);
+  --mat-sys-on-primary: var(--dm-surface);
+  --mat-sys-primary-container: var(--dm-sunk);
+  --mat-sys-on-primary-container: var(--dm-ink);
+  --mat-sys-secondary: var(--dm-muted);
+  --mat-sys-on-secondary: var(--dm-surface);
+  --mat-sys-secondary-container: var(--dm-sunk);
+  --mat-sys-on-secondary-container: var(--dm-ink);
+  --mat-sys-tertiary: var(--dm-accent);
+  --mat-sys-on-tertiary: var(--dm-surface);
+  --mat-sys-tertiary-container: var(--dm-sunk);
+  --mat-sys-on-tertiary-container: var(--dm-ink);
+  --mat-sys-outline: var(--dm-faint);
+  --mat-sys-outline-variant: var(--dm-rule);
+  // Still red (an error should look like one), darkened from Material's #ba1a1a, which is 4.3:1 on the sage surface.
+  --mat-sys-error: var(--dm-error);
+  --mat-sys-inverse-surface: var(--dm-ink);
+  --mat-sys-inverse-on-surface: var(--dm-surface);
+}
+
+// The console look (ADR-016): the Agent Console template's four palettes, one rule each. Sage is the default (no attribute means sage), and
+// the system's light or dark setting is not consulted. The `Theme` service sets `data-dm-theme` on <html>. The rules match any element,
+// not only <html>, so the theme menu's swatches wear the palette they stand for.
+// The surface, raised, sunk and ink values are the template's. The text colours (muted, faint, warn, ok, accent, error) are the template's
+// too, darkened where they fell short of WCAG AA (4.5:1) on the surfaces they sit on (the page, the raised panels, the sunk chips, and the
+// hovered chat row): `tools/palette-contrast.test.js` recomputes every pair from this file, so a changed colour cannot slip below it.
+:root,
+[data-dm-theme='sage'] {
+  color-scheme: light;
+  --dm-surface: #c0d8c8;
+  --dm-raised: #cde4d4;
+  --dm-sunk: #a9c4b2;
+  --dm-ink: #07170c;
+  --dm-muted: #3a5041;
+  --dm-faint: #3e5045;
+  --dm-rule: rgb(7 23 12 / 0.13);
+  --dm-warn: #6a430d;
+  --dm-ok: #17562f;
+  --dm-accent: #44467d;
+  --dm-error: #971414;
+}
+
+[data-dm-theme='paper'] {
+  color-scheme: light;
+  --dm-surface: #ece5d6;
+  --dm-raised: #f5f0e5;
+  --dm-sunk: #ddd2bd;
+  --dm-ink: #1c1812;
+  --dm-muted: #554b3c;
+  --dm-faint: #62594a;
+  --dm-rule: rgb(28 24 18 / 0.13);
+  --dm-warn: #8f4612;
+  --dm-ok: #2e652d;
+  --dm-accent: #973d29;
+  --dm-error: #971414;
+}
+
+[data-dm-theme='lilac'] {
+  color-scheme: light;
+  --dm-surface: #d5d2ec;
+  --dm-raised: #e2e0f4;
+  --dm-sunk: #c1bce0;
+  --dm-ink: #13112a;
+  --dm-muted: #46426a;
+  --dm-faint: #4d496c;
+  --dm-rule: rgb(19 17 42 / 0.13);
+  --dm-warn: #714217;
+  --dm-ok: #275643;
+  --dm-accent: #285548;
+  --dm-error: #971414;
+}
+
+[data-dm-theme='night'] {
+  color-scheme: dark;
+  --dm-surface: #17211b;
+  --dm-raised: #1e2b23;
+  --dm-sunk: #2a3a30;
+  --dm-ink: #e2eee5;
+  --dm-muted: #a6bcad;
+  --dm-faint: #91a598;
+  --dm-rule: rgb(226 238 229 / 0.12);
+  --dm-warn: #e3b25e;
+  --dm-ok: #7fd39a;
+  --dm-accent: #aeb2f2;
+  --dm-error: #ffb4ab;
 }
 
 body {
@@ -37,6 +143,8 @@ body {
   background: var(--mat-sys-surface);
   color: var(--mat-sys-on-surface);
   font: var(--mat-sys-body-large);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 h1 {
@@ -88,14 +196,95 @@ a {
   color: var(--mat-sys-on-surface-variant);
 }
 
+// A small label in the console style: monospace, capitals, wide spacing.
+.dm-caption {
+  font-family: var(--dm-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--dm-muted);
+}
+
 :focus-visible {
   outline: 2px solid var(--mat-sys-primary);
   outline-offset: 2px;
 }
 
+// Switching tabs: the page that was just routed in settles into place (the template's `act-in`). It is the element after the shell's
+// <router-outlet>, so it is made anew on every tab change and plays once; a change inside the chat (another conversation) keeps the same
+// element and does not replay it. `backwards` and no `forwards`: nothing is left transformed afterwards, so nothing inside it gets a new
+// containing block. The reduced-motion rule below shortens it to nothing.
+app-shell main > :not(router-outlet) {
+  animation: dm-page-in 0.45s var(--dm-ease) backwards;
+}
+
+@keyframes dm-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+// Small entrances used by the admin screens: a table row settling in, a bar growing from its left end, a row that is being saved.
+@keyframes dm-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes dm-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes dm-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+// Day and night toggle: the new palette is revealed through a growing circle with a soft, blurred edge, centred on the toggle button. The
+// browser takes a picture of the old page and of the new one (View Transitions); `core/theme/theme-reveal.ts` grows `--dm-reveal-r` (registered, so
+// it can be animated) and sets where the circle is centred. The old picture stays as it is, the new one is masked.
+@property --dm-reveal-r {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  mask-image: radial-gradient(
+    circle at var(--dm-reveal-x, 50%) var(--dm-reveal-y, 50%),
+    #000 calc(var(--dm-reveal-r) - var(--dm-reveal-soft, 10rem)),
+    transparent var(--dm-reveal-r)
+  );
+}
+
+// The sign-in form's glass border: a bright arc whose angle moves (the supplied design's effect). Registered so the angle can be animated.
+@property --angle-1 {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: -75deg;
+}
+
+// One iteration as well as a tiny duration: an infinite animation of 0.01 ms would not be still, it would jump to a different phase on
+// every frame (a spinner that jitters).
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }
