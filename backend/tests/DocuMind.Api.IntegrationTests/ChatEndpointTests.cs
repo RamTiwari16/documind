@@ -432,7 +432,7 @@ public class ChatEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
     }
 
     [SqlServerFact]
-    public async Task The_history_is_the_last_six_messages_of_this_chat_only_and_oldest_first()
+    public async Task The_history_is_every_message_of_this_chat_only_and_oldest_first_the_AI_service_takes_the_last_six_as_its_window()
     {
         var chat = await CreateChatAsync(_world.Viewer.Token);
         var other = await CreateChatAsync(_world.Viewer.Token);
@@ -445,10 +445,10 @@ public class ChatEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
         await AskAsync(chat, _world.Viewer.Token, "question 6");
 
         var history = Ai.Requests.Single().History.Messages;
-        history.Count.ShouldBe(ChatLimits.HistoryWindow);
+        history.Count.ShouldBe(10); // five questions and five answers: all of them, since the chat has no summary and holds fewer than 20
         history.Select(m => m.Content).ShouldNotContain(content => content.Contains("ANOTHER", StringComparison.Ordinal));
-        history.Select(m => m.Role).ShouldBe(["user", "assistant", "user", "assistant", "user", "assistant"]);
-        history.Where(m => m.Role == "user").Select(m => m.Content).ShouldBe(["question 3", "question 4", "question 5"]);
+        history.Select(m => m.Role).ShouldBe(["user", "assistant", "user", "assistant", "user", "assistant", "user", "assistant", "user", "assistant"]);
+        history.Where(m => m.Role == "user").Select(m => m.Content).ShouldBe(["question 1", "question 2", "question 3", "question 4", "question 5"]);
         Ai.Requests.Single().Question.ShouldBe("question 6");
     }
 

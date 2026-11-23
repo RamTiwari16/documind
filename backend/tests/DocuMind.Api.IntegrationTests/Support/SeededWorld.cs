@@ -29,6 +29,9 @@ public sealed class SeededWorld
     /// <summary>Chats set up by tests that need them (the access matrix), per caller; empty until a test fills it.</summary>
     public ChatPool Chats { get; } = new();
 
+    /// <summary>Memories set up by tests that need them (the access matrix), per caller; empty until a test fills it.</summary>
+    public MemoryPool Memories { get; } = new();
+
     public static async Task<SeededWorld> LoadAsync(ApiFactory factory)
     {
         var client = factory.NewClient();
@@ -85,6 +88,28 @@ public sealed class ChatPool
     public Guid Peek(string caller, string name) => _queues[(caller, name)].Peek();
 
     /// <summary>The next unused chat of that caller with that name.</summary>
+    public Guid Take(string caller, string name) => _queues[(caller, name)].Dequeue();
+}
+
+/// <summary>Memory ids per caller ("viewer", "manager", "admin") and name. "Take" hands out a different one each time, for requests that use a memory up (delete).</summary>
+public sealed class MemoryPool
+{
+    private readonly Dictionary<(string Caller, string Name), Queue<Guid>> _queues = [];
+
+    public void Add(string caller, string name, Guid memoryId)
+    {
+        if (!_queues.TryGetValue((caller, name), out var queue))
+        {
+            _queues[(caller, name)] = queue = new Queue<Guid>();
+        }
+
+        queue.Enqueue(memoryId);
+    }
+
+    /// <summary>The first memory of that caller with that name, left in place.</summary>
+    public Guid Peek(string caller, string name) => _queues[(caller, name)].Peek();
+
+    /// <summary>The next unused memory of that caller with that name.</summary>
     public Guid Take(string caller, string name) => _queues[(caller, name)].Dequeue();
 }
 

@@ -4,6 +4,7 @@ using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DocuMind.Application.Chats;
+using DocuMind.Domain.Chats;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -155,8 +156,38 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
         AiChatEventNames.Citations => Read<AiCitationsEvent>(item, e => e.Citations is not null && e.Citations.All(IsComplete)),
         AiChatEventNames.Done => Read<AiDoneEvent>(item, e => e.GuardrailFlags is not null && e.GuardrailFlags.All(flag => flag is not null)),
         AiChatEventNames.Error => Read<AiErrorEvent>(item, e => e.Code is not null && e.Message is not null),
+        AiChatEventNames.Memory => ReadMemory(item),
+        AiChatEventNames.Summary => ReadSummary(item),
         _ => null,
     };
+
+    /// <summary>The longest <c>memory</c> text read, in UTF-16 units. The Memories module refuses anything over 200 and flags it.</summary>
+    internal const int MaxMemoryLength = ChatLimits.MaxMemoryEventLength;
+
+    /// <summary>The longest <c>summary</c> text read (the chat keeps at most this much).</summary>
+    internal const int MaxSummaryLength = Chat.MaxSummaryLength;
+
+    /// <summary>
+    /// An over-long memory is dropped (null: skipped like an unknown event), not a failure: it arrives after the answer was streamed, and
+    /// plan N4 says an over-long summary or memory is ignored. A text that is missing is not the contract and still fails.
+    /// </summary>
+    private static AiMemoryEvent? ReadMemory(SseItem<string> item)
+    {
+        var memory = Read<AiMemoryEvent>(item, e => e.Text is not null);
+        return memory.Text.Length <= MaxMemoryLength ? memory : null;
+    }
+
+    /// <summary>
+    /// <c>coversMessages</c> is required (a missing one would read as 0) and not negative: that is the contract and breaking it fails.
+    /// An over-long text is dropped like an over-long memory.
+    /// </summary>
+    private static AiSummaryEvent? ReadSummary(SseItem<string> item)
+    {
+        var wire = Read<SummaryWire>(item, e => e.Text is not null && e.CoversMessages is >= 0);
+        return wire.Text!.Length <= MaxSummaryLength ? new AiSummaryEvent(wire.Text, wire.CoversMessages!.Value) : null;
+    }
+
+    private sealed record SummaryWire(string? Text, int? CoversMessages) : AiChatEvent;
 
     /// <summary>The longest file name a document can have (Document.MaxFileNameLength is 255; a little room for the path-less ".pdf").</summary>
     internal const int MaxFileNameLength = 260;

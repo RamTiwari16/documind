@@ -5,9 +5,11 @@ using DocuMind.Application.Contracts.Audit;
 using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
+using DocuMind.Application.Contracts.Memories;
 using DocuMind.Application.Documents;
 using DocuMind.Application.Folders;
 using DocuMind.Application.Identity;
+using DocuMind.Application.Memories;
 using DocuMind.Infrastructure.Audit;
 using DocuMind.Infrastructure.Chats;
 using DocuMind.Infrastructure.Common;
@@ -61,6 +63,7 @@ public static class DependencyInjection
         services.AddScoped<IAuditTrail, AuditTrail>();
         services.AddScoped<IFolderAccessService, FolderAccessService>();
         services.AddScoped<IReadableFolders, ReadableFolders>();
+        services.AddScoped<IUserMemories, UserMemories>();
 
         AddAuditRetention(services, configuration);
         AddDocuments(services, configuration);

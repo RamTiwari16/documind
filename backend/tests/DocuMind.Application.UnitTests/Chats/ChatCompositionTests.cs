@@ -5,6 +5,8 @@ using DocuMind.Application.Contracts.Audit;
 using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
+using DocuMind.Application.Contracts.Memories;
+using DocuMind.Application.Memories;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DocuMind.Application.UnitTests.Chats;
@@ -27,6 +29,7 @@ public class ChatCompositionTests
         services.AddSingleton(Substitute.For<IReadableFolders>());
         services.AddSingleton(Substitute.For<IUserDirectory>());
         services.AddSingleton(Substitute.For<IDocumentCatalog>());
+        services.AddSingleton(Substitute.For<IUserMemories>());
         services.AddSingleton(Substitute.For<IChatSettings>());
         services.AddSingleton(Substitute.For<IAiChatClient>());
         services.AddApplication(); // and nothing else: no host registers the processor
@@ -42,6 +45,19 @@ public class ChatCompositionTests
         var handler = scope.ServiceProvider.GetRequiredService<IStreamHandler<SendChatMessageRequest, AiChatEvent>>();
 
         handler.GetType().Name.ShouldStartWith("GuardedStreamHandler");
+    }
+
+    [Fact]
+    public void The_memory_use_cases_resolve_from_AddApplication_and_the_ports_alone_behind_the_guard()
+    {
+        using var provider = ProviderWithOnlyThePorts();
+        using var scope = provider.CreateScope();
+
+        var list = scope.ServiceProvider.GetRequiredService<IQueryHandler<ListMyMemoriesQuery, IReadOnlyList<MemoryItem>>>();
+        var delete = scope.ServiceProvider.GetRequiredService<ICommandHandler<DeleteMyMemoryCommand>>();
+
+        list.GetType().Name.ShouldStartWith("GuardedQueryHandler");
+        delete.GetType().Name.ShouldStartWith("GuardedCommandHandler");
     }
 
     [Fact]
