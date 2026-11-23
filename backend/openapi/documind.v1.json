@@ -5,6 +5,83 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/api/me/memories": {
+      "get": {
+        "tags": [
+          "Memories"
+        ],
+        "operationId": "ListMyMemories",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryItem"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error. The body is ProblemDetails; switch on \u0060code\u0060, not on the text.",
+            "content": {
+              "application/problem\u002Bjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
+    "/api/me/memories/{id}": {
+      "delete": {
+        "tags": [
+          "Memories"
+        ],
+        "operationId": "DeleteMyMemory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "description": "An error. The body is ProblemDetails; switch on \u0060code\u0060, not on the text.",
+            "content": {
+              "application/problem\u002Bjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
     "/api/admin/users": {
       "get": {
         "tags": [
@@ -1943,6 +2020,27 @@
           }
         }
       },
+      "MemoryItem": {
+        "required": [
+          "id",
+          "text",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "PagedResultOfAuditLogItem": {
         "required": [
           "items",
@@ -2170,6 +2268,9 @@
     }
   },
   "tags": [
+    {
+      "name": "Memories"
+    },
     {
       "name": "AdminUsers"
     },

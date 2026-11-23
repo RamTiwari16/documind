@@ -11,7 +11,8 @@ namespace DocuMind.ArchitectureTests;
 /// </summary>
 internal static class ModuleBoundaries
 {
-    public static readonly string[] Modules = ["Identity", "Folders", "Documents", "Chats", "Memory", "Audit"];
+    // "Memories" is the namespace the M5 memory module really uses; "Memory" (the spec's name) is kept so the old entry stays valid.
+    public static readonly string[] Modules = ["Identity", "Folders", "Documents", "Chats", "Memory", "Memories", "Audit"];
 
     public static readonly string[] LayerRoots =
         ["DocuMind.Domain", "DocuMind.Application", "DocuMind.Infrastructure", "DocuMind.Api"];

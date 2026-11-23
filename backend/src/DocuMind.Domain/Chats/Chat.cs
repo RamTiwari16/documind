@@ -37,8 +37,20 @@ public sealed class Chat
 
     public string Title { get; private set; } = DefaultTitle;
 
-    /// <summary>The summary of the older part of the conversation. Filled from M5 on; always null before.</summary>
+    /// <summary>The longest summary of the older part of a conversation that a chat keeps (the AI service's contract says the same).</summary>
+    public const int MaxSummaryLength = 4000;
+
+    /// <summary>
+    /// The summary of the older part of the conversation (M5). It covers the oldest <see cref="SummarizedMessageCount"/> messages of
+    /// the chat; null until the chat has grown long enough to need one.
+    /// </summary>
     public string? HistorySummary { get; private set; }
+
+    /// <summary>
+    /// How many of the chat's oldest messages (ordered by <c>CreatedAt</c>, then <c>Id</c>) <see cref="HistorySummary"/> stands for.
+    /// The next request to the AI service sends the summary and only the messages after these.
+    /// </summary>
+    public int SummarizedMessageCount { get; private set; }
 
     public DateTimeOffset CreatedAt { get; private set; }
 
@@ -74,6 +86,25 @@ public sealed class Chat
     }
 
     public void Touch(DateTimeOffset now) => UpdatedAt = now;
+
+    /// <summary>
+    /// Replaces the summary with a newer one that also covers the next <paramref name="coversMessages"/> messages. A blank text or one
+    /// over <see cref="MaxSummaryLength"/> is ignored and changes nothing; the count of covered messages never goes down.
+    /// </summary>
+    /// <param name="text">The new summary. It was built from the previous summary and the messages after it, so it replaces the old one.</param>
+    /// <param name="coversMessages">How many messages after the ones already covered it stands for. Negative counts as none.</param>
+    public void ApplySummary(string? text, int coversMessages, DateTimeOffset now)
+    {
+        var summary = text?.Trim();
+        if (string.IsNullOrEmpty(summary) || summary.Length > MaxSummaryLength)
+        {
+            return;
+        }
+
+        HistorySummary = summary;
+        SummarizedMessageCount = (int)Math.Min((long)SummarizedMessageCount + Math.Max(0, coversMessages), int.MaxValue);
+        UpdatedAt = now;
+    }
 
     /// <summary>Control characters and runs of white space become one space: a title is one line, whatever the question was.</summary>
     private static string SingleLine(string? text)

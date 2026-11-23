@@ -17,15 +17,16 @@ public class HttpAiChatClientTests
     private static readonly string Key = TestSecrets.HexKey();
 
     private static AiChatRequest Request(string correlationId = "corr-123") => new(
-        Guid.NewGuid(),
-        correlationId,
-        "What is the notice period?",
-        new AiChatUser(Guid.NewGuid(), "Asha Rao", "Viewer", "Compliance", "en"),
-        [Guid.NewGuid()],
-        [],
-        [],
-        new AiChatHistory(null, [new AiChatHistoryMessage("user", "earlier question")]),
-        null);
+        ChatId: Guid.NewGuid(),
+        CorrelationId: correlationId,
+        Question: "What is the notice period?",
+        User: new AiChatUser(Guid.NewGuid(), "Asha Rao", "Viewer", "Compliance", "en"),
+        AllowedFolderIds: [Guid.NewGuid()],
+        Folders: [],
+        AllowedTools: [],
+        Memories: [],
+        History: new AiChatHistory(null, [new AiChatHistoryMessage("user", "earlier question")]),
+        ContextToken: null);
 
     private static string Frame(string name, string json) => $"event: {name}\ndata: {json}\n\n";
 
@@ -182,7 +183,8 @@ public class HttpAiChatClientTests
         handler.Headers.Accept.Select(a => a.MediaType).ShouldBe(["text/event-stream"]);
         var body = JsonDocument.Parse(handler.Body!).RootElement;
         body.EnumerateObject().Select(p => p.Name).ShouldBe(
-            ["chatId", "correlationId", "question", "user", "allowedFolderIds", "allowedTools", "memories", "history", "contextToken"], ignoreOrder: true);
+            ["chatId", "correlationId", "question", "user", "allowedFolderIds", "folders", "allowedTools", "memories", "history", "contextToken"],
+            ignoreOrder: true);
         body.GetProperty("question").GetString().ShouldBe("What is the notice period?");
         body.GetProperty("user").GetProperty("role").GetString().ShouldBe("Viewer");
         body.GetProperty("allowedFolderIds")[0].GetGuid().ShouldBe(request.AllowedFolderIds[0]);
@@ -190,6 +192,56 @@ public class HttpAiChatClientTests
         body.GetProperty("history").GetProperty("summary").ValueKind.ShouldBe(JsonValueKind.Null);
         body.GetProperty("contextToken").ValueKind.ShouldBe(JsonValueKind.Null);
         handler.Body!.ShouldNotContain(Key); // the key goes in a header, never in the body
+    }
+
+    [Fact]
+    public async Task It_sends_the_folders_the_memories_the_summary_and_the_unsummarised_messages_as_the_contract_says()
+    {
+        var folderId = Guid.NewGuid();
+        var memoryId = Guid.NewGuid();
+        var request = Request() with
+        {
+            AllowedFolderIds = [folderId],
+            Folders = [new AiChatFolder(folderId, "Public Circulars")],
+            Memories = [new AiChatMemory(memoryId, "Prefers short answers")],
+            History = new AiChatHistory(
+                "The user asked about leave.",
+                [new AiChatHistoryMessage("user", "q"), new AiChatHistoryMessage("assistant", "a")]),
+        };
+        var handler = Serving(Whole(Meta, Done));
+
+        await foreach (var _ in Client(handler).StreamAsync(request, CancellationToken.None))
+        {
+        }
+
+        var body = JsonDocument.Parse(handler.Body!).RootElement;
+        body.GetProperty("folders").GetArrayLength().ShouldBe(1);
+        body.GetProperty("folders")[0].GetProperty("id").GetGuid().ShouldBe(folderId);
+        body.GetProperty("folders")[0].GetProperty("name").GetString().ShouldBe("Public Circulars");
+        body.GetProperty("memories")[0].GetProperty("id").GetGuid().ShouldBe(memoryId);
+        body.GetProperty("memories")[0].GetProperty("text").GetString().ShouldBe("Prefers short answers");
+        body.GetProperty("history").GetProperty("summary").GetString().ShouldBe("The user asked about leave.");
+        body.GetProperty("history").GetProperty("messages").GetArrayLength().ShouldBe(2);
+        body.GetProperty("allowedFolderIds")[0].GetGuid().ShouldBe(folderId);
+    }
+
+    [Fact]
+    public async Task The_request_body_has_no_email_token_or_key_even_with_memories_and_a_summary()
+    {
+        var request = Request() with
+        {
+            Memories = [new AiChatMemory(Guid.NewGuid(), "Prefers short answers")],
+            History = new AiChatHistory("A summary.", [new AiChatHistoryMessage("user", "q")]),
+        };
+        var handler = Serving(Whole(Meta, Done));
+
+        await foreach (var _ in Client(handler).StreamAsync(request, CancellationToken.None))
+        {
+        }
+
+        handler.Body!.ShouldNotContain("@");
+        handler.Body!.ShouldNotContain(Key);
+        handler.Body!.ShouldNotContain("Bearer");
     }
 
     // --- reading events --------------------------------------------------------------------------------------------------------
@@ -286,6 +338,111 @@ public class HttpAiChatClientTests
         }
 
         body.Disposed.ShouldBeTrue();
+    }
+
+    // --- the memory and summary events (M5: parsed here, never forwarded to the client) ----------------------------------------------
+
+    private static string MemoryFrame(string text) => Frame("memory", $$"""{"text":"{{text}}"}""");
+
+    private static string SummaryFrame(string text, int covers) => Frame("summary", $$"""{"text":"{{text}}","coversMessages":{{covers}}}""");
+
+    [Fact]
+    public void The_wire_names_of_the_new_events_are_memory_and_summary()
+    {
+        AiChatEventNames.Memory.ShouldBe("memory");
+        AiChatEventNames.Summary.ShouldBe("summary");
+    }
+
+    [Fact]
+    public async Task It_reads_the_memory_and_summary_events_in_order_with_the_other_events()
+    {
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, Token, MemoryFrame("Prefers short answers"), SummaryFrame("The user asked about leave.", 4), Done))));
+
+        events.Select(e => e.GetType().Name).ShouldBe(["AiMetaEvent", "AiTokenEvent", "AiMemoryEvent", "AiSummaryEvent", "AiDoneEvent"]);
+        events[2].ShouldBe(new AiMemoryEvent("Prefers short answers"));
+        events[3].ShouldBe(new AiSummaryEvent("The user asked about leave.", 4));
+    }
+
+    [Fact]
+    public async Task A_memory_in_Hindi_arriving_one_byte_at_a_time_is_read_whole()
+    {
+        var frame = MemoryFrame("हमेशा छोटे उत्तर दें");
+
+        var events = await ReadAllAsync(Client(Serving(OneByteAtATime(Meta + frame + Done))));
+
+        events[1].ShouldBe(new AiMemoryEvent("हमेशा छोटे उत्तर दें"));
+    }
+
+    [Fact]
+    public async Task A_memory_of_exactly_500_characters_is_accepted()
+    {
+        var text = new string('m', 500);
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, MemoryFrame(text), Done))));
+
+        events.OfType<AiMemoryEvent>().Single().Text.ShouldBe(text);
+    }
+
+    [Fact]
+    public async Task A_memory_of_501_characters_is_dropped_and_the_turn_still_completes()
+    {
+        // Plan N4: an over-long memory/summary is IGNORED. It arrives after the answer was streamed, so raising here would turn a good
+        // answer into an error; the event is simply not passed on.
+        var text = new string('m', 501);
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, Token, MemoryFrame(text), Done))));
+
+        events.Select(e => e.GetType().Name).ShouldBe(["AiMetaEvent", "AiTokenEvent", "AiDoneEvent"]);
+    }
+
+    [Fact]
+    public async Task A_memory_longer_than_500_UTF16_units_in_Hindi_is_dropped_too()
+    {
+        var text = string.Concat(Enumerable.Repeat("छोटे ", 101)); // 505 UTF-16 units
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, MemoryFrame(text), Done))));
+
+        events.OfType<AiMemoryEvent>().ShouldBeEmpty();
+        events.OfType<AiDoneEvent>().ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task A_summary_of_exactly_4000_characters_is_accepted()
+    {
+        var text = new string('s', 4000);
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, SummaryFrame(text, 4), Done))));
+
+        events.OfType<AiSummaryEvent>().Single().Text.ShouldBe(text);
+    }
+
+    [Fact]
+    public async Task A_summary_of_4001_characters_is_dropped_and_the_turn_still_completes()
+    {
+        // Plan N4: "a summary over 4,000 chars is ignored" (see the memory case above for why it is not a failure).
+        var text = new string('s', 4001);
+
+        var events = await ReadAllAsync(Client(Serving(Whole(Meta, Token, SummaryFrame(text, 4), Done))));
+
+        events.Select(e => e.GetType().Name).ShouldBe(["AiMetaEvent", "AiTokenEvent", "AiDoneEvent"]);
+    }
+
+    [Theory]
+    [InlineData("memory", """{"nothing":"here"}""")]
+    [InlineData("memory", """{"text":null}""")]
+    [InlineData("memory", "this is not json")]
+    [InlineData("summary", """{"text":"x"}""")]
+    [InlineData("summary", """{"coversMessages":3}""")]
+    [InlineData("summary", """{"text":"x","coversMessages":-1}""")]
+    [InlineData("summary", """{"text":null,"coversMessages":3}""")]
+    [InlineData("summary", "this is not json")]
+    public async Task A_memory_or_summary_event_that_does_not_match_the_contract_is_a_protocol_failure_that_does_not_echo_the_data(string name, string data)
+    {
+        var handler = Serving(Whole(Meta, Frame(name, data)));
+
+        var failure = await Should.ThrowAsync<AiChatProtocolException>(() => ReadAllAsync(Client(handler)));
+
+        failure.Message.ShouldNotContain(data);
     }
 
     // --- failures before the first event --------------------------------------------------------------------------------------
