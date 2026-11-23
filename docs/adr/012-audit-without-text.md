@@ -17,7 +17,7 @@ as it is kept (M1 and M2 already keep file names and e-mail addresses out of aud
    `LatencyMs`, `GuardrailFlags` (all nullable, so the M1 and M2 rows are unchanged). `ToolCallsJson` comes with the tools in M6.
 2. **Chat audit rows hold ids, counts, flags and timings only**: the cited document ids, token counts, the model and template
    version, latency, the guardrail flags and the outcome. The question and the answer stay in `ChatMessages`, which only the chat's
-   owner can read. The full, masked text in audit is added with PII masking in M5.
+   owner can read. The full, masked text in audit is added with PII masking in M5. *(Revised by ADR-018, M5: the audit stays text-free, because the masker finds only four kinds of data; PII reaches the audit only as flags.)*
 3. **Events audited** (`AuditActions`): an answered turn, a turn answered with the fixed "not found" message, a refused or blocked
    answer, `permission_leak_blocked`, an upstream failure, and an aborted turn.
 4. **Retention** is `Audit:RetentionDays` (default 0 = keep for ever, never negative). A purge in the existing background-job host

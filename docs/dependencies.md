@@ -147,6 +147,33 @@ permissive HPND-style licence).
 | markdown-it-py | 4.3.0 | MIT | dev (pinned in the dev group in M3: the output filter's tests ask a CommonMark parser whether the filtered text still renders a link or image; it was already locked as a transitive of the `embeddings` extra) |
 | mdurl | 0.1.2 | MIT | dev (via markdown-it-py) |
 
+**M5 additions (PII detection, ADR-018).** Licences read from the installed packages' metadata (`importlib.metadata`, License-Expression, else the
+`License` field or Trove classifier) on 2026-11-23, after `uv lock` added 19 packages and `uv sync` installed them. None is GPL or AGPL. `presidio-analyzer` is
+imported by `app/adapters/pii/presidio_detector.py` only, and only with a blank spaCy pipeline: no spaCy model is downloaded, no `presidio-anonymizer`.
+The detector was checked against the installed 2.2.366 sources (`SpacyNlpEngine`, `EmailRecognizer`, `PhoneRecognizer`, `InAadhaarRecognizer`, `InPanRecognizer`).
+
+| Package | Version | Licence | Scope |
+|---|---|---|---|
+| presidio-analyzer | 2.2.366 (pinned) | MIT | runtime (PII detector); direct |
+| spacy | 3.8.18 | MIT | runtime (via presidio-analyzer; `spacy.blank("en")` only) |
+| thinc / blis | 8.3.14 / 1.3.4 | MIT / BSD | runtime (via spacy) |
+| cymem / preshed / murmurhash | 2.0.16 / 3.0.13 / 1.0.16 | MIT | runtime (via spacy) |
+| srsly / catalogue / confection | 2.5.6 / 2.0.10 / 1.3.4 | MIT | runtime (via spacy) |
+| wasabi / spacy-legacy / spacy-loggers / weasel | 1.1.3 / 3.0.12 / 1.0.5 / 1.0.1 | MIT | runtime (via spacy) |
+| cloudpathlib | 0.26.0 | MIT | runtime (via weasel) |
+| smart-open | 10.0.0 | MIT | runtime (via weasel) |
+| wrapt | 2.5.2 | BSD-2-Clause | runtime (via smart-open) |
+| phonenumbers | 9.0.44 | Apache-2.0 | runtime (via presidio-analyzer) |
+| tldextract | 5.4.0 | BSD-3-Clause | runtime (via presidio-analyzer; used offline: `suffix_list_urls=()`, no cache directory) |
+| requests-file | 3.0.1 | Apache-2.0 | runtime (via tldextract) |
+
+Already locked (embeddings extra, see above) and now also needed by the runtime: `typer`, `rich`, `shellingham`, `tqdm`, `regex`, `pyyaml`, `setuptools`.
+`numpy` moved from 2.5.4 to 2.4.6 in `uv.lock`. **Reason: `presidio-analyzer` 2.2.366 declares `numpy>=1.19.0,<2.5.0`** (found by reading the installed package metadata; spaCy, thinc and blis allow numpy below 3). `uv lock --upgrade-package numpy` cannot move it. The `embeddings` extra is unaffected: numpy is the only package whose version changed in `uv.lock`, the torch, `sentence-transformers`, scipy and scikit-learn pins are the same, and `uv lock` found one resolution that satisfies all of them. Revisit when a Presidio release lifts the cap.
+
+Installed size added to the venv: about 156 MiB on Windows (spacy 91 MiB, phonenumbers 23 MiB, blis 22 MiB, thinc 11 MiB, srsly 4 MiB, presidio-analyzer 2 MiB,
+the rest under 1 MiB each; measured with `du` on the Windows `.venv`, bytecode included). The effect on the Linux Docker image is **not measured** (the
+image was not built in this session); measure it after the first M5 build and record it here.
+
 .NET: M3 added no NuGet package (SSE is read with `System.Net.ServerSentEvents`, part of the .NET 10 shared framework).
 
 Follow-up: Starlette warns that `TestClient` with `httpx` is deprecated in favour of `httpx2`. Its licence was checked on 2026-11-12
