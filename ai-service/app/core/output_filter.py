@@ -114,7 +114,12 @@ def _advance_line(spaces: int | None, text: str) -> int | None:
 
 
 class OutputFilter:
-    def __init__(self, *, canary: str, valid_citations: Collection[int]) -> None:
+    def __init__(
+        self, *, canary: str, valid_citations: Collection[int], require_citation: bool = True
+    ) -> None:
+        # `require_citation=False` is for fixed replies that have no documents to cite (identity,
+        # help, a refusal): everything else the filter does stays.
+        self._require_citation = require_citation
         self._canary = canary
         self._canary_lower = _ascii_lower(canary)
         self._valid = frozenset(valid_citations)
@@ -183,7 +188,7 @@ class OutputFilter:
             self._leaked = True
             self._verdict = Verdict.CANARY_LEAKED
             return ""
-        if self._cited or is_not_found_answer(self.output):
+        if self._cited or not self._require_citation or is_not_found_answer(self.output):
             self._verdict = Verdict.OK
             return tail
         self._verdict = Verdict.NO_CITATION

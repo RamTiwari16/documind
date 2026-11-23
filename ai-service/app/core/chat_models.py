@@ -6,6 +6,9 @@ folder list (at most 500), the history (at most 20 messages, of which 6 are used
 strings. `allowedFolderIds` has no default on purpose: a request without it is rejected, so a
 missing list can never mean "every folder".
 
+M5 adds `folders` (the readable folders' names, used only to resolve a folder hint) and the events
+`memory` and `summary` (for the .NET API; never forwarded to the browser).
+
 Events are plain dataclasses with a `payload()` in the camel-case wire form. `format_sse` writes
 one event as `event: <name>`, one line of JSON in `data:` and a blank line.
 """
@@ -58,7 +61,7 @@ class HistoryMessage(_Wire):
 
 
 class History(_Wire):
-    # Always null in M3 (the summary arrives with M5): accepted so the contract does not change.
+    # The summary of the messages older than `messages` (M5); null until a chat has one.
     summary: str | None = Field(default=None, max_length=4_000)
     messages: Annotated[list[HistoryMessage], BeforeValidator(_empty_list_if_none)] = Field(
         default_factory=list, max_length=MAX_HISTORY_MESSAGES
@@ -70,12 +73,23 @@ class Memory(_Wire):
     text: str = Field(max_length=500)
 
 
+class FolderInfo(_Wire):
+    """A readable folder's id and name. Names are only a lookup table for a folder hint
+    (`core/intent.resolve_folder_hint`); `allowedFolderIds` stays the only authority."""
+
+    id: UUID
+    name: str = Field(max_length=200)
+
+
 class ChatRequest(_Wire):
     chat_id: UUID
     correlation_id: str | None = Field(default=None, max_length=128)
     question: str
     user: ChatUser
     allowed_folder_ids: list[UUID] = Field(max_length=MAX_FOLDERS)
+    folders: Annotated[list[FolderInfo], BeforeValidator(_empty_list_if_none)] = Field(
+        default_factory=list, max_length=MAX_FOLDERS
+    )
     allowed_tools: Annotated[list[str], BeforeValidator(_empty_list_if_none)] = Field(
         default_factory=list, max_length=50
     )
@@ -148,6 +162,32 @@ class DoneEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryEvent:
+    """ "Save this as a memory for the caller" (M5). Read by the .NET API, never sent on to the
+    browser. At most one per turn, before `done`."""
+
+    name: ClassVar[str] = "memory"
+    text: str
+
+    def payload(self) -> dict[str, Any]:
+        return {"text": self.text}
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryEvent:
+    """The new history summary (M5): it covers the first `covers_messages` of the history messages
+    the request carried. Read by the .NET API, never sent on to the browser. At most one per turn,
+    before `done`."""
+
+    name: ClassVar[str] = "summary"
+    text: str
+    covers_messages: int
+
+    def payload(self) -> dict[str, Any]:
+        return {"text": self.text, "coversMessages": self.covers_messages}
+
+
+@dataclass(frozen=True, slots=True)
 class ErrorEvent:
     name: ClassVar[str] = "error"
     code: str
@@ -157,7 +197,9 @@ class ErrorEvent:
         return {"code": self.code, "message": self.message}
 
 
-ChatEvent = MetaEvent | TokenEvent | CitationsEvent | DoneEvent | ErrorEvent
+ChatEvent = (
+    MetaEvent | TokenEvent | CitationsEvent | MemoryEvent | SummaryEvent | DoneEvent | ErrorEvent
+)
 
 # JSON allows U+2028 and U+2029 inside strings, but some SSE and JavaScript consumers treat them
 # as line breaks: they are written escaped so `data:` is always exactly one line.

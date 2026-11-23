@@ -7,8 +7,9 @@ with a JSON `{"error": "..."}` body; a failure after streaming began is a final 
 `error` property while the status stays 200 (docs.ollama.com/api/errors). Both become the typed
 errors of `base.py`; the server's message is never passed on (it can echo the prompt).
 
-One local model serves both tasks, and `num_ctx` is always sent: without it Ollama silently drops
-the *oldest* tokens of an over-long prompt, which is the system prompt.
+One local model serves every task. A request with a `response_schema` sends it as the `format`
+field (structured output). `num_ctx` is always sent: without it Ollama silently drops the *oldest*
+tokens of an over-long prompt, which is the system prompt.
 """
 
 import json
@@ -84,7 +85,7 @@ class OllamaClient:
         if request.system:
             messages.append({"role": "system", "content": request.system})
         messages.extend({"role": m.role, "content": m.content} for m in request.messages)
-        return {
+        payload: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "stream": True,
@@ -94,6 +95,9 @@ class OllamaClient:
                 "num_ctx": self._num_ctx,
             },
         }
+        if request.response_schema is not None:
+            payload["format"] = request.response_schema  # Ollama's structured output: a JSON schema
+        return payload
 
 
 def _error_for_status(status: int) -> Exception:

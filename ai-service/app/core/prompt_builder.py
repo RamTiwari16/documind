@@ -1,7 +1,7 @@
 """Renders the versioned prompt templates (spec components 1 and 7, docs/plan/M3.md decision 5).
 
-Templates live in `app/prompts/` and carry their version in the file name (`system.v1.j2`); the
-version string stored with every message is the file stem (`system.v1`). Jinja2 runs with
+Templates live in `app/prompts/` and carry their version in the file name (`system.v2.j2`); the
+version string stored with every message is the file stem (`system.v2`). Jinja2 runs with
 `StrictUndefined`, so a variable a template needs but the code forgot raises instead of rendering
 an empty string. Autoescape is off on purpose: the output is a prompt, not HTML, and escaping would
 only add noise for the model. What is untrusted is neutralised *before* it reaches a template
@@ -18,18 +18,22 @@ control.
 import secrets
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from app.core.chat_models import ChatUser, HistoryMessage
 from app.core.neutralize import neutralize_text, single_line
 from app.core.retrieval import RetrievedChunk
+from app.core.text import cap_utf16
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
-SYSTEM_TEMPLATE = "system.v1.j2"
-QA_TEMPLATE = "qa.v1.j2"
-REWRITE_TEMPLATE = "rewrite.v1.j2"
+SYSTEM_TEMPLATE = "system.v2.j2"
+QA_TEMPLATE = "qa.v2.j2"
+REWRITE_TEMPLATE = "rewrite.v2.j2"
+SUMMARIZE_TEMPLATE = "summarize.v1.j2"
+INTENT_TEMPLATE = "intent.v1.j2"
+HISTORY_SUMMARY_TEMPLATE = "history_summary.v1.j2"
 
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi"}
 NO_DEPARTMENT = "no department"
@@ -38,6 +42,13 @@ MAX_NAME_CHARS = 80
 MAX_MEMORY_CHARS = 200
 MAX_FILE_NAME_CHARS = 120
 MAX_REWRITE_MESSAGE_CHARS = 600
+MAX_SUMMARY_MESSAGE_CHARS = 1_000  # one message as the history summary prompt shows it
+MAX_SUMMARY_CHARS = 4_000  # the history summary (the .NET API ignores anything longer)
+MAX_INTENT_QUESTION_CHARS = 2_000
+MAX_FOLDER_NAME_CHARS = 80  # a folder name in the answer prompt
+MAX_INTENT_CONTEXT_CHARS = 300  # one earlier message as the classifier sees it
+
+QaMode = Literal["answer", "lookup"]
 
 
 def new_canary() -> str:
@@ -49,6 +60,13 @@ def new_canary() -> str:
 def template_version(template_name: str) -> str:
     """`system.v1.j2` -> `system.v1`."""
     return Path(template_name).stem
+
+
+def prepare_summary(summary: str) -> str:
+    """A history summary as it goes into a prompt: hidden characters gone, every angle bracket
+    defused (it cannot forge or close a tag), at most `MAX_SUMMARY_CHARS`. The summary was written
+    by a model from a conversation, so it is untrusted text like a document chunk."""
+    return cap_utf16(neutralize_text(summary).strip(), MAX_SUMMARY_CHARS).rstrip()
 
 
 def memories_as_preferences(memories: Sequence[str]) -> str:
@@ -101,21 +119,63 @@ class PromptBuilder:
             ),
         )
 
-    def render_qa(self, *, chunks: Sequence[RetrievedChunk], question: str) -> str:
+    def render_qa(
+        self,
+        *,
+        chunks: Sequence[RetrievedChunk],
+        question: str,
+        summary: str = "",
+        mode: QaMode = "answer",
+        folder: str = "",
+    ) -> str:
+        """The user message of a document turn: the fenced summary of the older chat (if any), the
+        documents, the folder the user named (only when a folder hint narrowed the search), the
+        instruction (`answer`, or `lookup` for "which file has ...") and the question. `folder`
+        comes from the readable folder list, never from the user's text; it is cleaned here."""
         return self.render(
             QA_TEMPLATE,
-            chunks=[
-                {
-                    "n": chunk.n,
-                    "file_name": single_line(chunk.file_name, MAX_FILE_NAME_CHARS).replace(
-                        '"', "'"
-                    ),
-                    "page": chunk.page,
-                    "text": neutralize_text(chunk.text).strip(),
-                }
-                for chunk in chunks
-            ],
+            chunks=_chunks_for_template(chunks),
             question=neutralize_text(question).strip(),
+            summary=prepare_summary(summary),
+            mode=mode,
+            folder=single_line(folder, MAX_FOLDER_NAME_CHARS).replace('"', "'"),
+        )
+
+    def render_summarize(self, *, chunks: Sequence[RetrievedChunk], question: str) -> str:
+        return self.render(
+            SUMMARIZE_TEMPLATE,
+            chunks=_chunks_for_template(chunks),
+            question=neutralize_text(question).strip(),
+        )
+
+    def render_intent(self, *, question: str, recent: Sequence[HistoryMessage] = ()) -> str:
+        """The classifier prompt: the question, and (as fenced context) the last messages of the
+        chat, each cut to `MAX_INTENT_CONTEXT_CHARS`, on one line, with tags defused."""
+        return self.render(
+            INTENT_TEMPLATE,
+            question=neutralize_text(question).strip()[:MAX_INTENT_QUESTION_CHARS],
+            recent=[
+                {
+                    "label": "User" if message.role == "user" else "Assistant",
+                    "content": single_line(message.content, MAX_INTENT_CONTEXT_CHARS),
+                }
+                for message in recent
+            ],
+        )
+
+    def render_history_summary(
+        self, *, previous: str | None, messages: Sequence[HistoryMessage]
+    ) -> str:
+        return self.render(
+            HISTORY_SUMMARY_TEMPLATE,
+            previous=prepare_summary(previous or ""),
+            messages=[
+                {
+                    "label": "User" if message.role == "user" else "Assistant",
+                    "content": single_line(message.content, MAX_SUMMARY_MESSAGE_CHARS),
+                }
+                for message in messages
+            ],
         )
 
     def render_rewrite(self, *, history: Sequence[HistoryMessage], question: str) -> str:
@@ -130,3 +190,15 @@ class PromptBuilder:
             ],
             question=neutralize_text(question).strip(),
         )
+
+
+def _chunks_for_template(chunks: Sequence[RetrievedChunk]) -> list[dict[str, Any]]:
+    return [
+        {
+            "n": chunk.n,
+            "file_name": single_line(chunk.file_name, MAX_FILE_NAME_CHARS).replace('"', "'"),
+            "page": chunk.page,
+            "text": neutralize_text(chunk.text).strip(),
+        }
+        for chunk in chunks
+    ]

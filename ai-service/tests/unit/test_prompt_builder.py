@@ -1,4 +1,8 @@
-"""Versioned prompt templates (C1): rules, user info and a canary; strict variables; versions."""
+"""Versioned prompt templates (C1): rules, user info and a canary; strict variables; versions.
+
+M5 (plan decision 11): `system.v2`, `qa.v2` and `rewrite.v2` replace the v1 files; `intent.v1`,
+`summarize.v1` and `history_summary.v1` are new. The content of the new ones is tested in
+`test_prompt_builder_m5.py`."""
 
 import re
 import uuid
@@ -121,19 +125,23 @@ def test_every_template_renders_with_sample_data() -> None:
 
 def test_every_template_file_is_covered_by_a_render_test() -> None:
     # A new template must come with a render test above: this fails until someone adds one.
+    # The v1 files of the replaced templates are gone (git keeps them).
     assert sorted(path.name for path in PROMPTS_DIR.glob("*.j2")) == [
-        "qa.v1.j2",
-        "rewrite.v1.j2",
-        "system.v1.j2",
+        "history_summary.v1.j2",
+        "intent.v1.j2",
+        "qa.v2.j2",
+        "rewrite.v2.j2",
+        "summarize.v1.j2",
+        "system.v2.j2",
     ]
 
 
 @pytest.mark.parametrize(
     ("template", "context"),
     [
-        ("system.v1.j2", {"canary": CANARY, "user": {}, "memories_as_preferences": ""}),
-        ("qa.v1.j2", {"chunks": []}),
-        ("rewrite.v1.j2", {"history": []}),
+        ("system.v2.j2", {"canary": CANARY, "user": {}, "memories_as_preferences": ""}),
+        ("qa.v2.j2", {"chunks": []}),
+        ("rewrite.v2.j2", {"history": []}),
     ],
 )
 def test_a_missing_variable_raises_instead_of_rendering_nothing(
@@ -146,7 +154,7 @@ def test_a_missing_variable_raises_instead_of_rendering_nothing(
 def test_a_missing_attribute_of_a_variable_raises_too() -> None:
     with pytest.raises(UndefinedError):
         PromptBuilder().render(
-            "system.v1.j2",
+            "system.v2.j2",
             fallback_message="x",
             canary="y",
             user={"name": "A"},  # no role, department or language
@@ -157,10 +165,10 @@ def test_a_missing_attribute_of_a_variable_raises_too() -> None:
 def test_the_template_version_is_the_file_stem() -> None:
     builder = PromptBuilder()
 
-    assert template_version("system.v1.j2") == "system.v1"
-    assert builder.system_version == "system.v1"
-    assert template_version("qa.v1.j2") == "qa.v1"
-    assert template_version("rewrite.v1.j2") == "rewrite.v1"
+    assert template_version("system.v2.j2") == "system.v2"
+    assert builder.system_version == "system.v2"
+    assert template_version("qa.v2.j2") == "qa.v2"
+    assert template_version("rewrite.v2.j2") == "rewrite.v2"
     assert (PROMPTS_DIR / f"{builder.system_version}.j2").is_file()
 
 
@@ -214,7 +222,7 @@ def test_the_rewrite_prompt_lists_the_conversation_and_the_follow_up() -> None:
     assert "User: What is the leave policy?" in prompt
     assert "Assistant: Twenty days [1]." in prompt
     assert "Follow-up question: What about page 5?" in prompt
-    assert prompt.rstrip().endswith("Standalone question:")
+    assert "JSON" in prompt  # rewrite.v2 asks for {"question": ...}
 
 
 def test_a_history_message_cannot_add_lines_or_tags_to_the_rewrite_prompt() -> None:
