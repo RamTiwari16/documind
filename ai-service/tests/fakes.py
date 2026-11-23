@@ -1,12 +1,17 @@
-"""Test doubles for the ingestion tests (the adapters' own fakes live in `app/adapters`)."""
+"""Test doubles for the ingestion and chat tests (adapter fakes live in `app/adapters`)."""
 
+import re
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from app.adapters.embeddings.fake import FakeEmbedder
 from app.adapters.vectorstore.base import ChunkPoint
 from app.adapters.vectorstore.in_memory import InMemoryVectorStore
 from app.core.chunking import PageText
 from app.core.messages import DocumentFailed, DocumentIngested
+
+if TYPE_CHECKING:
+    from app.adapters.pii.base import PiiSpan
 
 
 class RecordingPublisher:
@@ -52,3 +57,38 @@ class FailingStore(InMemoryVectorStore):
 
     async def upsert(self, points: Sequence[ChunkPoint]) -> None:
         raise self.error
+
+
+class RegexPiiDetector:
+    """A trivial `PiiDetector` for the chat tests, so they do not depend on Presidio (M5).
+
+    Finds three things only: an e-mail address (`EMAIL`), twelve digits with optional single
+    spaces (`AADHAAR`, no checksum) and a PAN shape, five capitals, four digits, one capital
+    (`PAN`). Spans are sorted by position and never overlap. The import of `PiiSpan` is lazy so
+    that the ingestion tests, which also import this module, do not need the PII port.
+    """
+
+    _PATTERNS = (
+        ("EMAIL", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+        ("AADHAAR", re.compile(r"(?<!\d)(?:\d ?){11}\d(?!\d)")),
+        ("PAN", re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")),
+    )
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def find(self, text: str) -> "list[PiiSpan]":
+        from app.adapters.pii.base import PiiSpan
+
+        self.calls += 1
+        found = [
+            PiiSpan(entity, match.start(), match.end())  # type: ignore[arg-type]
+            for entity, pattern in self._PATTERNS
+            for match in pattern.finditer(text)
+        ]
+        found.sort(key=lambda span: (span.start, -span.end))
+        spans: list[PiiSpan] = []
+        for span in found:
+            if not spans or span.start >= spans[-1].end:
+                spans.append(span)
+        return spans

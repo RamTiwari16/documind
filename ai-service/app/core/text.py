@@ -14,3 +14,21 @@ def scrub_surrogates(text: str) -> str:
     it. A valid pair never reaches here as two separate characters, so only real strays are changed.
     """
     return _LONE_SURROGATE.sub("�", text)
+
+
+def utf16_length(text: str) -> int:
+    """The length of `text` in UTF-16 code units, which is what .NET's `string.Length` counts: a
+    character outside the Basic Multilingual Plane (an emoji) is two units, one code point."""
+    return len(text) + sum(1 for character in text if ord(character) > 0xFFFF)
+
+
+def cap_utf16(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` UTF-16 code units, never in the middle of a pair."""
+    if utf16_length(text) <= limit:
+        return text
+    used = 0
+    for index, character in enumerate(text):
+        used += 2 if ord(character) > 0xFFFF else 1
+        if used > limit:
+            return text[:index]
+    return text
