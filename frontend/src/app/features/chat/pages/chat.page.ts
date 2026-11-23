@@ -258,6 +258,11 @@ import { MessageListComponent } from '../ui/message-list.component';
         0 1px 2px rgb(0 0 0 / 0.07),
         0 12px 28px -16px rgb(0 0 0 / 0.38);
     }
+    .memory-tip {
+      margin-block: 1rem 0;
+      font-size: 0.78rem;
+      line-height: 1.5;
+    }
     .tip .num {
       display: block;
       margin-bottom: 0.5rem;
@@ -433,6 +438,10 @@ import { MessageListComponent } from '../ui/message-list.component';
                   Enter sends your question. Shift+Enter starts a new line.
                 </div>
               </div>
+              <p class="memory-tip muted">
+                Want the assistant to keep something in mind? Say “Remember that I prefer short
+                answers”. What it remembers is listed under Settings, where you can delete it.
+              </p>
             </div>
           }
         </div>

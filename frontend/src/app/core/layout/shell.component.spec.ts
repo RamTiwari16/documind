@@ -319,6 +319,26 @@ describe('ShellComponent', () => {
       expect(root.querySelectorAll('nav .pill')).toHaveLength(1);
     });
 
+    it('slides the pill to the Settings tab, the third, and back (M5 A3)', async () => {
+      placeTabs();
+      const { fixture, root } = await render('Viewer');
+      const router = TestBed.inject(Router);
+
+      await router.navigateByUrl('/folders');
+      await settle(fixture);
+      expect(pill(root)?.style.transform).toBe('translate(100px, 0px)');
+
+      await router.navigateByUrl('/settings');
+      await settle(fixture);
+      expect(pill(root)?.style.transform).toBe('translate(200px, 0px)');
+      expect(pill(root)?.style.width).toBe('80px');
+      expect(root.querySelectorAll('nav .pill')).toHaveLength(1);
+
+      await router.navigateByUrl('/chat');
+      await settle(fixture);
+      expect(pill(root)?.style.transform).toBe('translate(0px, 0px)');
+    });
+
     it('lets go of the pill on a page that is not a tab, and the next tab gets it back in place', async () => {
       placeTabs();
       const { fixture, root } = await render('Viewer');
@@ -384,20 +404,56 @@ describe('ShellComponent', () => {
     });
   });
 
-  it('offers an Admin the admin pages', async () => {
+  it('offers an Admin the admin pages, after Settings', async () => {
     const { root } = await render('Admin');
 
-    expect(navLabels(root)).toEqual(['Chat', 'Folders', 'Users', 'Permissions', 'Audit']);
+    expect(navLabels(root)).toEqual([
+      'Chat',
+      'Folders',
+      'Settings',
+      'Users',
+      'Permissions',
+      'Audit',
+    ]);
   });
 
   it.each<Role>(['Viewer', 'Manager'])(
-    'does not offer a %s the admin pages (the server and the route guard refuse them anyway)',
+    'does not offer a %s the admin pages (the server and the route guard refuse them anyway), only Settings after Folders',
     async (role) => {
       const { root } = await render(role);
 
-      expect(navLabels(root)).toEqual(['Chat', 'Folders']);
+      expect(navLabels(root)).toEqual(['Chat', 'Folders', 'Settings']);
     },
   );
+
+  describe('the Settings tab (M5 A3)', () => {
+    const settingsLink = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll('nav a')).find((a) => a.textContent?.trim() === 'Settings');
+
+    it.each<Role>(['Viewer', 'Manager', 'Admin'])(
+      'is offered to a %s, as a link to /settings',
+      async (role) => {
+        const { root } = await render(role);
+
+        expect(settingsLink(root)?.getAttribute('href')).toBe('/settings');
+      },
+    );
+
+    it('is marked as the page you are on, for sight and for screen readers, and then Folders is not', async () => {
+      const { fixture, root } = await render('Viewer');
+
+      await TestBed.inject(Router).navigateByUrl('/settings');
+      fixture.detectChanges();
+
+      expect(settingsLink(root)?.classList.contains('active')).toBe(true);
+      expect(settingsLink(root)?.getAttribute('aria-current')).toBe('page');
+      const folders = Array.from(root.querySelectorAll('nav a')).find(
+        (a) => a.textContent?.trim() === 'Folders',
+      );
+      expect(folders?.classList.contains('active')).toBe(false);
+      expect(folders?.getAttribute('aria-current')).toBeNull();
+    });
+  });
 
   it('signs out on the server, forgets the user and shows the login page', async () => {
     const { fixture, root } = await render('Viewer');
