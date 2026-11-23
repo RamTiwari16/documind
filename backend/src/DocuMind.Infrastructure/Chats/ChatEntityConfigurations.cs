@@ -12,7 +12,10 @@ internal sealed class ChatConfiguration : IEntityTypeConfiguration<Chat>
         builder.HasKey(c => c.Id);
 
         builder.Property(c => c.Title).HasMaxLength(Chat.MaxTitleLength).IsRequired();
-        builder.Property(c => c.HistorySummary); // nvarchar(max): filled from M5 on
+        builder.Property(c => c.HistorySummary); // nvarchar(max), at most Chat.MaxSummaryLength characters (the domain enforces it)
+
+        // How many of the oldest messages the summary covers. Chats made before M5 start at 0: nothing summarised.
+        builder.Property(c => c.SummarizedMessageCount).HasDefaultValue(0).IsRequired();
 
         // "My chats, most recently active first": one seek per user.
         builder.HasIndex(c => new { c.UserId, c.UpdatedAt });

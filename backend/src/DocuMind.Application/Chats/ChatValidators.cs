@@ -86,5 +86,13 @@ public sealed class CompleteChatTurnCommandValidator : AbstractValidator<Complet
         RuleFor(c => c.AnswerText).MaximumLength(ChatLimits.MaxAnswerLength);
         RuleFor(c => c.Citations).NotNull().Must(citations => citations is null || citations.Count <= ChatLimits.MaxCitations);
         RuleFor(c => c.GuardrailFlags).NotNull();
+
+        // The AI service's wishes are bounded here as well (null means "none"). A memory may be longer than a memory can be (the memory
+        // rules flag it as not saved); what is refused outright is text no reader of the stream would pass on.
+        RuleFor(c => c.MemoryText).MaximumLength(ChatLimits.MaxMemoryEventLength);
+        RuleFor(c => c.Summary).MaximumLength(Chat.MaxSummaryLength);
+        RuleFor(c => c.SummaryCoversMessages).GreaterThanOrEqualTo(0);
+        RuleFor(c => c.SummaryBase).GreaterThanOrEqualTo(0).When(c => c.SummaryBase is not null);
+        RuleFor(c => c.SkippedMessages).GreaterThanOrEqualTo(0);
     }
 }

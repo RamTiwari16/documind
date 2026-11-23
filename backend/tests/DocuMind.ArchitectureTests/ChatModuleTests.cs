@@ -19,7 +19,7 @@ public class ChatModuleTests
     private static readonly Assembly InfrastructureAssembly = typeof(InfrastructureAssemblyMarker).Assembly;
     private static readonly Assembly ApiAssembly = typeof(Program).Assembly;
 
-    private static readonly string[] OtherModuleRoots = ["Identity", "Folders", "Documents", "Memory", "Audit"];
+    private static readonly string[] OtherModuleRoots = ["Identity", "Folders", "Documents", "Memory", "Memories", "Audit"];
 
     [Theory]
     [InlineData("DocuMind.Domain")]

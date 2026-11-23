@@ -1,7 +1,7 @@
 Rewrite the follow-up question below so that it can be understood without the conversation.
 Use the conversation only to resolve references such as "it", "that" or "page 5".
 Keep the language of the follow-up question. Do not answer it and do not add information.
-Reply with the rewritten question only.
+Reply with JSON only, in this shape: {"question": "<the rewritten question>"}
 
 <conversation>
 {% for message in history %}
@@ -10,5 +10,3 @@ Reply with the rewritten question only.
 </conversation>
 
 Follow-up question: {{ question }}
-
-Standalone question:

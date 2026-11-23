@@ -43,7 +43,7 @@ public sealed class OpenApiContractTests(OpenApiEnabledFactory enabled, NoDataba
     {
         var client = enabled.NewClient();
 
-        foreach (var path in new[] { "/api/me", "/api/folders", "/api/admin/users", "/api/admin/audit", "/api/chats" })
+        foreach (var path in new[] { "/api/me", "/api/folders", "/api/admin/users", "/api/admin/audit", "/api/chats", "/api/me/memories" })
         {
             using var response = await client.GetAsync(path);
             response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, path);
@@ -106,6 +106,30 @@ public sealed class OpenApiContractTests(OpenApiEnabledFactory enabled, NoDataba
         }
 
         problems.ShouldBeEmpty(string.Join(Environment.NewLine, problems));
+    }
+
+    [Fact]
+    public async Task The_memory_endpoints_are_in_the_contract_with_their_operation_ids_and_need_a_token_and_there_is_no_post()
+    {
+        var document = JsonNode.Parse(await LiveDocumentAsync())!;
+        var paths = document["paths"]!.AsObject();
+
+        var list = paths["/api/me/memories"]!["get"]!;
+        list["operationId"]!.GetValue<string>().ShouldBe("ListMyMemories");
+        list["security"].ShouldBeOfType<JsonArray>().Count.ShouldBeGreaterThan(0);
+        var schema = list["responses"]!["200"]!["content"]!["application/json"]!["schema"]!;
+        schema["type"]!.GetValue<string>().ShouldBe("array");
+        schema["items"]!["$ref"]!.GetValue<string>().ShouldEndWith("/MemoryItem");
+        document["components"]!["schemas"]!["MemoryItem"]!["properties"]!.AsObject().Select(p => p.Key)
+            .ShouldBe(["id", "text", "createdAt"], ignoreOrder: true);
+
+        var delete = paths["/api/me/memories/{id}"]!["delete"]!;
+        delete["operationId"]!.GetValue<string>().ShouldBe("DeleteMyMemory");
+        delete["security"].ShouldBeOfType<JsonArray>().Count.ShouldBeGreaterThan(0);
+        delete["responses"]!.AsObject().ContainsKey("204").ShouldBeTrue();
+
+        // Memories are created only by the chat: the contract has no way to create one.
+        paths["/api/me/memories"]!.AsObject().ContainsKey("post").ShouldBeFalse();
     }
 
     [Fact]

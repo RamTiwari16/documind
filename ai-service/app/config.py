@@ -18,7 +18,8 @@ EMBED_AND_SEARCH_ALLOWANCE_SECONDS = 5.0  # embedding the question and one Qdran
 # The .NET relay gives up on a silent AI service after this long (`AiService:StreamIdleTimeout`,
 # ADR-010).
 STREAM_IDLE_LIMIT_SECONDS = 240.0
-# A local model that has to load first is slow to answer: its rewrite gets at least this long.
+# A local model that has to load first is slow to answer: its small-model steps (classifier,
+# rewrite, summary) get at least this long.
 OLLAMA_REWRITE_MIN_SECONDS = 30.0
 
 
@@ -39,7 +40,9 @@ class Settings(BaseSettings):
     # --- Models (spec 3: names come from configuration only; there is no default in the code) ---
     # With a Gemini key set, both names are required: the service refuses to start without them.
     llm_model_main: str | None = Field(default=None, min_length=1)  # the answer
-    llm_model_small: str | None = Field(default=None, min_length=1)  # the follow-up rewrite
+    # The small model does the cheap internal steps: the intent classifier, the follow-up rewrite
+    # and the history summary.
+    llm_model_small: str | None = Field(default=None, min_length=1)
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     # Thinking tokens count against the answer budget on models that think; unset = the model's own
     # default, 0 = off where the model allows it, -1 = automatic.
@@ -50,8 +53,10 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=2, ge=0, le=2)
     llm_backoff_base_seconds: float = Field(default=1.0, ge=0.0)
     llm_backoff_cap_seconds: float = Field(default=8.0, ge=0.0)
-    # The follow-up rewrite is optional, so it gets one quick attempt on the primary model only (no
-    # retries, no Ollama): a slow rewrite must not eat the time the answer needs.
+    # The small-model steps (intent, follow-up rewrite, history summary) are optional, so each gets
+    # ONE deadline of this length on the primary model only (no Ollama). Inside it a transient error
+    # is retried once and an unusable JSON reply is asked for once more (up to three calls, never
+    # more time): a slow one must not eat the time the answer needs.
     llm_rewrite_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
 
     # Ollama: the offline model and the fallback when Gemini fails. No model = no fallback.
@@ -76,6 +81,19 @@ class Settings(BaseSettings):
     # gives deterministic vectors for tests and trying the service: never real documents.
     embedding_backend: Literal["e5", "fake"] = "e5"
     embedding_model: str = "intfloat/multilingual-e5-small"
+
+    # --- Smart turn (M5) ---
+    # The classifier's label is trusted only at or above this confidence; below it the question is
+    # treated as a question about the documents.
+    intent_min_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    # A "summarise ..." request reads this many chunks (a question reads RETRIEVAL_TOP_K).
+    summary_top_k: int = Field(default=10, ge=1, le=50)
+    # The older part of a chat is summarised once more than this many messages are not covered by
+    # the summary yet. The .NET API sends at most 20 messages, so a higher value never triggers.
+    summary_trigger_messages: int = Field(default=12, ge=1, le=20)
+    # Aadhaar, PAN, e-mail and phone numbers in an answer become placeholders (ADR-018). Log lines
+    # are always masked: this switch is for answers only.
+    pii_mask_answers: bool = True
 
     # --- Token budget (spec component 11), in estimated tokens ---
     budget_system_tokens: int = Field(default=800, ge=100)
@@ -125,8 +143,9 @@ class Settings(BaseSettings):
 
     @property
     def rewrite_timeout_seconds(self) -> float:
-        """The rewrite's time limit: `LLM_REWRITE_TIMEOUT_SECONDS`, but not under 30 s when the
-        rewrite runs on Ollama (no Gemini key), whose first call may have to load the model."""
+        """The time limit of each small-model step (classifier, rewrite, history summary):
+        `LLM_REWRITE_TIMEOUT_SECONDS`, but not under 30 s when they run on Ollama (no Gemini key),
+        whose first call may have to load the model."""
         has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
         if has_gemini or not self.ollama_model:
             return self.llm_rewrite_timeout_seconds
@@ -135,9 +154,10 @@ class Settings(BaseSettings):
     @property
     def worst_case_first_token_seconds(self) -> float:
         """The longest the service can stay silent before its first SSE event (`meta`), when every
-        model call takes as long as it is allowed to: the rewrite, the embedding and search
-        (allowance), then the answer on the primary model (attempts, backoff) and on the fallback.
-        The .NET relay's idle timeout must be longer than this (ADR-010)."""
+        model call takes as long as it is allowed to: the intent classifier and the rewrite (one
+        quick attempt each), the embedding and search (allowance), then the answer on the primary
+        model (attempts, backoff) and on the fallback. The .NET relay's idle timeout must be longer
+        than this (ADR-010)."""
         has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
         primary_timeout = self.llm_timeout_seconds if has_gemini else self.ollama_timeout_seconds
         attempts = 1 + self.llm_max_retries if (has_gemini or self.ollama_model) else 0
@@ -146,9 +166,10 @@ class Settings(BaseSettings):
             for attempt in range(max(0, attempts - 1))
         )
         fallback = self.ollama_timeout_seconds if has_gemini and self.ollama_model else 0.0
-        rewrite = self.rewrite_timeout_seconds
+        # The classifier runs first and then the rewrite; both have the small-model time limit.
+        small_model_calls = 2 * self.rewrite_timeout_seconds
         return (
-            rewrite
+            small_model_calls
             + EMBED_AND_SEARCH_ALLOWANCE_SECONDS
             + attempts * primary_timeout
             + backoff

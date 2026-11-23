@@ -217,6 +217,13 @@ interface PillBox {
           (isActiveChange)="refreshPill()"
           >Folders</a
         >
+        <a
+          routerLink="/settings"
+          routerLinkActive="active"
+          ariaCurrentWhenActive="page"
+          (isActiveChange)="refreshPill()"
+          >Settings</a
+        >
         <ng-container *appHasRole="'Admin'">
           <a
             routerLink="/admin/users"

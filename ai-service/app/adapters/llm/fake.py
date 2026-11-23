@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field
 
 from app.adapters.llm.base import (
+    SMALL_MODEL_TASKS,
     LlmCompletion,
     LlmError,
     LlmEvent,
@@ -53,7 +54,7 @@ class FakeLlmClient:
     requests: list[LlmRequest] = field(default_factory=list)
 
     def model_for(self, task: LlmTask) -> str:
-        return self.small_model if task == "rewrite" else self.main_model
+        return self.small_model if task in SMALL_MODEL_TASKS else self.main_model
 
     @property
     def calls(self) -> int:

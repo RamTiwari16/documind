@@ -19,9 +19,11 @@ from app.adapters.llm.base import LlmClient
 from app.adapters.llm.gemini import GeminiClient
 from app.adapters.llm.ollama import OllamaClient
 from app.adapters.llm.resilient import ResilientLlmClient
+from app.adapters.pii.presidio_detector import PresidioDetector
 from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
 from app.config import STREAM_IDLE_LIMIT_SECONDS, Settings
 from app.core.context_budget import BudgetLimits
+from app.logging_config import configure_logging
 from app.services.chat_orchestrator import ChatConfig, ChatOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,11 @@ def build_chat_config(settings: Settings) -> ChatConfig:
             answer=settings.budget_answer_tokens,
         ),
         temperature=settings.llm_temperature,
+        summary_top_k=settings.summary_top_k,
+        summary_trigger_messages=settings.summary_trigger_messages,
+        intent_min_confidence=settings.intent_min_confidence,
+        mask_answers=settings.pii_mask_answers,
+        small_model_seconds=settings.rewrite_timeout_seconds,
     )
 
 
@@ -139,6 +146,14 @@ def warn_if_silence_can_exceed_the_relay_limit(settings: Settings) -> None:
 
 async def build_chat_runtime(settings: Settings) -> ChatRuntime:
     warn_if_silence_can_exceed_the_relay_limit(settings)
+    # The PII detector comes first and is built eagerly (it is offline, so nothing here waits for a
+    # network). If it cannot be built this raises before anything is opened and the service does
+    # not start: there is no silent mode in which answers and logs go out unmasked (ADR-018, fail
+    # closed).
+    detector = PresidioDetector()
+    # The log filter needs the detector, which only exists now (`create_app_from_env` configured
+    # logging before). Configuring again is safe: it replaces the handler, so there is one filter.
+    configure_logging(settings.log_level, detector)
     closers: list[Callable[[], Awaitable[None]]] = []
     embedder = build_embedder(settings)
 
@@ -152,6 +167,7 @@ async def build_chat_runtime(settings: Settings) -> ChatRuntime:
         store=QdrantVectorStore(qdrant, collection=settings.qdrant_collection),
         llm=build_llm(settings, closers),
         config=build_chat_config(settings),
+        pii=detector,
     )
     return ChatRuntime(
         orchestrator, closers, warm_up=asyncio.create_task(warm_up_embedder(embedder))

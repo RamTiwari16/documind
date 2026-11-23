@@ -1,3 +1,4 @@
+using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Folders;
 using DocuMind.Application.UnitTests.TestSupport;
 using DocuMind.Domain.Contracts.Identity;
@@ -105,6 +106,96 @@ public class ReadableFoldersTests
         var second = await Service().GetReadableFolderIdsAsync(viewer, Role.Viewer, CancellationToken.None);
 
         first.ShouldBe(second);
+    }
+
+    // --- the names (M5: the chat sends them so the AI service can resolve a folder hint; ids stay the only authority) -------------
+
+    [Fact]
+    public async Task An_admin_gets_every_folder_with_its_name()
+    {
+        var a = AddFolder("Circulars");
+        var b = AddFolder("Policies");
+
+        var folders = await Service().GetReadableFoldersAsync(Guid.NewGuid(), Role.Admin, CancellationToken.None);
+
+        folders.ShouldBe([new ReadableFolder(a.Id, "Circulars"), new ReadableFolder(b.Id, "Policies")], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task A_manager_gets_the_names_of_the_folders_with_a_read_or_write_grant_and_no_other_name()
+    {
+        var manager = Guid.NewGuid();
+        var read = AddFolder("Read me");
+        var write = AddFolder("Write me");
+        AddFolder("Hidden HR folder");
+        Grant(read, manager, FolderAccessLevel.Read);
+        Grant(write, manager, FolderAccessLevel.Write);
+
+        var folders = await Service().GetReadableFoldersAsync(manager, Role.Manager, CancellationToken.None);
+
+        folders.ShouldBe([new ReadableFolder(read.Id, "Read me"), new ReadableFolder(write.Id, "Write me")], ignoreOrder: true);
+        folders.ShouldNotContain(f => f.Name == "Hidden HR folder");
+    }
+
+    [Fact]
+    public async Task A_viewer_gets_only_the_folders_they_were_granted()
+    {
+        var viewer = Guid.NewGuid();
+        var granted = AddFolder("Granted");
+        AddFolder("Hidden");
+        Grant(granted, viewer, FolderAccessLevel.Read);
+
+        var folders = await Service().GetReadableFoldersAsync(viewer, Role.Viewer, CancellationToken.None);
+
+        folders.ShouldBe([new ReadableFolder(granted.Id, "Granted")]);
+    }
+
+    [Fact]
+    public async Task A_user_without_any_grant_gets_no_folder_names_never_everything()
+    {
+        AddFolder("A");
+        AddFolder("B");
+
+        (await Service().GetReadableFoldersAsync(Guid.NewGuid(), Role.Viewer, CancellationToken.None)).ShouldBeEmpty();
+        (await Service().GetReadableFoldersAsync(Guid.NewGuid(), Role.Manager, CancellationToken.None)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Somebody_elses_grants_give_no_names()
+    {
+        var folder = AddFolder("A");
+        Grant(folder, Guid.NewGuid(), FolderAccessLevel.Write);
+
+        (await Service().GetReadableFoldersAsync(Guid.NewGuid(), Role.Manager, CancellationToken.None)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task The_named_list_has_exactly_the_ids_of_the_id_list_in_the_same_order()
+    {
+        var viewer = Guid.NewGuid();
+        for (var i = 0; i < 6; i++)
+        {
+            Grant(AddFolder($"F{i}"), viewer, FolderAccessLevel.Read);
+        }
+
+        var ids = await Service().GetReadableFolderIdsAsync(viewer, Role.Viewer, CancellationToken.None);
+        var named = await Service().GetReadableFoldersAsync(viewer, Role.Viewer, CancellationToken.None);
+
+        named.Select(f => f.Id).ShouldBe(ids);
+    }
+
+    [Fact]
+    public async Task The_named_list_for_an_admin_has_the_ids_of_the_id_list_in_the_same_order()
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            AddFolder($"F{i}");
+        }
+
+        var ids = await Service().GetReadableFolderIdsAsync(Guid.NewGuid(), Role.Admin, CancellationToken.None);
+        var named = await Service().GetReadableFoldersAsync(Guid.NewGuid(), Role.Admin, CancellationToken.None);
+
+        named.Select(f => f.Id).ShouldBe(ids);
     }
 
     [Fact]

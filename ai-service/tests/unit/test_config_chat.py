@@ -183,8 +183,10 @@ def settings_with(**changes: object) -> Settings:
 
 
 def test_with_the_default_settings_the_service_is_never_silent_for_four_minutes() -> None:
-    # Gemini (3 tries, 1 s + 2 s apart) then Ollama, with a 10 s rewrite and 5 s of search first.
-    # The .NET relay's idle limit defaults to 4 minutes (ADR-010) and must stay above this.
+    # Gemini (3 tries, 1 s + 2 s apart) then Ollama, with a 10 s intent call, a 10 s rewrite and 5 s
+    # of search first. The .NET relay's idle limit defaults to 4 minutes (ADR-010) and must stay
+    # above this. M5 added the intent call (it runs before the first event and has the rewrite's
+    # limit): the old numbers were 10 + 5 + ... = 228 s and a 230 s ceiling.
     settings = settings_with(
         gemini_api_key="g" * 20,
         llm_model_main="main",
@@ -192,23 +194,26 @@ def test_with_the_default_settings_the_service_is_never_silent_for_four_minutes(
         ollama_model="llama",
     )
 
-    assert settings.worst_case_first_token_seconds == 10 + 5 + 3 * 30 + (1 + 2) + 120
-    assert settings.worst_case_first_token_seconds <= 230
+    assert settings.worst_case_first_token_seconds == 10 + 10 + 5 + 3 * 30 + (1 + 2) + 120
+    assert settings.worst_case_first_token_seconds <= 240
 
 
 def test_the_worst_case_has_no_fallback_term_without_ollama_and_no_retries_without_gemini() -> None:
     only_gemini = settings_with(gemini_api_key="g" * 20, llm_model_main="m", llm_model_small="s")
     only_ollama = settings_with(ollama_model="llama")
 
-    assert only_gemini.worst_case_first_token_seconds == 10 + 5 + 3 * 30 + 3
-    assert only_ollama.worst_case_first_token_seconds == 30 + 5 + 3 * 120 + 3
+    # (M5: the intent call adds one more small-model limit to the silence before the first event.)
+    assert only_gemini.worst_case_first_token_seconds == 10 + 10 + 5 + 3 * 30 + 3
+    assert only_ollama.worst_case_first_token_seconds == 30 + 30 + 5 + 3 * 120 + 3
 
 
 def test_the_worst_case_grows_with_the_rewrite_timeout() -> None:
     quick = settings_with(llm_rewrite_timeout_seconds=1)
     slow = settings_with(llm_rewrite_timeout_seconds=60)
 
-    assert slow.worst_case_first_token_seconds - quick.worst_case_first_token_seconds == 59
+    # M5: the intent call and the rewrite share the limit, so each extra second counts twice
+    # (this was 59 when only the rewrite ran before the first event).
+    assert slow.worst_case_first_token_seconds - quick.worst_case_first_token_seconds == 2 * 59
 
 
 def test_the_default_ollama_window_fits_the_default_token_budget_with_headroom() -> None:

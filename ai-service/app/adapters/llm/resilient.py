@@ -9,8 +9,11 @@ Rules, all about *when* a failure may be retried:
 * After the first token nothing is retried or switched: the consumer has already seen text, so a
   second model would splice a different answer into the first. The error is raised as it is.
 * A safety block is an answer, not an outage: it is never retried and never sent to the fallback.
-* The follow-up rewrite (task `rewrite`) is optional work: one attempt on the primary model with a
-  short timeout, no retries, no fallback. If it fails the caller uses the user's own words.
+* The small-model tasks (`SMALL_MODEL_TASKS`: the follow-up rewrite, the intent classifier and the
+  history summary) are optional work: one attempt on the primary model with a short timeout, no
+  retries here, no fallback. A transient failure is retried once by the caller, inside the
+  caller's own deadline (`core/structured.py`); if one fails the caller goes on without it (the
+  user's own words, the default intent, the old summary).
 * If every provider failed, the error is `LlmTimeoutError` when all of them timed out, otherwise
   `LlmUnavailableError`; nothing from a provider's message is passed on.
 
@@ -24,6 +27,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 
 from app.adapters.llm.base import (
+    SMALL_MODEL_TASKS,
     LlmClient,
     LlmCompletion,
     LlmError,
@@ -90,11 +94,11 @@ class ResilientLlmClient:
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmEvent, None]:
         errors: list[LlmError] = []
-        # A follow-up rewrite is optional: one quick attempt on the primary model, no retries and
-        # no local fallback, so it can cost the turn only `rewrite_timeout_seconds`.
+        # Rewrite, intent and history summary are optional: one quick attempt on the primary model,
+        # no retries and no local fallback, so each costs the turn only `rewrite_timeout_seconds`.
         providers = (
             [self._rewrite_provider]
-            if request.task == "rewrite" and self._rewrite_provider
+            if request.task in SMALL_MODEL_TASKS and self._rewrite_provider
             else self._providers
         )
         for provider in providers:

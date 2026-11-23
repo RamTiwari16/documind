@@ -5,6 +5,7 @@ using DocuMind.Domain.Chats;
 using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
+using DocuMind.Domain.Memories;
 using DocuMind.Domain.Outbox;
 using DocuMind.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity;
@@ -36,6 +37,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<Chat> Chats => Set<Chat>();
 
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+
+    public DbSet<UserMemory> UserMemories => Set<UserMemory>();
 
     public Task<IDbContextTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken) =>
         Database.BeginTransactionAsync(isolationLevel, cancellationToken);

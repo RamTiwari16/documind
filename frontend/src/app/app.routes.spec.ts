@@ -13,6 +13,7 @@ import { ChatPage } from './features/chat/pages/chat.page';
 import { provideMarkdown } from 'ngx-markdown';
 import { routes } from './app.routes';
 import { AuthSession } from './core/auth/auth-session';
+import { authGuard } from './core/auth/guards';
 import { errorInterceptor } from './core/http/error.interceptor';
 import type { Role } from './shared/api/models';
 import { CURRENT_ROLE } from './shared/auth/current-role';
@@ -98,6 +99,7 @@ describe('the route table', () => {
       '/chat',
       '/folders',
       '/folders/abc',
+      '/settings',
       '/admin/users',
       '/admin/audit',
       '/forbidden',
@@ -176,6 +178,33 @@ describe('the route table', () => {
       signIn('Admin');
 
       expect((await go('/admin')).url).toBe('/admin/users');
+    });
+  });
+
+  describe('the Settings page (M5 A3)', () => {
+    it.each<Role>(['Viewer', 'Manager', 'Admin'])(
+      'is open to a %s (no role check): it is created, titled, and asks for the memories of the person',
+      async (role) => {
+        setup();
+        signIn(role);
+
+        const result = await go('/settings');
+
+        expect(result.url).toBe('/settings');
+        expect(result.calls).toContain('/api/me/memories');
+        expect(pageTitle()).toBe('Settings · DocuMind');
+      },
+    );
+
+    it('is a lazy child of the signed-in shell, behind the same auth guard as the other pages', () => {
+      const shell = routes.find((r) => r.path === '' && r.children !== undefined);
+      const settings = shell?.children?.find((r) => r.path === 'settings');
+
+      expect(shell?.canMatch).toContain(authGuard);
+      expect(settings).toBeDefined();
+      expect(settings?.title).toBe('Settings · DocuMind');
+      expect(typeof settings?.loadComponent).toBe('function'); // fetched when first visited, not part of the first download
+      expect(settings?.component).toBeUndefined();
     });
   });
 

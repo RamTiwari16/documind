@@ -20,6 +20,8 @@ namespace DocuMind.Application.Chats;
 /// failure: an <c>error</c> event for the client and an audited failure.</item>
 /// <item>After an <c>error</c> that follows streamed tokens the streamed text is NOT stored: the fixed fallback is.</item>
 /// <item>A client that goes away cancels the upstream call; the turn is audited as aborted, no assistant message is stored.</item>
+/// <item>The <c>memory</c> and <c>summary</c> events (M5) are for the chat only: the first of each is kept, none is ever forwarded, and
+/// they are handed to <see cref="CompleteChatTurnCommand"/> only when the turn is <see cref="ChatTurnOutcome.Answered"/>.</item>
 /// </list>
 /// </summary>
 public sealed partial class ChatStreamProcessor(
@@ -162,10 +164,34 @@ public sealed partial class ChatStreamProcessor(
                         yield return citations;
                         break;
 
+                    case AiMemoryEvent memory:
+                        // Consumed here, never forwarded. At most one per turn: a second one is ignored.
+                        // Over-long text is ignored (plan N4), never a failure after the answer was streamed.
+                        if (!run.HasMemory && memory.Text is { Length: <= ChatLimits.MaxMemoryEventLength })
+                        {
+                            run.HasMemory = true;
+                            run.MemoryText = memory.Text;
+                        }
+
+                        break;
+
+                    case AiSummaryEvent summary:
+                        if (!run.HasSummary && summary.Text is { Length: <= Chat.MaxSummaryLength })
+                        {
+                            run.HasSummary = true;
+                            run.Summary = summary.Text;
+                            // The live window stays out of the summary whatever the AI service says.
+                            var coverable = Math.Max(0, turn.Request.History.Messages.Count - ChatLimits.LiveWindowMessages);
+                            run.SummaryCoversMessages = Math.Clamp(summary.CoversMessages, 0, coverable);
+                        }
+
+                        break;
+
                     case AiDoneEvent done:
                         {
                             var flags = SafeFlags(done.GuardrailFlags);
-                            var outcome = flags.Contains(GuardrailFlagNames.Refused) ? ChatTurnOutcome.Refused
+                            var outcome = flags.Contains(GuardrailFlagNames.Refused) || flags.Contains(GuardrailFlagNames.OutOfScope)
+                                    || flags.Contains(GuardrailFlagNames.InputHarmful) ? ChatTurnOutcome.Refused
                                 : flags.Contains(GuardrailFlagNames.NoRelevantChunks) ? ChatTurnOutcome.NoRelevantChunks
                                 : ChatTurnOutcome.Answered;
                             var saved = await FinishAsync(turn, run, outcome, run.Answer.ToString(), done, null, flags, CancellationToken.None);
@@ -283,9 +309,17 @@ public sealed partial class ChatStreamProcessor(
                 done?.TokensIn,
                 done?.TokensOut,
                 done?.FallbackUsed ?? false,
-                turn.AllowedFoldersTruncated && !flags.Contains(AllowedFoldersTruncatedFlag) ? [.. flags, AllowedFoldersTruncatedFlag] : flags,
+                turn.AllowedFoldersTruncated && !flags.Contains(AllowedFoldersTruncatedFlag) ? [AllowedFoldersTruncatedFlag, .. flags] : flags,
                 errorCode,
-                blockedDocumentIds),
+                blockedDocumentIds)
+            {
+                // What the AI service asked for only counts when the turn succeeded: a failed, blocked or refused turn changes nothing.
+                MemoryText = outcome == ChatTurnOutcome.Answered ? run.MemoryText : null,
+                Summary = outcome == ChatTurnOutcome.Answered ? run.Summary : null,
+                SummaryCoversMessages = outcome == ChatTurnOutcome.Answered ? run.SummaryCoversMessages : 0,
+                SummaryBase = turn.SummaryBase,
+                SkippedMessages = turn.SkippedMessages,
+            },
             cancellationToken);
 
     private async Task SettleAbortedAsync(ChatTurn turn, Run run)
@@ -345,6 +379,16 @@ public sealed partial class ChatStreamProcessor(
         public List<AiCitation> Citations { get; } = [];
 
         public AiMetaEvent? Meta { get; set; }
+
+        public bool HasMemory { get; set; }
+
+        public string? MemoryText { get; set; }
+
+        public bool HasSummary { get; set; }
+
+        public string? Summary { get; set; }
+
+        public int SummaryCoversMessages { get; set; }
     }
 
     /// <summary>The upstream enumerator with its first event already read (so a failure before it could still be a 502).</summary>

@@ -5,6 +5,7 @@ using DocuMind.Domain.Chats;
 using DocuMind.Domain.Documents;
 using DocuMind.Domain.Folders;
 using DocuMind.Domain.Identity;
+using DocuMind.Domain.Memories;
 using DocuMind.Domain.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -32,6 +33,7 @@ internal sealed class FakeDb
         var outbox = Set(OutboxMessages);
         var chats = Set(Chats);
         var chatMessages = Set(ChatMessages);
+        var userMemories = Set(UserMemories);
         Context.RefreshTokens.Returns(refreshTokens);
         Context.Folders.Returns(folders);
         Context.FolderPermissions.Returns(grants);
@@ -40,6 +42,7 @@ internal sealed class FakeDb
         Context.OutboxMessages.Returns(outbox);
         Context.Chats.Returns(chats);
         Context.ChatMessages.Returns(chatMessages);
+        Context.UserMemories.Returns(userMemories);
 
         Context.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(_ =>
         {
@@ -84,6 +87,8 @@ internal sealed class FakeDb
     public List<Chat> Chats { get; } = [];
 
     public List<ChatMessage> ChatMessages { get; } = [];
+
+    public List<UserMemory> UserMemories { get; } = [];
 
     public List<IDbContextTransaction> Transactions { get; } = [];
 

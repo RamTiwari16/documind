@@ -102,4 +102,65 @@ public class ChatValidatorTests
         new CreateChatCommandValidator().Validate(new CreateChatCommand(new string('t', 200))).IsValid.ShouldBeTrue();
         new CreateChatCommandValidator().Validate(new CreateChatCommand(null)).IsValid.ShouldBeTrue();
     }
+
+    // --- the end of a turn: what the AI service may ask for (memory, summary) is bounded here too ---------------------------------
+
+    private static CompleteChatTurnCommand Completed() =>
+        new(
+            ChatId,
+            ChatTurnOutcome.Answered,
+            DateTimeOffset.UnixEpoch,
+            "answer",
+            [],
+            "document_question",
+            "fake-model",
+            "system.v2",
+            1,
+            1,
+            FallbackUsed: false,
+            [],
+            ErrorCode: null);
+
+    private static bool Accepts(CompleteChatTurnCommand command) => new CompleteChatTurnCommandValidator().Validate(command).IsValid;
+
+    [Fact]
+    public void A_finished_turn_without_a_memory_or_a_summary_is_accepted()
+    {
+        Accepts(Completed()).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(500, true)]
+    [InlineData(501, false)]
+    public void A_memory_text_is_bounded_but_may_be_longer_than_a_memory_so_the_rules_can_flag_it_instead_of_failing_the_turn(int length, bool valid)
+    {
+        Accepts(Completed() with { MemoryText = new string('m', length) }).ShouldBe(valid);
+    }
+
+    [Theory]
+    [InlineData(4000, true)]
+    [InlineData(4001, false)]
+    public void A_summary_is_bounded_by_what_a_chat_keeps(int length, bool valid)
+    {
+        Accepts(Completed() with { Summary = new string('s', length), SummaryCoversMessages = 2 }).ShouldBe(valid);
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(6, true)]
+    public void The_number_of_messages_a_summary_covers_is_not_negative(int covers, bool valid)
+    {
+        Accepts(Completed() with { Summary = "s", SummaryCoversMessages = covers }).ShouldBe(valid);
+    }
+
+    [Theory]
+    [InlineData(-1, 0, false)]
+    [InlineData(0, -1, false)]
+    [InlineData(0, 0, true)]
+    [InlineData(40, 12, true)]
+    public void The_counts_the_turn_started_from_are_not_negative(int summaryBase, int skipped, bool valid)
+    {
+        Accepts(Completed() with { Summary = "s", SummaryCoversMessages = 1, SummaryBase = summaryBase, SkippedMessages = skipped }).ShouldBe(valid);
+    }
 }

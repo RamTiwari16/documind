@@ -47,4 +47,7 @@ public static class AuditActions
     public const string ChatAnswerBlocked = "chat.answer_blocked";
     public const string ChatPermissionLeakBlocked = "chat.permission_leak_blocked";
     public const string ChatDeleted = "chat.deleted";
+
+    /// <summary>A user deleted one of their memories. Details: the memory id only, never its text (ADR-012).</summary>
+    public const string MemoryDeleted = "memory.deleted";
 }
