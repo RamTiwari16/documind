@@ -1,11 +1,16 @@
 using DocuMind.Application.Abstractions;
 using DocuMind.Application.Chats;
+using DocuMind.Application.Contracts.Audit;
 using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
+using DocuMind.Application.Contracts.Memories;
+using DocuMind.Application.Memories;
 using DocuMind.Application.UnitTests.TestSupport;
 using DocuMind.Domain.Chats;
 using DocuMind.Domain.Contracts.Identity;
+using DocuMind.Domain.Memories;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DocuMind.Application.UnitTests.Chats;
 
@@ -57,20 +62,32 @@ internal sealed class FixedChatSettings(int maxChatsPerUser) : IChatSettings
 
 /// <summary>
 /// The common set-up of the chat tests: lists for a database, a signed-in user with a role, the contracts of the other modules
-/// as substitutes, and the real handlers on top of them.
+/// as substitutes (and the real memories service over the same lists), and the real handlers on top of them. The handlers are built
+/// from a service provider that holds these parts, so the tests do not depend on the order of a constructor's parameters.
 /// </summary>
 internal sealed class ChatWorld
 {
+    public const string FolderAName = "Public Circulars";
+    public const string FolderBName = "Internal Policies";
+
+    private readonly Role _role;
+
     public ChatWorld(Role role = Role.Viewer)
     {
+        _role = role;
         CurrentUser = TestCurrentUser.As(role, UserId);
         Users.GetContextAsync(UserId, Arg.Any<CancellationToken>())
             .Returns(new UserContext(UserId, "Asha Rao", "Compliance", "en"));
-        Folders.GetReadableFolderIdsAsync(UserId, role, Arg.Any<CancellationToken>()).Returns([FolderA]);
+        CanRead((FolderA, FolderAName));
         Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<IReadOnlyCollection<Guid>>().ToDictionary(id => id, _ => FolderA));
         Documents.GetNotReadyIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(Array.Empty<Guid>());
+
+        var services = new ServiceCollection();
+        services.AddSingleton(Db.Context);
+        services.AddSingleton<IClock>(Clock);
+        Memories = ActivatorUtilities.CreateInstance<UserMemories>(services.BuildServiceProvider());
     }
 
     public FakeDb Db { get; } = new();
@@ -93,19 +110,50 @@ internal sealed class ChatWorld
 
     public IDocumentCatalog Documents { get; } = Substitute.For<IDocumentCatalog>();
 
+    /// <summary>The real memories service over the same lists as <see cref="Db"/>.</summary>
+    public UserMemories Memories { get; }
+
     public ScriptedAiClient Ai { get; } = new();
 
-    public StartChatTurnCommandHandler Start(string? correlationId = "corr-7") =>
-        new(CurrentUser, Db.Context, Folders, Users, Clock, new FixedCorrelation(correlationId));
+    /// <summary>Makes the caller able to read exactly these folders, through BOTH ways the Folders contract answers (ids, and ids with names).</summary>
+    public void CanRead(params (Guid Id, string Name)[] folders)
+    {
+        var ids = folders.Select(f => f.Id).ToList();
+        var named = folders.Select(f => new ReadableFolder(f.Id, f.Name)).ToList();
+        Folders.GetReadableFolderIdsAsync(UserId, _role, Arg.Any<CancellationToken>()).Returns(ids);
+        Folders.GetReadableFoldersAsync(UserId, _role, Arg.Any<CancellationToken>()).Returns(named);
+    }
 
-    public CompleteChatTurnCommandHandler Complete() => new(CurrentUser, Db.Context, Audit, Clock);
+    /// <summary>Like <see cref="CanRead"/>, for a long list of ids whose names do not matter ("Folder 0", "Folder 1", ...).</summary>
+    public void CanReadIds(IReadOnlyList<Guid> ids) => CanRead(ids.Select((id, index) => (id, $"Folder {index}")).ToArray());
+
+    private ServiceProvider Provider(string? correlationId = "corr-7")
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<ICurrentUser>(CurrentUser);
+        services.AddSingleton(Db.Context);
+        services.AddSingleton(Folders);
+        services.AddSingleton(Users);
+        services.AddSingleton<IClock>(Clock);
+        services.AddSingleton<ICorrelationContext>(new FixedCorrelation(correlationId));
+        services.AddSingleton<IUserMemories>(Memories);
+        services.AddSingleton<IAuditTrail>(Audit);
+        services.AddSingleton(Documents);
+        services.AddSingleton<IAiChatClient>(Ai);
+        return services.BuildServiceProvider();
+    }
+
+    public StartChatTurnCommandHandler Start(string? correlationId = "corr-7") =>
+        ActivatorUtilities.CreateInstance<StartChatTurnCommandHandler>(Provider(correlationId));
+
+    public CompleteChatTurnCommandHandler Complete() => ActivatorUtilities.CreateInstance<CompleteChatTurnCommandHandler>(Provider());
 
     /// <summary>How many chats one user may keep in this world (the production default is 500).</summary>
     public int MaxChatsPerUser { get; set; } = 500;
 
     public CreateChatCommandHandler Create() => new(CurrentUser, Db.Context, Clock, new FixedChatSettings(MaxChatsPerUser));
 
-    public ChatStreamProcessor Processor() => new(Ai, Documents, Complete());
+    public ChatStreamProcessor Processor() => ActivatorUtilities.CreateInstance<ChatStreamProcessor>(Provider(), Complete());
 
     public Chat AddChat(Guid? owner = null, string? title = null)
     {
@@ -125,22 +173,52 @@ internal sealed class ChatWorld
         return message;
     }
 
+    /// <summary>Lays out <paramref name="count"/> alternating user and assistant messages ("message 0", "message 1", ...), oldest first.</summary>
+    public List<ChatMessage> AddConversation(Chat chat, int count) =>
+        Enumerable.Range(0, count)
+            .Select(i => AddMessage(chat, i % 2 == 0 ? ChatRole.User : ChatRole.Assistant, $"message {i}", secondsAgo: 1000 - i))
+            .ToList();
+
+    /// <summary>Stores a memory directly (no limit, no duplicate check), <paramref name="minutesAgo"/> minutes before "now".</summary>
+    public UserMemory AddMemory(string text, Guid? owner = null, int minutesAgo = 0)
+    {
+        var memory = MemorySeed.Make(owner ?? UserId, text, Clock.UtcNow.AddMinutes(-minutesAgo));
+        Db.UserMemories.Add(memory);
+        return memory;
+    }
+
     /// <summary>A turn as StartChatTurn would hand it over, for the processor tests.</summary>
     public ChatTurn Turn(Chat? chat = null, string language = "en", IReadOnlyList<Guid>? allowedFolders = null)
     {
         chat ??= AddChat();
-        var request = new AiChatRequest(
-            chat.Id,
-            "corr-7",
-            "What is the notice period?",
-            new AiChatUser(UserId, "Asha Rao", "Viewer", "Compliance", language),
-            allowedFolders ?? [FolderA],
-            [],
-            [],
-            new AiChatHistory(null, []),
-            null);
-        return new ChatTurn(chat.Id, Clock.UtcNow, request, AllowedFoldersTruncated: false);
+        return new ChatTurn(chat.Id, Clock.UtcNow, RequestFor(chat, language, allowedFolders, new AiChatHistory(null, [])), AllowedFoldersTruncated: false);
     }
+
+    /// <summary>
+    /// A turn whose chat already holds <paramref name="messageCount"/> messages in the database and whose request carries exactly those
+    /// messages as history, as StartChatTurn would have built it for a chat without a summary.
+    /// </summary>
+    public (Chat Chat, ChatTurn Turn) TurnWithHistory(int messageCount)
+    {
+        var chat = AddChat();
+        var messages = AddConversation(chat, messageCount);
+        var history = new AiChatHistory(
+            null, messages.Select(m => new AiChatHistoryMessage(m.Role == ChatRole.User ? "user" : "assistant", m.Content)).ToList());
+        return (chat, new ChatTurn(chat.Id, Clock.UtcNow, RequestFor(chat, "en", null, history), AllowedFoldersTruncated: false));
+    }
+
+    private AiChatRequest RequestFor(Chat chat, string language, IReadOnlyList<Guid>? allowedFolders, AiChatHistory history) =>
+        new(
+            ChatId: chat.Id,
+            CorrelationId: "corr-7",
+            Question: "What is the notice period?",
+            User: new AiChatUser(UserId, "Asha Rao", "Viewer", "Compliance", language),
+            AllowedFolderIds: allowedFolders ?? [FolderA],
+            Folders: [],
+            AllowedTools: [],
+            Memories: [],
+            History: history,
+            ContextToken: null);
 
     public static AiCitation Cite(Guid documentId, int n = 1, string fileName = "Leave policy.pdf", int page = 3) => new(n, documentId, fileName, page);
 }

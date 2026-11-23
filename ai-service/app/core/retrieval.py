@@ -41,6 +41,7 @@ class RetrievalResult:
     chunks: list[RetrievedChunk]
     rejected_hits: int = 0  # hits from outside the folders or below the threshold (store fault)
     malformed_hits: int = 0  # hits without the payload a chunk needs, or repeated
+    vector: list[float] | None = None  # the embedded query, to search again without embedding again
 
 
 async def retrieve(
@@ -51,13 +52,16 @@ async def retrieve(
     allowed_folder_ids: Sequence[UUID],
     top_k: int,
     score_threshold: float,
+    vector: Sequence[float] | None = None,
 ) -> RetrievalResult:
     folders = sorted(set(allowed_folder_ids), key=str)
     allowed = {str(folder_id) for folder_id in folders}
     if not allowed or top_k < 1 or not query.strip():
         return RetrievalResult([])
 
-    [vector] = await embedder.embed_queries([query])
+    if vector is None:
+        [embedded] = await embedder.embed_queries([query])
+        vector = embedded
     hits = await store.search(vector, folders, top_k, score_threshold)
 
     accepted: list[SearchHit] = []
@@ -85,7 +89,7 @@ async def retrieve(
             break
     if malformed:
         logger.warning("%d search hit(s) had no usable payload: skipped", malformed)
-    return RetrievalResult(chunks, rejected, malformed)
+    return RetrievalResult(chunks, rejected, malformed, list(vector))
 
 
 def _to_chunk(hit: SearchHit, n: int) -> RetrievedChunk | None:

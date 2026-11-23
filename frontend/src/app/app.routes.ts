@@ -33,6 +33,12 @@ export const routes: Routes = [
           import('./features/documents/pages/documents.page').then((m) => m.DocumentsPage),
       },
       {
+        path: 'settings',
+        title: 'Settings · DocuMind',
+        loadComponent: () =>
+          import('./features/settings/pages/settings.page').then((m) => m.SettingsPage),
+      },
+      {
         path: 'admin',
         canMatch: [roleGuard('Admin')],
         loadChildren: () =>

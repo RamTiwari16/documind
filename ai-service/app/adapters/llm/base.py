@@ -2,8 +2,9 @@
 
 Every provider (Gemini, Ollama, the fake) turns its own wire format and its own errors into the
 types below, so nothing above `adapters/llm` imports an SDK. A request names the *task*
-("answer" or "rewrite"), not a model: model names come from configuration inside each adapter
-(spec 3: never hard-coded).
+("answer", "rewrite", ...), not a model: model names come from configuration inside each adapter
+(spec 3: never hard-coded). The small model serves the cheap internal steps (`SMALL_MODEL_TASKS`),
+the main model serves what the user reads.
 
 A stream is a sequence of `TextDelta` items, then at most one `Usage`. The resilient wrapper adds
 a `StreamStart` before the first text, so the caller learns which model answered and whether the
@@ -12,10 +13,14 @@ local fallback was used. Providers fail with the typed errors below; nothing els
 
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 
-LlmTask = Literal["answer", "rewrite"]
+LlmTask = Literal["answer", "summarize", "rewrite", "intent", "history_summary"]
 LlmRole = Literal["user", "assistant"]
+
+# Internal steps nobody reads: they run on the small model and are optional work (one quick
+# attempt, no retries, no local fallback: if one fails the turn goes on without it).
+SMALL_MODEL_TASKS: Final[frozenset[LlmTask]] = frozenset({"rewrite", "intent", "history_summary"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +36,9 @@ class LlmRequest:
     max_output_tokens: int
     system: str = ""
     temperature: float = 0.2
+    # A JSON schema the reply must follow (spec component 12), already flat and null-free; see
+    # `core/structured.py`. `None` = free text.
+    response_schema: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +73,7 @@ class LlmCompletion:
     fallback_used: bool = False
     tokens_in: int | None = None
     tokens_out: int | None = None
+    truncated: bool = False  # the provider stopped at the output limit: the text is cut short
 
 
 class LlmError(Exception):
@@ -120,11 +129,12 @@ async def collect(client_name: str, events: AsyncGenerator[LlmEvent, None]) -> L
     fallback_used = False
     tokens_in: int | None = None
     tokens_out: int | None = None
+    truncated = False
     async for event in events:
         if isinstance(event, TextDelta):
             parts.append(event.text)
         elif isinstance(event, StreamStart):
             model, fallback_used = event.model, event.fallback_used
         else:
-            tokens_in, tokens_out = event.tokens_in, event.tokens_out
-    return LlmCompletion("".join(parts), model, fallback_used, tokens_in, tokens_out)
+            tokens_in, tokens_out, truncated = event.tokens_in, event.tokens_out, event.truncated
+    return LlmCompletion("".join(parts), model, fallback_used, tokens_in, tokens_out, truncated)

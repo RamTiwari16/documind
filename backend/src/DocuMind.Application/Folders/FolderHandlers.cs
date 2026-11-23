@@ -39,25 +39,30 @@ public sealed class FolderAccessService(IAppDbContext db) : IFolderAccessService
 /// <summary>The folders a user may read, from the same rule as every folder endpoint (ADR-003).</summary>
 public sealed class ReadableFolders(IAppDbContext db) : IReadableFolders
 {
-    public async Task<IReadOnlyList<Guid>> GetReadableFolderIdsAsync(Guid userId, Role role, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Guid>> GetReadableFolderIdsAsync(Guid userId, Role role, CancellationToken cancellationToken) =>
+        (await GetReadableFoldersAsync(userId, role, cancellationToken)).Select(f => f.Id).ToList();
+
+    /// <summary>One query path for both answers, so the ids and the named list can never disagree about what the user may read.</summary>
+    public async Task<IReadOnlyList<ReadableFolder>> GetReadableFoldersAsync(Guid userId, Role role, CancellationToken cancellationToken)
     {
         if (role == Role.Admin)
         {
-            return await db.Folders.OrderBy(f => f.Id).Select(f => f.Id).ToListAsync(cancellationToken);
+            var all = await db.Folders.Select(f => new ReadableFolder(f.Id, f.Name)).ToListAsync(cancellationToken);
+            return all.OrderBy(f => f.Id).ToList();
         }
 
         // Start from the caller's own grants: with no grant the result is empty, never "everything". A grant on a folder that
         // is gone (it cannot be today) would not show up either: the folder must exist.
         var grants = await db.FolderPermissions
             .Where(g => g.UserId == userId)
-            .Join(db.Folders, g => g.FolderId, f => f.Id, (g, f) => new { f.Id, g.Access })
+            .Join(db.Folders, g => g.FolderId, f => f.Id, (g, f) => new { f.Id, f.Name, g.Access })
             .ToListAsync(cancellationToken);
 
         return grants
             .Where(g => FolderAccessPolicy.Evaluate(role, g.Access).CanRead)
-            .Select(g => g.Id)
-            .Distinct()
-            .Order()
+            .Select(g => new ReadableFolder(g.Id, g.Name))
+            .DistinctBy(f => f.Id)
+            .OrderBy(f => f.Id)
             .ToList();
     }
 }

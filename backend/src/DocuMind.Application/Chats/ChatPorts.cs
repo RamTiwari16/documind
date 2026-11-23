@@ -48,8 +48,10 @@ public sealed class AiChatProtocolException : Exception
 /// <summary>The request body of <c>POST /v1/chat</c> (spec 4.5). Names serialise as camelCase.</summary>
 /// <param name="CorrelationId">The id that follows the request through every service (spec 7).</param>
 /// <param name="AllowedFolderIds">The folders the user may read. An empty list means nothing, never everything.</param>
+/// <param name="Folders">The names of the readable folders (at most 500, in the order of <paramref name="AllowedFolderIds"/>). Only used by the
+/// AI service to resolve a folder hint such as "in the HR folder"; the ids stay the only authority.</param>
 /// <param name="AllowedTools">Always empty until M6.</param>
-/// <param name="Memories">Always empty until M5.</param>
+/// <param name="Memories">The caller's own memories, oldest first, at most 20.</param>
 /// <param name="ContextToken">Always null until M6.</param>
 public sealed record AiChatRequest(
     Guid ChatId,
@@ -57,6 +59,7 @@ public sealed record AiChatRequest(
     string Question,
     AiChatUser User,
     IReadOnlyList<Guid> AllowedFolderIds,
+    IReadOnlyList<AiChatFolder> Folders,
     IReadOnlyList<string> AllowedTools,
     IReadOnlyList<AiChatMemory> Memories,
     AiChatHistory History,
@@ -65,10 +68,13 @@ public sealed record AiChatRequest(
 /// <summary>What the prompt may say about the user: name, role, department and language. Never an email, a token or a secret.</summary>
 public sealed record AiChatUser(Guid Id, string Name, string Role, string Department, string Language);
 
+/// <summary>A folder the caller may read, by name, so "in the HR folder" can narrow a search. A name never widens access.</summary>
+public sealed record AiChatFolder(Guid Id, string Name);
+
 public sealed record AiChatMemory(Guid Id, string Text);
 
-/// <param name="Summary">The summary of the older part of the conversation. Always null until M5.</param>
-/// <param name="Messages">The last messages of THIS chat, oldest first.</param>
+/// <param name="Summary">The summary of the older part of the conversation; null while the chat is short.</param>
+/// <param name="Messages">Every message of THIS chat that the summary does not cover yet, oldest first, at most the newest 20.</param>
 public sealed record AiChatHistory(string? Summary, IReadOnlyList<AiChatHistoryMessage> Messages);
 
 /// <param name="Role"><c>user</c> or <c>assistant</c>.</param>
@@ -82,6 +88,12 @@ public static class AiChatEventNames
     public const string Citations = "citations";
     public const string Done = "done";
     public const string Error = "error";
+
+    /// <summary>"Save this as a memory of the caller" (M5). Consumed by the chat, never forwarded to the client.</summary>
+    public const string Memory = "memory";
+
+    /// <summary>The new summary of the older messages (M5). Consumed by the chat, never forwarded to the client.</summary>
+    public const string Summary = "summary";
 }
 
 /// <summary>The error codes the AI service sends (spec plan M3 contract) and the ones the chat adds itself.</summary>
@@ -101,6 +113,18 @@ public static class GuardrailFlagNames
 
     /// <summary>The model's safety filter blocked the request and the AI service answered with its fixed polite refusal.</summary>
     public const string Refused = "llm_safety_blocked";
+
+    /// <summary>The question was classified as off-topic and the AI service answered with its fixed refusal (M5).</summary>
+    public const string OutOfScope = "out_of_scope";
+
+    /// <summary>The question matched the harmful-request patterns and was refused without a model call (M5).</summary>
+    public const string InputHarmful = "input_harmful";
+
+    /// <summary>Recorded by the chat on the audit row when a memory was stored.</summary>
+    public const string MemorySaved = "memory_saved";
+
+    /// <summary>Recorded by the chat on the audit row when the memory rules refused the memory (limit, duplicate, length, personal data).</summary>
+    public const string MemoryNotSaved = "memory_not_saved";
 }
 
 /// <summary>One event of an answer. The same types travel from the AI service to the chat and from the chat to the client.</summary>
@@ -131,6 +155,12 @@ public sealed record AiDoneEvent : AiChatEvent
     /// <summary>The saved assistant message. Set by the chat; the AI service does not send it.</summary>
     public Guid? MessageId { get; init; }
 }
+
+/// <summary>The AI service asks the chat to save this text as a memory of the caller. Sent at most once per turn.</summary>
+public sealed record AiMemoryEvent(string Text) : AiChatEvent;
+
+/// <summary>The new summary of the older messages. It covers the first <paramref name="CoversMessages"/> of the history messages that were sent.</summary>
+public sealed record AiSummaryEvent(string Text, int CoversMessages) : AiChatEvent;
 
 /// <summary>After streamed tokens an error means: discard what was streamed (the chat stores the fixed fallback text instead).</summary>
 public sealed record AiErrorEvent(string Code, string Message) : AiChatEvent;

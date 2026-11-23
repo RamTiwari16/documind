@@ -9,6 +9,8 @@ Calls used (checked against the installed 3.3.0 sources and https://googleapis.g
   iterator of `GenerateContentResponse`; `chunk.text` joins the text parts of the first candidate
   (thought parts are skipped), `chunk.usage_metadata.prompt_token_count / candidates_token_count /
   thoughts_token_count` count tokens, and `chunk.candidates[0].finish_reason` says why it stopped.
+* A request with a `response_schema` sets `response_mime_type="application/json"` and
+  `response_json_schema=<schema>` on the config (structured output, spec component 12).
 * A blocked *prompt* shows as `chunk.prompt_feedback.block_reason`; a blocked *answer* as a
   `finish_reason` of SAFETY, BLOCKLIST, PROHIBITED_CONTENT, SPII and the like. Both become
   `LlmSafetyBlockedError` (a polite refusal, spec 17). RECITATION (the reply quotes a source at
@@ -27,6 +29,7 @@ from google import genai
 from google.genai import errors, types
 
 from app.adapters.llm.base import (
+    SMALL_MODEL_TASKS,
     LlmCompletion,
     LlmError,
     LlmEvent,
@@ -79,7 +82,7 @@ class GeminiClient:
         )
 
     def model_for(self, task: LlmTask) -> str:
-        return self._model_small if task == "rewrite" else self._model_main
+        return self._model_small if task in SMALL_MODEL_TASKS else self._model_main
 
     async def aclose(self) -> None:
         await self._client.aio.aclose()
@@ -120,6 +123,7 @@ class GeminiClient:
         yield Usage(tokens_in, tokens_out, truncated)
 
     def _config(self, request: LlmRequest) -> types.GenerateContentConfig:
+        structured = request.response_schema is not None
         return types.GenerateContentConfig(
             system_instruction=request.system or None,
             max_output_tokens=request.max_output_tokens,
@@ -129,6 +133,10 @@ class GeminiClient:
                 if self._thinking_budget is not None
                 else None
             ),
+            # Structured output: both fields or neither. `response_json_schema` takes a plain JSON
+            # schema; the older `response_schema` field (SDK types) is not used.
+            response_mime_type="application/json" if structured else None,
+            response_json_schema=request.response_schema,
         )
 
 

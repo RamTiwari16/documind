@@ -31,6 +31,7 @@ export * from './listFolderDocumentsParams';
 export * from './listMyChatsParams';
 export * from './listUsersParams';
 export * from './loginRequest';
+export * from './memoryItem';
 export * from './pagedResultOfAuditLogItem';
 export * from './pagedResultOfChatMessageItem';
 export * from './pagedResultOfChatSummary';

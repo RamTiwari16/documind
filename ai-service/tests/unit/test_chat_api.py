@@ -158,12 +158,14 @@ async def test_a_turn_streams_meta_tokens_citations_and_done_in_that_order(
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-accel-buffering"] == "no"
     events = parse_sse(response.text)
-    assert [name for name, _ in events] == ["meta", "token", "token", "citations", "done"]
+    # M5 (ADR-018): with answer masking on, text is released a sentence at a time, so the two pieces
+    # the model sent arrive as one token event (they were two before the masker existed).
+    assert [name for name, _ in events] == ["meta", "token", "citations", "done"]
     data = dict(events)
     assert data["meta"] == {
         "intent": "document_question",
         "model": "fake-main",
-        "templateVersion": "system.v1",
+        "templateVersion": "system.v2",
     }
     assert "".join(d["text"] for n, d in events if n == "token") == "Twenty days [1]."
     [citation] = data["citations"]["citations"]
@@ -194,7 +196,7 @@ async def test_the_not_found_answer_is_a_normal_stream_without_an_llm_call(
 
 async def test_a_blocked_answer_ends_the_stream_with_an_error_event(settings: Settings) -> None:
     async with client_for(
-        await real_app(settings, script=[answering("No citation at all")])
+        await real_app(settings, script=[answering("No citation at all. Nothing else.")])
     ) as client:
         response = await client.post("/v1/chat", json=body(), headers=AUTH)
 

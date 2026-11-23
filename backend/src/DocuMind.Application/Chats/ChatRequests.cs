@@ -67,7 +67,27 @@ public sealed record CompleteChatTurnCommand(
     bool FallbackUsed,
     IReadOnlyList<string> GuardrailFlags,
     string? ErrorCode,
-    IReadOnlyList<Guid>? BlockedDocumentIds = null);
+    IReadOnlyList<Guid>? BlockedDocumentIds = null)
+{
+    /// <summary>The text the AI service asked to be saved as a memory (M5). Only an <see cref="ChatTurnOutcome.Answered"/> turn saves it.</summary>
+    public string? MemoryText { get; init; }
+
+    /// <summary>The new summary of the older messages (M5). Only an <see cref="ChatTurnOutcome.Answered"/> turn applies it.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>How many of the history messages that were SENT (counted from the first one sent) <see cref="Summary"/> stands for.</summary>
+    public int SummaryCoversMessages { get; init; }
+
+    /// <summary>
+    /// <see cref="Chat.SummarizedMessageCount"/> as the turn saw it when it started. The summary is applied only if the chat still has
+    /// exactly this count; null skips that check. Within a request the base is the value seen at the start; across concurrent requests
+    /// of one chat the last writer wins (text and count are always written together, so they stay consistent with each other).
+    /// </summary>
+    public int? SummaryBase { get; init; }
+
+    /// <summary>The un-summarised messages the turn did NOT send because of the cap (they are older than the ones sent).</summary>
+    public int SkippedMessages { get; init; }
+}
 
 /// <summary>The one request of the streaming use case: ask a question in a chat and get the answer as events.</summary>
 [RequiresAuthentication]
@@ -99,7 +119,15 @@ public sealed record CompletedChatTurn(Guid? MessageId);
 /// <summary>What <see cref="StartChatTurnCommand"/> hands to the AI call.</summary>
 /// <param name="AllowedFoldersTruncated">The caller can read more folders than <see cref="ChatLimits.MaxAllowedFolders"/>, so the answer
 /// could only draw on the first ones; the audit row says so (a user who finds documents "missing" has the explanation).</param>
-public sealed record ChatTurn(Guid ChatId, DateTimeOffset StartedAt, AiChatRequest Request, bool AllowedFoldersTruncated);
+/// <param name="SummaryBase">The chat's <see cref="Chat.SummarizedMessageCount"/> when the turn started.</param>
+/// <param name="SkippedMessages">Un-summarised messages left out of the request because more than <see cref="ChatLimits.MaxHistoryMessages"/> were waiting.</param>
+public sealed record ChatTurn(
+    Guid ChatId,
+    DateTimeOffset StartedAt,
+    AiChatRequest Request,
+    bool AllowedFoldersTruncated,
+    int SummaryBase = 0,
+    int SkippedMessages = 0);
 
 /// <summary>Limits of the chat that the AI service's contract (and a sane server) impose.</summary>
 public static class ChatLimits
@@ -107,8 +135,14 @@ public static class ChatLimits
     /// <summary>A question is at most this many characters (spec 5.1 step 3). The AI service enforces the same.</summary>
     public const int MaxQuestionLength = 2000;
 
-    /// <summary>How many of the latest messages of a chat go to the AI service (spec 6.6).</summary>
-    public const int HistoryWindow = 6;
+    /// <summary>The most un-summarised messages of a chat that go to the AI service (its contract accepts 20); it uses the last 6 as the window.</summary>
+    public const int MaxHistoryMessages = 20;
+
+    /// <summary>The AI service keeps the last messages of the history as its live window; a summary never covers them.</summary>
+    public const int LiveWindowMessages = 6;
+
+    /// <summary>The longest <c>memory</c> text read from the AI service; the Memories module refuses anything over 200 and says so in the audit flags.</summary>
+    public const int MaxMemoryEventLength = 500;
 
     /// <summary>The AI service accepts at most this many allowed folders. A user who can read more gets the first ones: fail closed.</summary>
     public const int MaxAllowedFolders = 500;

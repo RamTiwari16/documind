@@ -1,6 +1,8 @@
 using DocuMind.Api.Chats;
 using DocuMind.Api.Folders;
 using DocuMind.Api.Identity;
+using DocuMind.Application.Chats;
+using DocuMind.Application.Memories;
 using DocuMind.Domain.Contracts.Identity;
 using DocuMind.Domain.Folders;
 
@@ -42,6 +44,43 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     /// <summary>A chat that belongs to somebody else than the caller: the Viewer meets the Manager's, everybody else the Viewer's.</summary>
     private static Guid SomebodyElsesChat(SeededWorld world, string caller) =>
         world.Chats.Peek(caller == "viewer" ? "manager" : "viewer", "read");
+
+    /// <summary>A memory that belongs to somebody else than the caller: the Viewer meets the Manager's, everybody else the Viewer's.</summary>
+    private static Guid SomebodyElsesMemory(SeededWorld world, string caller) =>
+        world.Memories.Peek(caller == "viewer" ? "manager" : "viewer", "keep");
+
+    /// <summary>
+    /// One memory to keep and one to delete per caller, saved the way a user really saves one: the assistant is asked to remember it. Only
+    /// the rows about memories ask for this (a user may keep 20, and every test method starts from a fresh <see cref="SeededWorld"/>).
+    /// </summary>
+    private async Task SeedMemoriesAsync()
+    {
+        try
+        {
+            foreach (var caller in new[] { "viewer", "manager", "admin" })
+            {
+                var token = _world.TokenFor(caller);
+                foreach (var name in new[] { "keep", "delete" })
+                {
+                    var text = Words.Unique($"matrix {caller} {name}");
+                    factory.AiClient.Script = (_, _) => FakeAiChatClient.Events(
+                        FakeAiChatClient.Meta(), new AiTokenEvent("Noted."), new AiMemoryEvent(text), FakeAiChatClient.Done());
+                    var response = await _world.Client.SendAsync(
+                        HttpMethod.Post, $"/api/chats/{_world.Chats.Peek(caller, "ask")}/messages", new SendMessageRequest($"Remember that {text}"), token,
+                        completion: HttpCompletionOption.ResponseHeadersRead);
+                    response.StatusCode.ShouldBe(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+                    await Sse.ReadAllAsync(response);
+
+                    var mine = await ApiClient.ReadAsync<List<MemoryItem>>(await _world.Client.GetAsync("/api/me/memories", token));
+                    _world.Memories.Add(caller, name, mine.Single(m => m.Text == text).Id);
+                }
+            }
+        }
+        finally
+        {
+            factory.AiClient.Reset();
+        }
+    }
 
     /// <summary>Ready documents for the rows above: one per read-only row, and four (one per caller) for each row that uses one up.</summary>
     private async Task SeedDocumentsAsync()
@@ -183,6 +222,20 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
             HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound,
             UrlForCaller: (w, caller) => $"/api/chats/{SomebodyElsesChat(w, caller)}"),
 
+        // --- memories (M5). Every role may list and delete its OWN memories; somebody else's memory (an Admin's included) is a 404,
+        // exactly like an id that does not exist. There is no POST: memories are only created by the chat.
+
+        new("GET /api/me/memories", HttpMethod.Get, _ => "/api/me/memories", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
+
+        new("DELETE /api/me/memories/{id}", HttpMethod.Delete, w => $"/api/me/memories/{w.Memories.Peek("manager", "keep")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NoContent, HttpStatusCode.NoContent, HttpStatusCode.NoContent,
+            UrlForCaller: (w, caller) => $"/api/me/memories/{w.Memories.Take(caller, "delete")}"),
+
+        new("DELETE /api/me/memories/{others}", HttpMethod.Delete, w => $"/api/me/memories/{SomebodyElsesMemory(w, "viewer")}", _ => null,
+            HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound,
+            UrlForCaller: (w, caller) => $"/api/me/memories/{SomebodyElsesMemory(w, caller)}"),
+
         new("GET /health", HttpMethod.Get, _ => "/health", _ => null,
             HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
     ];
@@ -194,6 +247,10 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     public async Task Every_endpoint_answers_each_kind_of_caller_as_the_table_says(string name)
     {
         var row = Rows.Single(r => r.Name == name);
+        if (name.Contains("/api/me/memories", StringComparison.Ordinal))
+        {
+            await SeedMemoriesAsync();
+        }
 
         var expected = new (string Caller, HttpStatusCode Status)[]
         {

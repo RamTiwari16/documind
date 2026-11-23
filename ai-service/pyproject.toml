@@ -8,6 +8,9 @@ dependencies = [
     "google-genai>=3.3.0",
     "httpx>=0.28.1",
     "jinja2>=3.1.6",
+    # PII detection (M5, ADR-018). Pinned: its recognisers and its output are what the detector tests assert.
+    # It brings spaCy (blank English pipeline only, no model download), phonenumbers and tldextract.
+    "presidio-analyzer==2.2.366",
     "pydantic-settings>=2.16.2",
     "pypdf>=7.0.1",
     "qdrant-client>=1.20.0",
@@ -59,6 +62,16 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 files = ["app"]
+
+# Presidio is treated as untyped (its type information is not relied on), and the detector subclasses
+# two of its classes, which strict mode forbids for a base of unknown type.
+[[tool.mypy.overrides]]
+module = ["presidio_analyzer", "presidio_analyzer.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["app.adapters.pii.presidio_detector"]
+disallow_subclassing_any = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

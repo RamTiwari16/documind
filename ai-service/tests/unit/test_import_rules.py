@@ -223,3 +223,102 @@ def test_the_ingestion_worker_cannot_reach_the_chat_or_the_gemini_code() -> None
     }
     assert not closure & forbidden
     assert not any(name.startswith("app.api") for name in closure)
+
+
+# ---- M5: PII protection behind `adapters/pii/base.py` (ADR-018) --------------------------------
+
+PII_DETECTOR_FILE = "adapters/pii/presidio_detector.py"
+PII_LIBRARIES = ("presidio_analyzer", "presidio_anonymizer", "spacy", "phonenumbers", "tldextract")
+
+
+def _protected_files() -> list[Path]:
+    return [*(APP_ROOT / "core").rglob("*.py"), *(APP_ROOT / "services").rglob("*.py")]
+
+
+def _files_importing_the_detector() -> set[str]:
+    return {
+        file.relative_to(APP_ROOT).as_posix()
+        for file in APP_ROOT.rglob("*.py")
+        if any(
+            path[:4] == ["app", "adapters", "pii", "presidio_detector"]
+            for path in _imported_paths(file, APP_ROOT)
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from app.adapters.pii.presidio_detector import PresidioDetector",
+        "from app.adapters.pii import presidio_detector",
+        "import app.adapters.pii.presidio_detector",
+        "from ..adapters.pii.presidio_detector import PresidioDetector",
+    ],
+)
+def test_rule_flags_the_concrete_pii_adapter(fake_app: Path, source: str) -> None:
+    (fake_app / "core" / "bad.py").write_text(source + "\n")
+
+    assert find_forbidden_imports(fake_app, PROTECTED_PACKAGES) != []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from app.adapters.pii.base import PiiDetector, PiiSpan",
+        "from app.adapters.pii import base",
+        "from ..adapters.pii.base import PiiSpan",
+    ],
+)
+def test_rule_allows_the_pii_protocol(fake_app: Path, source: str) -> None:
+    (fake_app / "services" / "ok.py").write_text(source + "\n")
+
+    assert find_forbidden_imports(fake_app, PROTECTED_PACKAGES) == []
+
+
+def test_the_pii_modules_exist() -> None:
+    for name in ("__init__", "base", "presidio_detector"):
+        assert (APP_ROOT / "adapters" / "pii" / f"{name}.py").is_file(), name
+    for name in ("pii", "structured"):
+        assert (APP_ROOT / "core" / f"{name}.py").is_file(), name
+
+
+def test_core_and_services_import_only_the_pii_protocol_never_the_detector() -> None:
+    imported = {
+        ".".join(path[:4])
+        for file in _protected_files()
+        for path in _imported_paths(file, APP_ROOT)
+        if tuple(path[:3]) == ("app", "adapters", "pii")
+    }
+
+    assert imported == {"app.adapters.pii.base"}  # `core/pii.py` uses PiiSpan and PiiDetector
+
+
+@pytest.mark.parametrize("library", PII_LIBRARIES)
+def test_core_and_services_import_no_pii_library(library: str) -> None:
+    importers = {
+        name for name in _files_importing(library) if name.startswith(("core/", "services/"))
+    }
+
+    assert importers == set(), f"{library} is imported by {sorted(importers)}"
+
+
+def test_the_pii_libraries_are_imported_by_the_detector_adapter_only() -> None:
+    assert _files_importing("presidio_analyzer") == {PII_DETECTOR_FILE}
+    for library in PII_LIBRARIES:
+        assert _files_importing(library) <= {PII_DETECTOR_FILE}, library
+
+
+def test_the_pii_protocol_and_its_package_load_without_the_detector_or_its_libraries() -> None:
+    # `core/pii.py` imports `adapters/pii/base.py`, which runs `adapters/pii/__init__.py`: neither
+    # may pull in spaCy and Presidio (a slow import) just because core wants a type.
+    for name in ("base", "__init__"):
+        file = APP_ROOT / "adapters" / "pii" / f"{name}.py"
+        assert file.is_file(), name
+        assert not _top_level_modules(file) & set(PII_LIBRARIES), name
+        assert not any("presidio_detector" in path for path in _imported_paths(file, APP_ROOT)), (
+            name
+        )
+
+
+def test_only_the_composition_root_builds_the_presidio_detector() -> None:
+    assert _files_importing_the_detector() == {"chat_composition.py"}
