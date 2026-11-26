@@ -25,22 +25,19 @@ from typing import Any, Final
 import httpx
 
 from app.adapters.tools.base import ToolOutcome, ToolStatus
+from app.core.tools import TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
-TOOL_PATHS: Final[Mapping[str, str]] = {
-    "list_my_folders": "/internal/tools/list_my_folders",
-    "search_files": "/internal/tools/search_files",
-    "get_document_info": "/internal/tools/get_document_info",
-    "summarize_document": "/internal/tools/summarize_document",
-    "get_audit_stats": "/internal/tools/get_audit_stats",
-}
+# One fixed path per tool name, derived from the one table of tool names (`core/tools.py`).
+TOOL_PATHS: Final[Mapping[str, str]] = {name: f"/internal/tools/{name}" for name in TOOL_NAMES}
 MAX_TIMEOUT_SECONDS: Final = 10.0
 MAX_RESPONSE_BYTES: Final = 64 * 1024  # a result is capped by .NET and again by `core/tools`
 KEY_HEADER: Final = "X-Internal-Api-Key"
 TOKEN_HEADER: Final = "X-Context-Token"  # noqa: S105 (the name of a header, not a secret)
 CORRELATION_HEADER: Final = "X-Correlation-Id"
-_SAFE_CORRELATION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# .NET keeps exactly this form of correlation id and replaces anything else with a fresh one.
+_SAFE_CORRELATION_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 _ERROR_STATUS: Final[Mapping[int, ToolStatus]] = {
     401: "unauthorized",

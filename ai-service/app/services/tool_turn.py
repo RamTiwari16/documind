@@ -58,6 +58,7 @@ class ToolTurnResult:
     tokens_in: int = 0
     tokens_out: int = 0
     rejected_hits: int = 0  # chunks a faulty store returned outside the filter (dropped)
+    partial: bool = False  # the document has more chunks than were read (`summary_top_k`)
 
 
 class ToolTurn:
@@ -121,6 +122,7 @@ class ToolTurn:
             results: tuple[str, ...] = (),
             chunks: tuple[RetrievedChunk, ...] = (),
             rejected_hits: int = 0,
+            partial: bool = False,
         ) -> ToolTurnResult:
             return ToolTurnResult(
                 action,
@@ -130,6 +132,7 @@ class ToolTurn:
                 tokens_in=outcome.tokens_in,
                 tokens_out=outcome.tokens_out,
                 rejected_hits=rejected_hits,
+                partial=partial,
             )
 
         if not outcome.used:
@@ -143,8 +146,14 @@ class ToolTurn:
             store=self._store,
             document_id=uuid.UUID(outcome.document_id),
             allowed_folder_ids=request.allowed_folder_ids,
-            limit=self._config.summary_top_k,
+            limit=self._config.summary_top_k + 1,  # one more: that is how a longer document shows
         )
         if not read.chunks:
             return result("not_found", rejected_hits=read.rejected_hits)
-        return result("summarize", chunks=tuple(read.chunks), rejected_hits=read.rejected_hits)
+        kept = read.chunks[: self._config.summary_top_k]
+        return result(
+            "summarize",
+            chunks=tuple(kept),
+            rejected_hits=read.rejected_hits,
+            partial=len(read.chunks) > len(kept),
+        )

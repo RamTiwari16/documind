@@ -368,10 +368,14 @@ def test_an_instruction_in_a_file_name_stays_data_inside_a_json_string() -> None
     assert value["files"][0]["fileName"] == hostile  # kept as the data it is, not removed or run
 
 
-def test_a_long_file_name_is_cut() -> None:
-    value, truncated = parsed("search_files", search_result("n" * 500))
+def test_a_file_name_of_the_most_net_sends_is_not_cut_and_a_longer_one_is() -> None:
+    # .NET sends up to 200 characters per string: a legal value must not be flagged as cut.
+    value, truncated = parsed("search_files", search_result("n" * 200))
+    assert len(value["files"][0]["fileName"]) == 200
+    assert truncated is False
 
-    assert len(value["files"][0]["fileName"]) <= 120
+    value, truncated = parsed("search_files", search_result("n" * 500))
+    assert len(value["files"][0]["fileName"]) == 200
     assert truncated is True
 
 
@@ -380,8 +384,15 @@ def test_a_long_folder_name_is_cut() -> None:
 
     value, truncated = parsed("list_my_folders", result)
 
-    assert len(value["folders"][0]["name"]) <= 80
+    assert len(value["folders"][0]["name"]) == 200
     assert truncated is True
+
+
+def test_a_folder_name_of_200_characters_is_not_cut() -> None:
+    value, truncated = parsed("list_my_folders", folders_result("f" * 200))
+
+    assert len(value["folders"][0]["name"]) == 200
+    assert truncated is False
 
 
 def test_a_search_result_is_cut_to_ten_files() -> None:

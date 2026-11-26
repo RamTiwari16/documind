@@ -187,3 +187,35 @@ def test_the_breaker_settings_reach_the_resilient_client() -> None:
     )
 
     assert llm.breaker_settings == (2, 9.0)  # type: ignore[attr-defined]
+
+
+# ---- the relay's idle limit (review round 1) ----------------------------------------------------
+
+
+def test_the_relay_idle_limit_is_the_five_minutes_the_net_side_defaults_to() -> None:
+    from app.config import STREAM_IDLE_LIMIT_SECONDS
+
+    assert STREAM_IDLE_LIMIT_SECONDS == 300
+
+
+def test_the_default_settings_with_tools_on_stay_under_the_relay_limit_and_start_quietly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from app.chat_composition import warn_if_silence_can_exceed_the_relay_limit
+    from app.config import STREAM_IDLE_LIMIT_SECONDS
+
+    settings = settings_with(
+        gemini_api_key="g" * 20,
+        llm_model_main="main",
+        llm_model_small="small",
+        ollama_model="llama",
+        tools_base_url="http://api:8080",
+    )
+
+    with caplog.at_level(logging.WARNING):
+        warn_if_silence_can_exceed_the_relay_limit(settings)
+
+    assert settings.worst_case_first_token_seconds <= STREAM_IDLE_LIMIT_SECONDS
+    assert [r for r in caplog.records if "longest silence" in r.getMessage()] == []

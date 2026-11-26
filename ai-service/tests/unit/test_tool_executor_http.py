@@ -20,7 +20,7 @@ from tests.tool_helpers import ALL_TOOLS, CONTEXT_TOKEN, DOC_ID
 
 BASE = "http://dotnet-api:8080"
 API_KEY = "internal-key-SENTINEL-0123456789abcdef0123456789"
-CORRELATION = "corr-1234.abc:x"
+CORRELATION = "corr-1234.abc_x"
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -147,7 +147,19 @@ async def test_a_name_that_is_not_one_of_the_five_makes_no_request(name: str) ->
     assert outcome.status == "error"
 
 
-@pytest.mark.parametrize("unsafe", ["abc\r\nX-Evil: 1", "has space", "x" * 300, ""])
+async def test_a_correlation_id_the_net_side_would_keep_is_sent_unchanged() -> None:
+    # .NET keeps exactly [A-Za-z0-9._-]{1,64} and replaces anything else with a fresh id.
+    executor, seen = executor_with(lambda _: ok_body())
+    longest = "A-z_0.9" + "x" * 57  # 64 characters
+
+    await run(executor, correlation=longest)
+
+    assert seen[0].headers["X-Correlation-Id"] == longest
+
+
+@pytest.mark.parametrize(
+    "unsafe", ["abc\r\nX-Evil: 1", "has space", "x" * 300, "x" * 65, "with:colon", ""]
+)
 async def test_an_unsafe_correlation_id_is_never_put_in_a_header(unsafe: str) -> None:
     executor, seen = executor_with(lambda _: ok_body())
 

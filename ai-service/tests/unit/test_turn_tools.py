@@ -1119,7 +1119,8 @@ async def test_the_document_is_read_inside_the_callers_folders_and_never_searche
         tool_request("Summarise the leave policy document", allowed_tools=ALL_TOOLS),
     )
 
-    assert store.document_reads == [(DOC_UUID, [HR_FOLDER], 10)]
+    # one more than the summary reads (10): that is how the loop knows the document is longer
+    assert store.document_reads == [(DOC_UUID, [HR_FOLDER], 11)]
     assert store.searches == []
 
 
@@ -1516,3 +1517,136 @@ def test_the_audit_tool_brings_its_two_date_arguments_with_it() -> None:
 
     assert set(schema["properties"]) == {"action", "tool", "from", "to"}
     assert schema["properties"]["tool"]["enum"] == ["get_audit_stats"]
+
+
+# ---- the client leaves in the middle of the tool loop -------------------------------------------
+
+
+class WatchedExecutor(FakeToolExecutor):
+    """A slow executor that says when it is in flight and whether it was cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__(delay=60.0)
+        self.entered = asyncio.Event()
+        self.cancelled = False
+
+    async def execute(self, **kwargs: Any) -> Any:
+        self.entered.set()
+        try:
+            return await super().execute(**kwargs)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+
+def lookup_llm() -> FakeLlmClient:
+    return scripted_llm(
+        intent=intent_reply("file_lookup"),
+        tool_choice=[choose("list_my_folders"), no_tool()],
+        answer=answering("Never shown."),
+    )
+
+
+async def test_a_client_that_leaves_during_a_tool_call_cancels_it_and_leaves_nothing_open() -> None:
+    store = await hr_and_finance_store()
+    executor = WatchedExecutor()
+    llm = lookup_llm()
+    orchestrator = make_orchestrator(store, llm, executor)
+    seen: list[ChatEvent] = []
+
+    async def consume() -> None:
+        async for event in orchestrator.run(tool_request()):
+            seen.append(event)
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(executor.entered.wait(), timeout=3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert executor.cancelled  # the in-flight call was cancelled, not left running
+    assert tool_events_of(seen) == [("list_my_folders", "running")]  # and no later event
+    assert tasks_of(llm) == ["intent", "tool_choice"]  # no further model call
+    assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+
+async def test_a_consumer_that_stops_after_the_running_event_never_starts_the_call() -> None:
+    store = await hr_and_finance_store()
+    executor = WatchedExecutor()
+    llm = lookup_llm()
+    events = make_orchestrator(store, llm, executor).run(tool_request())
+
+    first = await anext(events)
+    await events.aclose()  # the response closes the generator when the client goes away
+
+    assert first == ToolEvent("list_my_folders", "running")
+    assert executor.calls == []
+    assert tasks_of(llm) == ["intent", "tool_choice"]
+    with pytest.raises(StopAsyncIteration):
+        await anext(events)  # nothing more is ever produced
+    assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+
+# ---- a document longer than what the summary reads ----------------------------------------------
+
+LONG_NOTE = "covers only the first part"
+
+
+async def long_document_store(chunks: int) -> SpyStore:
+    store = SpyStore()
+    await store.upsert(
+        [
+            chunk_point(
+                folder=HR_FOLDER,
+                text=f"leave policy days CHUNK-{n}",
+                file_name="leave.pdf",
+                page=n + 1,
+                chunk_no=n,
+                document=DOC_UUID,
+            )
+            for n in range(chunks)
+        ]
+    )
+    return store
+
+
+async def summarize_long(chunks: int) -> tuple[FakeLlmClient, list[ChatEvent]]:
+    store = await long_document_store(chunks)
+    executor = FakeToolExecutor(ok(search_result("leave.pdf")), ok(summarize_result()))
+    llm = summary_llm()
+    events = await collect_events(
+        make_orchestrator(store, llm, executor),
+        tool_request("Summarise the leave policy document", allowed_tools=ALL_TOOLS),
+    )
+    return llm, events
+
+
+async def test_a_longer_document_is_summarised_from_its_first_chunks_and_says_so() -> None:
+    llm, events = await summarize_long(12)
+
+    [prompt] = llm.prompts("summarize")
+    assert "CHUNK-9" in prompt  # the first ten chunks (0 to 9) were read ...
+    assert "CHUNK-10" not in prompt  # ... and not the rest
+    assert LONG_NOTE in prompt  # the model is told the summary is partial
+    assert citations_of(events).citations
+
+
+async def test_a_document_that_fits_the_read_gets_no_partial_note() -> None:
+    llm, _ = await summarize_long(10)
+
+    [prompt] = llm.prompts("summarize")
+    assert "CHUNK-9" in prompt
+    assert LONG_NOTE not in prompt
+
+
+async def test_the_summary_of_a_search_is_unchanged_it_never_gets_the_partial_note() -> None:
+    store = await hr_and_finance_store()
+    llm = scripted_llm(
+        intent=intent_reply("document_summary"), summarize=answering("Twenty days [1].")
+    )
+
+    await collect_events(
+        make_orchestrator(store, llm, None), tool_request("Summarise the leave policy")
+    )
+
+    assert LONG_NOTE not in llm.prompts("summarize")[0]
