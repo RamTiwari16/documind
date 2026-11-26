@@ -111,8 +111,11 @@ def test_the_m5_settings_are_documented_in_env_example_with_the_defaults_of_the_
 def test_no_separate_timeout_exists_for_the_intent_and_summary_calls() -> None:
     timeouts = {name for name in Settings.model_fields if "timeout" in name}
 
+    # M6 added the limit of one tool call (spec 5.2: ten seconds); the tool choice itself is a
+    # small-model call and shares `llm_rewrite_timeout_seconds` like the three older ones.
     assert timeouts == {
         "llm_timeout_seconds",
         "ollama_timeout_seconds",
         "llm_rewrite_timeout_seconds",
+        "tool_timeout_seconds",
     }

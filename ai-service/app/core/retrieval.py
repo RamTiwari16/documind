@@ -17,7 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from app.adapters.embeddings.base import EmbeddingModel
-from app.adapters.vectorstore.base import SearchHit, VectorStore
+from app.adapters.vectorstore.base import SearchHit, StoredChunk, VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ async def retrieve(
     malformed = 0
     seen: set[str] = set()
     for hit in accepted:
-        chunk = _to_chunk(hit, len(chunks) + 1)
+        chunk = _to_chunk(hit.id, hit.payload, hit.score, len(chunks) + 1)
         if chunk is None or hit.id in seen:
             malformed += 1
             continue
@@ -92,8 +92,67 @@ async def retrieve(
     return RetrievalResult(chunks, rejected, malformed, list(vector))
 
 
-def _to_chunk(hit: SearchHit, n: int) -> RetrievedChunk | None:
-    payload: dict[str, Any] = hit.payload
+async def read_document(
+    *,
+    store: VectorStore,
+    document_id: UUID,
+    allowed_folder_ids: Sequence[UUID],
+    limit: int,
+) -> RetrievalResult:
+    """The first `limit` chunks of ONE document (M6, `summarize_document`), inside the folders the
+    caller may read. Two rules, as in `retrieve`:
+
+    * No folders means no read: the store is not called ("no folders" is never "every folder").
+    * The store is asked to filter by the document id AND the folders, but its answer is not
+      trusted: a chunk of another document or another folder is dropped here and counted.
+
+    The chunks are numbered 1, 2, ... in chunk order, the numbers the answer cites with `[n]`.
+    """
+    folders = sorted(set(allowed_folder_ids), key=str)
+    allowed = {str(folder_id) for folder_id in folders}
+    if not allowed or limit < 1:
+        return RetrievalResult([])
+
+    stored = await store.document_chunks(document_id, folders, limit)
+
+    wanted = str(document_id)
+    accepted: list[StoredChunk] = []
+    rejected = 0
+    for item in stored:
+        if item.payload.get("folderId") in allowed and item.payload.get("documentId") == wanted:
+            accepted.append(item)
+        else:
+            rejected += 1
+    if rejected:
+        logger.warning(
+            "the vector store returned %d chunk(s) outside the filter: dropped", rejected
+        )
+
+    chunks: list[RetrievedChunk] = []
+    malformed = 0
+    seen: set[str] = set()
+    for item in sorted(accepted, key=_chunk_order):
+        chunk = _to_chunk(item.id, item.payload, 1.0, len(chunks) + 1)
+        if chunk is None or item.id in seen:
+            malformed += 1
+            continue
+        seen.add(item.id)
+        chunks.append(chunk)
+        if len(chunks) == limit:
+            break
+    if malformed:
+        logger.warning("%d stored chunk(s) had no usable payload: skipped", malformed)
+    return RetrievalResult(chunks, rejected, malformed)
+
+
+def _chunk_order(item: StoredChunk) -> tuple[int, str]:
+    number = item.payload.get("chunkNo")
+    return (number if isinstance(number, int) else 0, item.id)
+
+
+def _to_chunk(
+    chunk_id: str, payload: dict[str, Any], score: float, n: int
+) -> RetrievedChunk | None:
     text, document_id, folder_id = (
         payload.get("text"),
         payload.get("documentId"),
@@ -111,13 +170,13 @@ def _to_chunk(hit: SearchHit, n: int) -> RetrievedChunk | None:
         return None  # a malformed point is skipped, never shown
     return RetrievedChunk(
         n=n,
-        chunk_id=hit.id,
+        chunk_id=chunk_id,
         document_id=document_id,
         folder_id=folder_id,
         file_name=file_name,
         page=page,
         chunk_no=chunk_no,
         text=text,
-        score=hit.score,
+        score=score,
         injection_suspected=bool(payload.get("injectionSuspected", False)),
     )

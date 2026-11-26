@@ -177,12 +177,16 @@ async def complete_structured[T: BaseModel](
     model: type[T],
     deadline_seconds: float | None = None,
     retry_delay_seconds: float = TRANSIENT_RETRY_DELAY_SECONDS,
+    schema: dict[str, Any] | None = None,
 ) -> StructuredResult[T]:
     """Asks for JSON in the schema of `model` and validates the reply strictly (no coercion, no
     code fences, nothing before or after the JSON). An invalid or truncated reply is asked for once
     more with the same request; a transient provider error is retried once; any other provider
-    error ends the call at once. Everything is inside `deadline_seconds` (None: no deadline)."""
-    asked = replace(request, response_schema=schema_for(model))
+    error ends the call at once. Everything is inside `deadline_seconds` (None: no deadline).
+
+    `schema` replaces the schema derived from `model` when the caller narrows it per request (the
+    tool choice puts the OFFERED tools in an enum); the reply is still validated against `model`."""
+    asked = replace(request, response_schema=schema if schema is not None else schema_for(model))
     tally = _Tally()
     retry_until = retry_until_for(deadline_seconds)
     try:
