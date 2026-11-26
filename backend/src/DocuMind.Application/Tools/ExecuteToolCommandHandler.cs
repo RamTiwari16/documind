@@ -35,6 +35,9 @@ public sealed class ExecuteToolCommandHandler(
     IQueryHandler<SummarizeDocumentToolQuery, SummarizeDocumentResult> summarizeDocument,
     IQueryHandler<GetAuditStatsToolQuery, AuditStatistics> getAuditStats) : ICommandHandler<ExecuteToolCommand, ToolResponse>
 {
+    /// <summary>The error code of a call whose caller dropped the connection before the answer (recorded in the audit row only).</summary>
+    private const string CallerAbortedCode = "caller_aborted";
+
     private delegate Task<Result<object>> Runner(CancellationToken cancellationToken);
 
     public async Task<Result<ToolResponse>> Handle(ExecuteToolCommand command, CancellationToken cancellationToken)
@@ -46,7 +49,7 @@ public sealed class ExecuteToolCommandHandler(
 
         var started = Stopwatch.GetTimestamp();
         var known = ToolCatalog.IsKnown(command.ToolName);
-        var tool = known ? command.ToolName : "unknown"; // what the AI service typed is never recorded
+        var tool = known ? command.ToolName : ToolCallDetails.UnknownTool; // what the AI service typed is never recorded
         var shape = known ? ToolCallAudit.ShapeOf(tool, command.Arguments) : "{}";
 
         async Task<Result<ToolResponse>> Refuse(string action, AuditOutcome outcome, string toolOutcome, Error error)
@@ -85,13 +88,16 @@ public sealed class ExecuteToolCommandHandler(
         }
         catch (OperationCanceledException)
         {
-            throw; // the caller went away: nobody reads an answer, and nothing is audited as the tool's fault
+            // The caller went away (the AI service gives up and drops the connection): nobody reads an answer, but the call happened and
+            // leaves its row, saved with a token of its own because the caller's is already cancelled. Then the cancellation goes on.
+            await TryRecordFailureAsync(command, userId, tool, shape, started, CallerAbortedCode);
+            throw;
         }
         catch (Exception)
         {
             // A fault inside a tool is still a call that happened. The audit row says so (no exception text in it), and the exception goes on
             // to the host's handler, which logs it and answers 500.
-            await TryRecordFaultAsync(command, userId, tool, shape, started);
+            await TryRecordFailureAsync(command, userId, tool, shape, started, "tool_error");
             throw;
         }
 
@@ -181,19 +187,19 @@ public sealed class ExecuteToolCommandHandler(
             "Chat",
             command.ChatId.ToString(),
             // The tool name is one of the catalog or "unknown"; the error is one of a fixed set of codes: no typed text.
-            errorCode is null ? $"tool={tool}" : $"tool={tool};error={errorCode}",
+            ToolCallDetails.Format(tool, errorCode),
             new AuditAiDetails(LatencyMs: (int)Math.Min(milliseconds, int.MaxValue), ToolCallsJson: ToolCallAudit.CallJson(tool, toolOutcome, milliseconds, shape))));
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task TryRecordFaultAsync(ExecuteToolCommand command, Guid userId, string tool, string shape, long started)
+    private async Task TryRecordFailureAsync(ExecuteToolCommand command, Guid userId, string tool, string shape, long started, string errorCode)
     {
         try
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await RecordAsync(command, userId, AuditActions.ToolFailed, AuditOutcome.Failure, tool, ToolCallAudit.OutcomeError, shape, started, "tool_error", limit.Token);
+            await RecordAsync(command, userId, AuditActions.ToolFailed, AuditOutcome.Failure, tool, ToolCallAudit.OutcomeError, shape, started, errorCode, limit.Token);
         }
-#pragma warning disable CA1031 // The tool already failed; failing to audit that must not hide why.
+#pragma warning disable CA1031 // The call already failed; failing to audit that must not hide why.
         catch (Exception)
 #pragma warning restore CA1031
         {

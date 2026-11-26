@@ -237,6 +237,11 @@ public class ExecuteToolCommandHandlerTests
 
     public static TheoryData<string?> BadAuditRanges => new()
     {
+        """{"to":"0001-01-01"}""",
+        """{"to":"0001-01-05"}""",
+        """{"from":"9999-12-31"}""",
+        """{"from":"9999-12-31T23:59:59Z","to":"9999-12-31T23:59:59Z"}""",
+        """{"from":"0001-01-01","to":"9999-12-31"}""",
         """{"from":"not a date"}""",
         """{"from":"2026-11-01","to":"2026-10-01"}""",
         """{"from":"2026-01-01","to":"2026-11-04"}""",
@@ -336,14 +341,47 @@ public class ExecuteToolCommandHandlerTests
     }
 
     [Fact]
-    public async Task The_production_limit_is_ten_seconds()
+    public async Task A_timeout_is_recorded_with_the_timeout_error_code()
     {
-        new FixedToolSettings().ToolTimeout.ShouldBe(TimeSpan.FromSeconds(10));
-        await Task.CompletedTask;
+        var w = new ToolsWorld(Role.Viewer, timeout: TimeSpan.FromMilliseconds(50));
+        w.Folders.ListReadableAsync(Arg.Any<Guid>(), Arg.Any<Role>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                return (IReadOnlyList<AccessibleFolder>)[];
+            });
+
+        await w.RunAsync("list_my_folders");
+
+        w.Audit.Entries.Single().Details.ShouldBe("tool=list_my_folders;error=tool_timeout");
     }
 
     [Fact]
-    public async Task A_caller_that_goes_away_is_a_cancellation_not_a_timeout()
+    public async Task A_caller_that_goes_away_is_still_audited_as_one_failed_call_and_the_cancellation_goes_on()
+    {
+        // The AI service gives up after 10 seconds and drops the connection: the call happened and must leave its row anyway.
+        var w = new ToolsWorld(Role.Viewer);
+        using var gone = new CancellationTokenSource();
+        w.Folders.ListReadableAsync(Arg.Any<Guid>(), Arg.Any<Role>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                await gone.CancelAsync();
+                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                return (IReadOnlyList<AccessibleFolder>)[];
+            });
+
+        await Should.ThrowAsync<OperationCanceledException>(() => w.RunAsync("list_my_folders", null, gone.Token));
+
+        var entry = w.Audit.Entries.ShouldHaveSingleItem();
+        entry.Action.ShouldBe(AuditActions.ToolFailed);
+        entry.Outcome.ShouldBe(AuditOutcome.Failure);
+        entry.UserId.ShouldBe(w.UserId);
+        entry.Details.ShouldBe("tool=list_my_folders;error=caller_aborted");
+        w.Db.SaveCalls.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task The_row_of_an_aborted_call_is_saved_with_a_token_of_its_own_not_the_cancelled_one_of_the_caller()
     {
         var w = new ToolsWorld(Role.Viewer);
         using var gone = new CancellationTokenSource();
@@ -356,6 +394,8 @@ public class ExecuteToolCommandHandlerTests
             });
 
         await Should.ThrowAsync<OperationCanceledException>(() => w.RunAsync("list_my_folders", null, gone.Token));
+
+        await w.Db.Context.Received(1).SaveChangesAsync(Arg.Is<CancellationToken>(token => !token.IsCancellationRequested));
     }
 
     [Fact]

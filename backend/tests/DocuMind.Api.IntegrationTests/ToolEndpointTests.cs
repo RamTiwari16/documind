@@ -387,6 +387,20 @@ public class ToolEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
         call.Json.GetProperty("code").GetString().ShouldBe("invalid_arguments");
     }
 
+    [SqlServerTheory]
+    [InlineData("0001-01-01", null)]
+    [InlineData("0001-01-05", null)]
+    [InlineData(null, "9999-12-31")]
+    public async Task A_date_at_the_edge_of_what_a_date_can_be_is_a_422_not_a_server_error(string? to, string? from)
+    {
+        var admin = await SeededAsync("admin");
+
+        var call = await AsAsync(admin, "get_audit_stats", new Dictionary<string, string?> { ["to"] = to, ["from"] = from }.Where(p => p.Value is not null).ToDictionary(p => p.Key, p => p.Value));
+
+        call.Status.ShouldBe((HttpStatusCode)422, call.Body);
+        call.Json.GetProperty("code").GetString().ShouldBe("invalid_arguments");
+    }
+
     [SqlServerFact]
     public async Task A_name_query_over_100_characters_and_an_audit_range_over_90_days_are_422()
     {
@@ -515,6 +529,21 @@ public class ToolEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
         byUnderscore.Result.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("documentId").GetGuid()).ShouldBe([underscore.Id]);
         wildcardOnly.Result.GetProperty("files").EnumerateArray()
             .ShouldAllBe(f => f.GetProperty("fileName").GetString()!.Contains('%', StringComparison.Ordinal), "a lone % matches only names that contain a percent sign");
+    }
+
+    [SqlServerFact]
+    public async Task An_opening_bracket_in_the_name_query_is_a_plain_character_and_not_a_character_class()
+    {
+        var word = Words.Unique("brk").Replace(" ", string.Empty, StringComparison.Ordinal);
+        var literal = await ReadyDocumentAsync(_world.CircularsId, $"{word}[a].pdf");
+        await ReadyDocumentAsync(_world.CircularsId, $"{word}a.pdf");
+        var viewer = await SeededAsync("viewer");
+
+        var byClass = await AsAsync(viewer, "search_files", new { nameQuery = $"{word}[a]" });
+        var lone = await AsAsync(viewer, "search_files", new { nameQuery = $"{word}[" });
+
+        byClass.Result.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("documentId").GetGuid()).ShouldBe([literal.Id]);
+        lone.Result.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("documentId").GetGuid()).ShouldBe([literal.Id]);
     }
 
     [SqlServerFact]
@@ -677,6 +706,36 @@ public class ToolEndpointTests(ChatApiFactory factory) : IClassFixture<ChatApiFa
         call.GetProperty("tool").GetString().ShouldBe("list_my_folders");
         call.GetProperty("outcome").GetString().ShouldBe("ok");
         call.GetProperty("ms").GetInt64().ShouldBeGreaterThanOrEqualTo(0);
+    }
+
+    [SqlServerFact]
+    public async Task A_correlation_id_of_64_plain_characters_is_kept_end_to_end_on_the_internal_route()
+    {
+        var caller = await SeededAsync("viewer");
+        var correlation = new string('a', 20) + "-._" + new string('Z', 20) + new string('9', 21);
+        correlation.Length.ShouldBe(64);
+
+        var call = await AsAsync(caller, "list_my_folders", correlation: correlation);
+
+        call.Response.Headers.GetValues("X-Correlation-Id").ShouldBe([correlation]);
+        (await ToolAuditAsync(caller.ChatId)).ShouldHaveSingleItem().CorrelationId.ShouldBe(correlation);
+    }
+
+    [SqlServerFact]
+    public async Task A_user_with_two_roles_is_not_active_for_the_tool_endpoint_it_fails_closed()
+    {
+        var caller = await NewCallerAsync(Role.Viewer);
+        (await AsAsync(caller, "list_my_folders")).Status.ShouldBe(HttpStatusCode.OK);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.UserRoles.Add(new Microsoft.AspNetCore.Identity.IdentityUserRole<Guid> { UserId = caller.UserId, RoleId = RoleIds.For(Role.Admin) });
+            await db.SaveChangesAsync();
+        }
+
+        (await AsAsync(caller, "list_my_folders")).Status.ShouldBe(HttpStatusCode.Unauthorized);
+        (await AsAsync(caller, "get_audit_stats")).Status.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
     [SqlServerFact]

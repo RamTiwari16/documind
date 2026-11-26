@@ -314,13 +314,23 @@ public class ContextTokenTests
     }
 
     [Fact]
-    public void The_defaults_are_120_seconds_5_calls_and_a_10_second_tool_limit()
+    public void The_defaults_are_120_seconds_5_calls_and_an_8_second_tool_limit()
     {
         var defaults = new ToolsOptions();
 
         defaults.ContextTokenSeconds.ShouldBe(120);
         defaults.MaxCallsPerToken.ShouldBe(5);
-        defaults.ToolTimeoutSeconds.ShouldBe(10);
+        defaults.ToolTimeoutSeconds.ShouldBe(8, "shorter than the 10 seconds after which the AI service gives up, so the 504 is what it sees");
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(20, 10)]
+    public void The_edges_of_the_call_cap_and_the_tool_limit_are_accepted(int calls, int timeoutSeconds)
+    {
+        Validator(TestSecrets.HexKey(), TestSecrets.HexKey())
+            .Validate(null, new ToolsOptions { ContextTokenKey = TestSecrets.HexKey(), MaxCallsPerToken = calls, ToolTimeoutSeconds = timeoutSeconds })
+            .Succeeded.ShouldBeTrue();
     }
 
     [Theory]

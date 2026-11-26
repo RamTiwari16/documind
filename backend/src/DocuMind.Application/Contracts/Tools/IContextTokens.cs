@@ -1,7 +1,11 @@
 namespace DocuMind.Application.Contracts.Tools;
 
 /// <summary>A freshly issued token. <see cref="Value"/> is a secret for the AI service's next few tool calls: it goes into the chat request and nowhere else.</summary>
-public sealed record ContextToken(string Value, DateTimeOffset ExpiresAt);
+public sealed record ContextToken(string Value, DateTimeOffset ExpiresAt)
+{
+    // The default would print Value, a secret: a log line or a failure message must never show it.
+    public override string ToString() => $"ContextToken {{ ExpiresAt = {ExpiresAt:O} }}";
+}
 
 /// <summary>
 /// What a valid token says: WHO asked and in WHICH chat, and when it stops being valid. It says nothing about what the user may do: the

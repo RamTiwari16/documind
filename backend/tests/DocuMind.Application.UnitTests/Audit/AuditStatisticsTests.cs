@@ -110,6 +110,26 @@ public class AuditStatisticsTests
     }
 
     [Fact]
+    public async Task The_top_flags_are_computed_from_the_newest_rows_when_there_are_more_than_the_cap()
+    {
+        for (var i = 0; i < AuditStatisticsService.MaxFlagRows; i++)
+        {
+            Row(AuditActions.ChatMessageAnswered, daysAgo: 5, ai: new AuditAiDetails(GuardrailFlags: "old_flag"));
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            Row(AuditActions.ChatMessageAnswered, daysAgo: 1, ai: new AuditAiDetails(GuardrailFlags: "new_flag"));
+        }
+
+        var stats = await Service().GetAsync(From, To, CancellationToken.None);
+
+        stats.TopFlags.Single(f => f.Flag == "new_flag").Count.ShouldBe(10, "the newest rows win");
+        stats.TopFlags.Single(f => f.Flag == "old_flag").Count.ShouldBe(AuditStatisticsService.MaxFlagRows - 10);
+        stats.Turns.Answered.ShouldBe(AuditStatisticsService.MaxFlagRows + 10, "the counts use every row");
+    }
+
+    [Fact]
     public async Task Tool_calls_are_counted_in_total_and_by_tool_from_the_per_call_rows()
     {
         Row(AuditActions.ToolCalled, details: "tool=search_files");

@@ -120,7 +120,12 @@ public sealed class GetAuditStatsToolHandler(IAuditStatistics statistics, IClock
 {
     public async Task<Result<AuditStatistics>> Handle(GetAuditStatsToolQuery query, CancellationToken cancellationToken)
     {
-        var (from, to) = GetAuditStatsRange.Resolve(query, clock.UtcNow);
+        // The validator has already refused every range that cannot be resolved; this is the same rule again, never an exception.
+        if (!GetAuditStatsRange.TryResolve(query, clock.UtcNow, out var from, out var to))
+        {
+            return Result.Failure<AuditStatistics>(ToolErrors.InvalidArguments);
+        }
+
         var stats = await statistics.GetAsync(from, to, cancellationToken);
 
         return stats with { TopFlags = stats.TopFlags.Take(ToolLimits.MaxTopFlags).ToList() };

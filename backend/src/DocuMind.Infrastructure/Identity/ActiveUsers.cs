@@ -20,15 +20,18 @@ public sealed class ActiveUsers(AppDbContext db, IClock clock) : IActiveUsers
             join userRole in db.UserRoles on user.Id equals userRole.UserId
             join role in db.Roles on userRole.RoleId equals role.Id
             select new { user.Id, user.LockoutEnabled, user.LockoutEnd, RoleName = role.Name })
-            .FirstOrDefaultAsync(cancellationToken);
+            .Take(2)
+            .ToListAsync(cancellationToken);
 
-        if (row is null || !RoleNames.TryParse(row.RoleName, out var parsed))
+        // Fail closed, like the login: exactly ONE role. A user with none, or with two (which the role change never creates), is not active.
+        if (row.Count != 1 || !RoleNames.TryParse(row[0].RoleName, out var parsed))
         {
             return null;
         }
 
         // The same rule as the login: locked while the lock-out is enabled and has not ended.
-        var locked = row is { LockoutEnabled: true, LockoutEnd: { } end } && end >= clock.UtcNow;
-        return locked ? null : new ActiveUser(row.Id, parsed);
+        var only = row[0];
+        var locked = only is { LockoutEnabled: true, LockoutEnd: { } end } && end >= clock.UtcNow;
+        return locked ? null : new ActiveUser(only.Id, parsed);
     }
 }
