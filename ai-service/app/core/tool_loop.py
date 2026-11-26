@@ -14,6 +14,11 @@ most one tool call. The reply is data, never a decision about access:
 * A call that comes back denied, failed, invalid, limited or late ends the loop. A `tool` event
   (`running`, then `ok`, `denied` or `error`) is sent before and after each call, so the relay never
   waits long in silence.
+* `tool_limit_reached` means exactly this: the iteration cap was reached, i.e. the third call
+  (the configured maximum) ran and succeeded, so the loop stopped WITHOUT asking the model again.
+  It does not mean the model wanted a fourth call: that cannot be known without one more paid
+  model call, which the loop does not make. A three-step chain that was complete is flagged too.
+  It is also set when .NET answers 429 (more calls than one token may make).
 * The context token is passed to the executor and nowhere else: it is not in a prompt, an event, a
   log line or an error. The loop logs only a tool name and an exception type.
 
@@ -256,7 +261,7 @@ class ToolLoop:
                 document_id = str(found)
                 break  # the document is read next: nothing more to ask a tool
             if iteration + 1 >= limit:
-                flag(guardrails.TOOL_LIMIT_REACHED)
+                flag(guardrails.TOOL_LIMIT_REACHED)  # the cap was reached: see the module docstring
 
         yield LoopResult(tuple(records), tuple(flags), tokens_in, tokens_out, document_id)
 

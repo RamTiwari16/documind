@@ -8,6 +8,7 @@ from jinja2 import UndefinedError
 
 from app.core.chat_models import ChatUser, HistoryMessage
 from app.core.prompt_builder import PROMPTS_DIR, PromptBuilder, template_version
+from app.core.retrieval import RetrievedChunk
 from tests.tool_helpers import NON_ADMIN_TOOLS
 
 BUILDER = PromptBuilder()
@@ -192,3 +193,32 @@ def test_a_hostile_user_name_stays_one_clean_line_in_the_tools_system_prompt() -
     user_line = next(line for line in system.splitlines() if line.startswith("User:"))
     assert "<" not in user_line
     assert "Hindi" in system
+
+
+# ---- the summary of a document that was read only in part ---------------------------------------
+
+
+def test_a_partial_document_summary_says_it_covers_only_the_first_part() -> None:
+    chunk = _sample_chunk()
+
+    partial = BUILDER.render_summarize(chunks=[chunk], question="Summarise it", partial=True)
+    whole = BUILDER.render_summarize(chunks=[chunk], question="Summarise it")
+
+    assert "covers only the first part" in partial
+    assert "covers only the first part" not in whole
+    assert whole == BUILDER.render_summarize(chunks=[chunk], question="Summarise it", partial=False)
+
+
+def _sample_chunk() -> RetrievedChunk:
+    return RetrievedChunk(
+        n=1,
+        chunk_id="c1",
+        document_id="d",
+        folder_id="f",
+        file_name="leave.pdf",
+        page=1,
+        chunk_no=0,
+        text="Twenty days of leave.",
+        score=1.0,
+        injection_suspected=False,
+    )

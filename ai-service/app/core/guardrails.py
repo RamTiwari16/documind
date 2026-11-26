@@ -61,7 +61,9 @@ FOLDER_HINT_IGNORED = "folder_hint_ignored"
 TOOL_USED = "tool_used"  # at least one tool call succeeded and its result was used
 TOOL_DENIED = "tool_denied"  # .NET refused a call (401 or 403)
 TOOL_FAILED = "tool_failed"  # a call timed out or failed, or its result was not the contract
-TOOL_LIMIT_REACHED = "tool_limit_reached"  # three iterations were used, or .NET said 429
+# The iteration cap was reached (the last allowed call ran, the model was not asked again; not
+# "the model wanted more"), or .NET answered 429.
+TOOL_LIMIT_REACHED = "tool_limit_reached"
 TOOL_CHOICE_DEFAULTED = "tool_choice_defaulted"  # the choice call failed or was unusable: no tool
 TOOL_RESULT_TRUNCATED = "tool_result_truncated"  # a result was cut to its caps before the prompt
 TOOL_ARGS_INVALID = "tool_args_invalid"  # an unoffered tool or invalid arguments: nothing was sent

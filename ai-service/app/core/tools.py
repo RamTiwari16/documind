@@ -44,18 +44,15 @@ INTENT_TOOL_POOL: Final[Mapping[str, tuple[str, ...]]] = {
     "admin_query": ("get_audit_stats",),
 }
 
-# The caps of the contract: .NET cuts to the same numbers, Python cuts again (it does not trust it).
+# The caps of the contract. .NET cuts a list to these sizes and a string to 200 characters; Python
+# cuts again (it does not trust it) to exactly the same numbers, so a legal value is never cut and
+# flagged `tool_result_truncated`. `tests/unit/test_tool_contract.py` pins them all in one place.
 MAX_FOLDERS: Final = 50
 MAX_FILES: Final = 10
 MAX_TOP_FLAGS: Final = 10
 MAX_BY_TOOL: Final = 10
-MAX_NAME_QUERY_CHARS: Final = 100
-MAX_FILE_NAME_CHARS: Final = 120
-MAX_FOLDER_NAME_CHARS: Final = 80
-MAX_FLAG_CHARS: Final = 50
-MAX_TOOL_NAME_CHARS: Final = 40
-MAX_WORD_CHARS: Final = 20  # a status such as "Ready"
-MAX_TIMESTAMP_CHARS: Final = 40
+MAX_NAME_QUERY_CHARS: Final = 100  # an ARGUMENT (what the model may ask for), not a result string
+MAX_STRING_CHARS: Final = 200  # every string of a result
 MAX_RESULT_CHARS: Final = 8_000
 
 _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -277,7 +274,7 @@ def _list_my_folders(result: Mapping[str, Any], cut: _Cut) -> dict[str, Any]:
         if not isinstance(item, dict) or (folder_id := cut.guid(item.get("id"))) is None:
             continue
         entry: dict[str, Any] = {"id": folder_id}
-        _put(entry, "name", cut.text(item.get("name"), MAX_FOLDER_NAME_CHARS))
+        _put(entry, "name", cut.text(item.get("name"), MAX_STRING_CHARS))
         _put(entry, "canWrite", cut.flag(item.get("canWrite")))
         kept.append(entry)
     out: dict[str, Any] = {"folders": kept}
@@ -291,10 +288,10 @@ def _file_entry(item: Mapping[str, Any], cut: _Cut) -> dict[str, Any] | None:
     if document_id is None:
         return None
     entry: dict[str, Any] = {"documentId": document_id}
-    _put(entry, "fileName", cut.text(item.get("fileName"), MAX_FILE_NAME_CHARS))
+    _put(entry, "fileName", cut.text(item.get("fileName"), MAX_STRING_CHARS))
     _put(entry, "folderId", cut.guid(item.get("folderId")))
-    _put(entry, "folderName", cut.text(item.get("folderName"), MAX_FOLDER_NAME_CHARS))
-    _put(entry, "status", cut.text(item.get("status"), MAX_WORD_CHARS))
+    _put(entry, "folderName", cut.text(item.get("folderName"), MAX_STRING_CHARS))
+    _put(entry, "status", cut.text(item.get("status"), MAX_STRING_CHARS))
     return entry
 
 
@@ -324,7 +321,7 @@ def _get_document_info(result: Mapping[str, Any], cut: _Cut) -> dict[str, Any]:
     out.update(entry)
     _put(out, "sizeBytes", cut.integer(result.get("sizeBytes")))
     _put(out, "chunkCount", cut.integer(result.get("chunkCount")))
-    _put(out, "uploadedAt", cut.text(result.get("uploadedAt"), MAX_TIMESTAMP_CHARS))
+    _put(out, "uploadedAt", cut.text(result.get("uploadedAt"), MAX_STRING_CHARS))
     return out
 
 
@@ -337,7 +334,7 @@ def _summarize_document(result: Mapping[str, Any], cut: _Cut) -> dict[str, Any]:
         return out
     _put(out, "ready", cut.flag(result.get("ready")))
     _put(out, "documentId", cut.guid(result.get("documentId")))
-    _put(out, "fileName", cut.text(result.get("fileName"), MAX_FILE_NAME_CHARS))
+    _put(out, "fileName", cut.text(result.get("fileName"), MAX_STRING_CHARS))
     _put(out, "folderId", cut.guid(result.get("folderId")))
     return out
 
@@ -352,8 +349,8 @@ def _get_audit_stats(result: Mapping[str, Any], cut: _Cut) -> dict[str, Any]:
     if not isinstance(turns, dict):
         raise ToolResultError("turns is not an object")
     out: dict[str, Any] = {}
-    _put(out, "from", cut.text(result.get("from"), MAX_TIMESTAMP_CHARS))
-    _put(out, "to", cut.text(result.get("to"), MAX_TIMESTAMP_CHARS))
+    _put(out, "from", cut.text(result.get("from"), MAX_STRING_CHARS))
+    _put(out, "to", cut.text(result.get("to"), MAX_STRING_CHARS))
     out["turns"] = _counts(
         turns, ("answered", "refused", "noRelevantChunks", "failed", "blocked"), cut
     )
@@ -364,7 +361,7 @@ def _get_audit_stats(result: Mapping[str, Any], cut: _Cut) -> dict[str, Any]:
         {"flag": flag, "count": count}
         for item in flags
         if isinstance(item, dict)
-        and (flag := cut.text(item.get("flag"), MAX_FLAG_CHARS))
+        and (flag := cut.text(item.get("flag"), MAX_STRING_CHARS))
         and (count := cut.integer(item.get("count"))) is not None
     ]
     calls = result.get("toolCalls")
@@ -378,7 +375,7 @@ def _get_audit_stats(result: Mapping[str, Any], cut: _Cut) -> dict[str, Any]:
             "byTool": {
                 label: n
                 for name in names
-                if (label := cut.text(name, MAX_TOOL_NAME_CHARS))
+                if (label := cut.text(name, MAX_STRING_CHARS))
                 and (n := cut.integer(by_tool.get(name) if isinstance(by_tool, dict) else None))
                 is not None
             },

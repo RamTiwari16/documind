@@ -7,5 +7,8 @@
 </documents>
 
 Summarise the documents above in a few short paragraphs or bullet points, using only what they say. If the question names a topic, focus on it. Cite every fact with [n].
+{% if partial %}
+The documents above are only the first part of a longer document: say in one sentence that the summary covers only the first part of it.
+{% endif %}
 
 Question: {{ question }}

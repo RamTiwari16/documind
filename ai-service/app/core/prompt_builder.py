@@ -211,11 +211,16 @@ class PromptBuilder:
             question=neutralize_text(question).strip()[:MAX_TOOL_QUESTION_CHARS],
         )
 
-    def render_summarize(self, *, chunks: Sequence[RetrievedChunk], question: str) -> str:
+    def render_summarize(
+        self, *, chunks: Sequence[RetrievedChunk], question: str, partial: bool = False
+    ) -> str:
+        """`partial`: the chunks are only the first part of a longer document (the
+        `summarize_document` tool path), and the summary must say so."""
         return self.render(
             SUMMARIZE_TEMPLATE,
             chunks=_chunks_for_template(chunks),
             question=neutralize_text(question).strip(),
+            partial=partial,
         )
 
     def render_intent(self, *, question: str, recent: Sequence[HistoryMessage] = ()) -> str:

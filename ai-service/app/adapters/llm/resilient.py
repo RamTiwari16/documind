@@ -24,8 +24,12 @@ Rules, all about *when* a failure may be retried:
   again for another cooldown. A safety block is an answer (the provider is up): it never counts as
   a failure and it ends a run of failures. A failure that is not retryable (a rejected key, an
   unknown model) does not count either, but a failed trial opens the breaker again whatever the kind
-  of failure. The state is per process: a restart closes every breaker. Opening and closing are
-  logged with the provider and the model name only.
+  of failure. A call that carries the caller's deadline (`LlmRequest.deadline_at`, set by the
+  small-model steps) is ended here a little before it with `LlmTimeoutError`, so a model that only
+  hangs opens the breaker instead of being cancelled unseen by the caller; a cancellation after that
+  point is counted too, an earlier one (the client left) is not. The state is per process: a
+  restart closes every breaker. Opening and closing are logged with the provider and the model
+  name only.
 
 The sleep function and the clock are injected, so tests do not wait.
 """
@@ -61,6 +65,14 @@ Clock = Callable[[], float]
 
 DEFAULT_BREAKER_FAILURES = 5
 DEFAULT_BREAKER_COOLDOWN_SECONDS = 60.0
+# A call with a caller deadline is ended this much (at most a fifth of it) BEFORE the deadline, so
+# the provider timeout is what the breaker sees and the caller never has to cancel it. (Two timers
+# that fall due in the same event-loop tick cancel the task once and the OUTER one wins: the margin
+# must be well above the clock granularity, about 16 ms on Windows. If it still happens, the
+# cancellation after our own deadline is counted in `stream`.)
+DEADLINE_MARGIN_SECONDS = 0.1
+# The event loop fires a timer up to one clock tick early (what its own `_clock_resolution` is).
+_CLOCK_TICK_SECONDS = time.get_clock_info("monotonic").resolution
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +219,11 @@ class ResilientLlmClient:
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmEvent, None]:
         errors: list[LlmError] = []
+        loop = asyncio.get_running_loop()
+        deadline_at: float | None = None  # when the CALLER gives up, less the margin
+        if request.deadline_at is not None:
+            left = max(0.0, request.deadline_at - loop.time())
+            deadline_at = request.deadline_at - min(DEADLINE_MARGIN_SECONDS, left / 5)
         # Rewrite, intent, history summary and tool choice are optional: one quick attempt on the
         # primary model, no retries and no local fallback, so each costs the turn only
         # `rewrite_timeout_seconds`.
@@ -223,12 +240,21 @@ class ResilientLlmClient:
                     break  # skipped at once: no call and no sleep
                 started = False
                 try:
-                    async with contextlib.aclosing(self._attempt(provider, request)) as events:
+                    async with contextlib.aclosing(
+                        self._attempt(provider, request, deadline_at)
+                    ) as events:
                         async for event in events:
                             started = started or isinstance(event, TextDelta)
                             yield event
                 except LlmSafetyBlockedError:
                     breaker.succeeded()  # an answer, not an outage
+                    raise
+                except asyncio.CancelledError:
+                    # Cancelled after the caller's deadline (less the margin) has passed: the
+                    # caller's clock ended a call that only hung, which is a timeout. Cancelled
+                    # earlier: the client left, not the provider's fault, nothing is counted.
+                    if deadline_at is not None and loop.time() + _CLOCK_TICK_SECONDS >= deadline_at:
+                        breaker.failed(LlmTimeoutError())
                     raise
                 except LlmError as error:
                     breaker.failed(error)
@@ -252,16 +278,20 @@ class ResilientLlmClient:
         return float(min(self._backoff_cap, self._backoff_base * (2.0**attempt)))
 
     async def _attempt(
-        self, provider: _Provider, request: LlmRequest
+        self, provider: _Provider, request: LlmRequest, deadline_at: float | None
     ) -> AsyncGenerator[LlmEvent, None]:
         """One call of one provider: `StreamStart`, the text, then the usage."""
         model = provider.client.model_for(request.task)
         usage: Usage | None = None
         started = False
+        loop = asyncio.get_running_loop()
         async with contextlib.aclosing(provider.client.stream(request)) as events:
             while True:
+                limit = provider.timeout_seconds
+                if deadline_at is not None:
+                    limit = max(0.0, min(limit, deadline_at - loop.time()))
                 try:
-                    event = await asyncio.wait_for(anext(events), provider.timeout_seconds)
+                    event = await asyncio.wait_for(anext(events), limit)
                 except StopAsyncIteration:
                     break
                 except TimeoutError as exc:

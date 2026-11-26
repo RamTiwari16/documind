@@ -44,6 +44,11 @@ class LlmRequest:
     # A JSON schema the reply must follow (spec component 12), already flat and null-free; see
     # `core/structured.py`. `None` = free text.
     response_schema: dict[str, Any] | None = None
+    # The event-loop time (`loop.time()`) at which the caller gives up (a small-model step inside
+    # its one deadline). The resilient client ends the call itself a little BEFORE that with
+    # `LlmTimeoutError`, so the circuit breaker sees a hanging model as the failure it is instead of
+    # a cancellation. `None` = no caller deadline (an answer that streams).
+    deadline_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

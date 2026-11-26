@@ -400,6 +400,7 @@ class ChatOrchestrator:
         handler: Handler,
         history: Sequence[HistoryMessage],
         folder_line: str,
+        partial: bool = False,
     ) -> AsyncGenerator[ChatEvent, None]:
         """Steps 6 to 9 for chunks that are already readable and relevant: fit the budget, build the
         prompt, stream the answer through the filter and the masker, then refresh the history
@@ -425,7 +426,9 @@ class ChatOrchestrator:
 
         def user_text(chunks: Sequence[RetrievedChunk], kept_summary: str) -> str:
             if is_summary:
-                return self._prompts.render_summarize(chunks=chunks, question=question)
+                return self._prompts.render_summarize(
+                    chunks=chunks, question=question, partial=partial
+                )
             return self._prompts.render_qa(
                 chunks=chunks,
                 question=question,
@@ -503,6 +506,7 @@ class ChatOrchestrator:
                 handler=Handler.RAG_SUMMARY,
                 history=window(request.history.messages),
                 folder_line="",
+                partial=result.partial,
             ):
                 yield event
         else:
