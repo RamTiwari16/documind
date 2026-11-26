@@ -87,6 +87,9 @@ public sealed record CompleteChatTurnCommand(
 
     /// <summary>The un-summarised messages the turn did NOT send because of the cap (they are older than the ones sent).</summary>
     public int SkippedMessages { get; init; }
+
+    /// <summary>The tools the turn used, as the <c>tool</c> events showed them (M6): <c>[{"tool","status"}]</c>. Recorded whatever the outcome; never text.</summary>
+    public string? ToolCallsJson { get; init; }
 }
 
 /// <summary>The one request of the streaming use case: ask a question in a chat and get the answer as events.</summary>
@@ -152,6 +155,12 @@ public static class ChatLimits
 
     /// <summary>More citations than this are not an answer either (the AI service retrieves a handful of chunks).</summary>
     public const int MaxCitations = 100;
+
+    /// <summary>The most <c>tool</c> events a turn passes on (three iterations send two each; a few more is generous). The rest are dropped.</summary>
+    public const int MaxToolEvents = 12;
+
+    /// <summary>The audit column of a turn's tool calls holds at most this many characters; twelve events of plain names fit with room to spare.</summary>
+    public const int MaxToolCallsJsonLength = 1000;
 }
 
 internal static class ChatJson

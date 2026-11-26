@@ -1579,6 +1579,12 @@
               "null",
               "string"
             ]
+          },
+          "toolCallsJson": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

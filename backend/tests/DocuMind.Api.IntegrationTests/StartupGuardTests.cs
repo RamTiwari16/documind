@@ -134,6 +134,7 @@ public class StartupGuardTests
         {
             ["ConnectionStrings:Default"] = "Server=127.0.0.1,1;Database=Nope;User Id=x;Password=y;Connect Timeout=1;Encrypt=False",
             ["Jwt:SigningKey"] = TestSecrets.HexKey(),
+            ["Tools:ContextTokenKey"] = TestSecrets.HexKey(),
             ["Storage:RootPath"] = Path.Combine(Path.GetTempPath(), "documind-startup-" + Guid.NewGuid().ToString("N")),
             ["RabbitMq:Enabled"] = "false",
             ["Documents:BackgroundJobs"] = "false",
@@ -313,10 +314,11 @@ public class StartupGuardTests
     {
         var defaults = new DocuMind.Infrastructure.Chats.AiServiceOptions();
 
-        // The AI service can be silent for about 223 s before its first event with its default settings (rewrite 10 s, three Gemini
-        // attempts of 30 s with 3 s of back-off, then the Ollama fallback at 120 s): the idle limit must not cut that off.
-        defaults.StreamIdleTimeout.ShouldBe(TimeSpan.FromMinutes(4));
-        defaults.StreamIdleTimeout.ShouldBeGreaterThan(TimeSpan.FromSeconds(223));
+        // The AI service can be silent for about 248 s before its first event with its default settings and tools on (M6: the tool loop adds
+        // about 10 s to the 238 s of M5: rewrite, three Gemini attempts of 30 s with back-off, then the Ollama fallback at 120 s): the idle
+        // limit must not cut that off.
+        defaults.StreamIdleTimeout.ShouldBe(TimeSpan.FromMinutes(5));
+        defaults.StreamIdleTimeout.ShouldBeGreaterThan(TimeSpan.FromSeconds(248));
         defaults.MaxStreamBytes.ShouldBe(1024 * 1024);
         defaults.MaxEvents.ShouldBe(10_000);
         defaults.MaxTurnDuration.ShouldBe(TimeSpan.FromMinutes(10));

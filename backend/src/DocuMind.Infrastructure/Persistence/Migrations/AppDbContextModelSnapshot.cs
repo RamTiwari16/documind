@@ -85,6 +85,10 @@ namespace DocuMind.Infrastructure.Persistence.Migrations
                     b.Property<int?>("TokensOut")
                         .HasColumnType("int");
 
+                    b.Property<string>("ToolCallsJson")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<Guid?>("UserId")
                         .HasColumnType("uniqueidentifier");
 

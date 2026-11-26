@@ -4,7 +4,8 @@ using Microsoft.AspNetCore.Http.Metadata;
 namespace DocuMind.Api.Http;
 
 /// <summary>
-/// Every /api request body is capped (default 64 KB: the largest legitimate JSON body, 500 folder grants, is about 40 KB).
+/// Every /api request body is capped (default 64 KB: the largest legitimate JSON body, 500 folder grants, is about 40 KB). So is the
+/// internal tool route (it declares 4 KB itself, which wins).
 /// An endpoint that really needs more (the M2 upload) declares its own limit with request-size metadata, which wins.
 /// Without a cap a client could make the server buffer megabytes of JSON on an anonymous route such as login.
 /// </summary>
@@ -14,7 +15,8 @@ internal sealed class RequestBodyLimitMiddleware(RequestDelegate next)
 
     public Task InvokeAsync(HttpContext context)
     {
-        if (!context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+        if (!context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase)
+            && !context.Request.Path.StartsWithSegments("/internal", StringComparison.OrdinalIgnoreCase))
         {
             return next(context);
         }

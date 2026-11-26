@@ -3,6 +3,7 @@ using DocuMind.Application.Abstractions.Security;
 using DocuMind.Application.Audit;
 using DocuMind.Application.Folders;
 using DocuMind.Application.Identity;
+using DocuMind.Application.Tools;
 using DocuMind.Domain.Contracts.Identity;
 using FluentValidation;
 
@@ -27,6 +28,7 @@ public class ApplicationSurfaceTests
         typeof(GetFolderPermissionsQuery),
         typeof(SetFolderPermissionsCommand),
         typeof(ListAuditLogsQuery),
+        typeof(GetAuditStatsToolQuery), // the Admin-only tool (M6): the role table of the tools cannot widen it
     ];
 
     private static readonly System.Reflection.Assembly ApplicationAssembly = typeof(DependencyInjection).Assembly;
