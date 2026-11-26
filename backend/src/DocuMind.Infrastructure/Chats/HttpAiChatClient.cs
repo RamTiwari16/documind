@@ -156,6 +156,7 @@ public sealed partial class HttpAiChatClient(HttpClient http, IOptions<AiService
         AiChatEventNames.Citations => Read<AiCitationsEvent>(item, e => e.Citations is not null && e.Citations.All(IsComplete)),
         AiChatEventNames.Done => Read<AiDoneEvent>(item, e => e.GuardrailFlags is not null && e.GuardrailFlags.All(flag => flag is not null)),
         AiChatEventNames.Error => Read<AiErrorEvent>(item, e => e.Code is not null && e.Message is not null),
+        AiChatEventNames.Tool => Read<AiToolEvent>(item, e => e.Name is not null && e.Status is not null),
         AiChatEventNames.Memory => ReadMemory(item),
         AiChatEventNames.Summary => ReadSummary(item),
         _ => null,

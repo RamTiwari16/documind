@@ -15,7 +15,11 @@ public sealed record ListAuditLogsQuery(
     int Page = 1,
     int PageSize = Paging.DefaultPageSize);
 
-/// <summary>The last eight fields are filled for AI turns only (ids, counts, flags and timings: never the question or the answer).</summary>
+/// <summary>
+/// The last nine fields are filled for AI turns and tool calls only (ids, counts, flags, tool names and timings: never the question, the
+/// answer or what was typed into a tool). <c>ToolCallsJson</c> is a JSON array: per tool call <c>tool</c>, <c>outcome</c>, <c>ms</c> and
+/// <c>args</c> (a shape: ids and dates kept, a string as its length), per turn <c>tool</c> and <c>status</c>.
+/// </summary>
 public sealed record AuditLogItem(
     Guid Id,
     DateTimeOffset OccurredAt,
@@ -33,4 +37,5 @@ public sealed record AuditLogItem(
     int? TokensIn = null,
     int? TokensOut = null,
     int? LatencyMs = null,
-    string? GuardrailFlags = null);
+    string? GuardrailFlags = null,
+    string? ToolCallsJson = null);

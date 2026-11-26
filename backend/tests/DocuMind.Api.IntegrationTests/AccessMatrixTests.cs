@@ -236,6 +236,15 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
             HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound,
             UrlForCaller: (w, caller) => $"/api/me/memories/{SomebodyElsesMemory(w, caller)}"),
 
+        // --- the internal tool door (M6). It is for the AI service only: it needs the internal key AND a context token, never a user's
+        // bearer token. So a signed-in user of ANY role who sends only their access token is a 401 (nothing about tools is revealed).
+        // The role-by-tool table with real context tokens is in ToolEndpointTests.
+        new("POST /internal/tools/{name}", HttpMethod.Post, _ => "/internal/tools/list_my_folders", _ => new { arguments = new { } },
+            HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized),
+
+        new("POST /internal/tools/{name} (audit stats)", HttpMethod.Post, _ => "/internal/tools/get_audit_stats", _ => new { arguments = new { } },
+            HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized),
+
         new("GET /health", HttpMethod.Get, _ => "/health", _ => null,
             HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK),
     ];
@@ -278,7 +287,7 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     ];
 
     private static string Normalise(string route) =>
-        System.Text.RegularExpressions.Regex.Replace(route.TrimEnd('/'), @"\{(\w+):[^}]+\}", "{$1}")
+        System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(route, @" \(.*\)$", string.Empty).TrimEnd('/'), @"\{(\w+):[^}]+\}", "{$1}")
             .Replace("{circulars}", "{id}", StringComparison.Ordinal)
             .Replace("{policies}", "{id}", StringComparison.Ordinal)
             .Replace("{others}", "{id}", StringComparison.Ordinal);
@@ -292,7 +301,7 @@ public class AccessMatrixTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         // Enumerates the routes the running app really exposes, so a new endpoint without a row cannot stay green.
         var routes = factory.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>()
             .Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText is { } text && (RouteText(text).StartsWith("/api", StringComparison.Ordinal) || RouteText(text).StartsWith("/health", StringComparison.Ordinal)))
+            .Where(e => e.RoutePattern.RawText is { } text && (RouteText(text).StartsWith("/api", StringComparison.Ordinal) || RouteText(text).StartsWith("/internal", StringComparison.Ordinal) || RouteText(text).StartsWith("/health", StringComparison.Ordinal)))
             .SelectMany(e =>
             {
                 var methods = e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods ?? ["GET"];

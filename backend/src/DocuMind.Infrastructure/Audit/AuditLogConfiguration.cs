@@ -22,6 +22,7 @@ internal sealed class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
         builder.Property(a => a.TemplateVersion).HasMaxLength(AuditLog.MaxTemplateVersionLength);
         builder.Property(a => a.SourcesJson); // a JSON array of document ids: nvarchar(max), never cut
         builder.Property(a => a.GuardrailFlags).HasMaxLength(AuditLog.MaxGuardrailFlagsLength);
+        builder.Property(a => a.ToolCallsJson).HasMaxLength(AuditLog.MaxToolCallsJsonLength); // a JSON array of tool names, outcomes, timings and ids
 
         // The Admin page filters by user, action prefix and date, newest first.
         builder.HasIndex(a => a.OccurredAt);

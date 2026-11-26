@@ -67,7 +67,7 @@ public sealed class ListAuditLogsQueryHandler(IAppDbContext db) : IQueryHandler<
             .Take(query.PageSize)
             .Select(a => new AuditLogItem(
                 a.Id, a.OccurredAt, a.UserId, a.Action, a.Outcome, a.ResourceType, a.ResourceId, a.CorrelationId, a.Details,
-                a.Intent, a.Model, a.TemplateVersion, a.SourcesJson, a.TokensIn, a.TokensOut, a.LatencyMs, a.GuardrailFlags))
+                a.Intent, a.Model, a.TemplateVersion, a.SourcesJson, a.TokensIn, a.TokensOut, a.LatencyMs, a.GuardrailFlags, a.ToolCallsJson))
             .ToListAsync(cancellationToken);
 
         return new PagedResult<AuditLogItem>(items, query.Page, query.PageSize, total);

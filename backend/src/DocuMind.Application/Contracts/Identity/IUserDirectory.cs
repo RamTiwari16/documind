@@ -19,3 +19,16 @@ public sealed record UserSummary(Guid Id, string Email, string DisplayName, Role
 /// email, the security stamp or anything else that is not needed to address the user (spec 6.4: never secrets or tokens).
 /// </summary>
 public sealed record UserContext(Guid Id, string DisplayName, string Department, string Language);
+
+/// <summary>A user who exists and is not locked out, with the role they have RIGHT NOW (read from the database, never from a token).</summary>
+public sealed record ActiveUser(Guid Id, Role Role);
+
+/// <summary>
+/// The per-call check of the tool endpoint (M6): does this user still exist, are they not locked out, and what is their role now. A role
+/// change or a lock-out therefore takes effect on the very next tool call, not when a token runs out.
+/// </summary>
+public interface IActiveUsers
+{
+    /// <summary>Null when the user does not exist, is locked out, or has no valid role.</summary>
+    Task<ActiveUser?> FindAsync(Guid userId, CancellationToken cancellationToken);
+}

@@ -2,14 +2,17 @@ using DocuMind.Application.Abstractions;
 using DocuMind.Application.Audit;
 using DocuMind.Application.Chats;
 using DocuMind.Application.Contracts.Audit;
+using DocuMind.Application.Contracts.Chats;
 using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Contracts.Memories;
+using DocuMind.Application.Contracts.Tools;
 using DocuMind.Application.Documents;
 using DocuMind.Application.Folders;
 using DocuMind.Application.Identity;
 using DocuMind.Application.Memories;
+using DocuMind.Application.Tools;
 using DocuMind.Infrastructure.Audit;
 using DocuMind.Infrastructure.Chats;
 using DocuMind.Infrastructure.Common;
@@ -17,6 +20,7 @@ using DocuMind.Infrastructure.Documents;
 using DocuMind.Infrastructure.Identity;
 using DocuMind.Infrastructure.Messaging;
 using DocuMind.Infrastructure.Persistence;
+using DocuMind.Infrastructure.Tools;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -64,10 +68,14 @@ public static class DependencyInjection
         services.AddScoped<IFolderAccessService, FolderAccessService>();
         services.AddScoped<IReadableFolders, ReadableFolders>();
         services.AddScoped<IUserMemories, UserMemories>();
+        services.AddScoped<IActiveUsers, ActiveUsers>();
+        services.AddScoped<IFolderCatalog, FolderCatalog>();
+        services.AddScoped<IAuditStatistics, AuditStatisticsService>();
 
         AddAuditRetention(services, configuration);
         AddDocuments(services, configuration);
         AddChat(services, configuration);
+        AddTools(services, configuration);
 
         services.AddScoped<DemoDataSeeder>();
         services.AddSingleton<DatabaseInitializer>();
@@ -115,6 +123,30 @@ public static class DependencyInjection
                 AutomaticDecompression = System.Net.DecompressionMethods.None, // an event must reach us the moment it is sent
             })
             .RedactLoggedHeaders([HttpAiChatClient.ApiKeyHeader]);
+    }
+
+    /// <summary>
+    /// Tools (M6, spec 5.2): the context-token key and limits (the API refuses to start without a good key), the token service, the per-token
+    /// call counter, and the contracts the five tools read through. The tool endpoint itself is in the Api project.
+    /// </summary>
+    private static void AddTools(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddSingleton<IValidateOptions<ToolsOptions>, ToolsOptionsValidator>();
+        services.AddOptions<ToolsOptions>()
+            .Bind(configuration.GetSection(ToolsOptions.SectionName))
+            .Configure(options =>
+            {
+                // One secret, one place: the two keys the context-token key must differ from are read from where they live.
+                options.InternalApiKey = configuration["AiService:InternalApiKey"] ?? string.Empty;
+                options.AccessTokenKey = configuration["Jwt:SigningKey"] ?? string.Empty;
+            })
+            .ValidateOnStart();
+        services.AddSingleton<IToolSettings, ToolSettings>();
+        services.AddSingleton<IContextTokens, ContextTokenService>();
+        services.AddSingleton<IToolCallLimiter, InMemoryToolCallLimiter>();
+
+        services.AddScoped<IChatOwnership, ChatOwnership>();
+        services.AddScoped<IReadableDocuments, ReadableDocuments>();
     }
 
     /// <summary>
