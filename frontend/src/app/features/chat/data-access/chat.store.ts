@@ -6,6 +6,7 @@ import type { AiCitation, ChatMessageItem, ChatSummary } from '../../../shared/a
 import { isGuid } from '../../../shared/util/guid';
 import { ChatEvent } from './chat-events';
 import { ChatStream } from './chat-stream.service';
+import { ToolStatusView, toolStatusOf } from './tool-status';
 
 /** A question is at most this long (the API refuses more). Checked here only to spare a round trip. */
 export const MAX_QUESTION_CHARS = 2_000;
@@ -19,6 +20,8 @@ export interface ChatMessageView {
   readonly text: string;
   readonly citations: readonly AiCitation[];
   readonly state: MessageState;
+  /** The tool the answer is waiting on (M6), in fixed words. Set only while the answer has no text; `null` otherwise. */
+  readonly toolStatus: ToolStatusView | null;
 }
 
 /** What each error code of the stream means for a person. The relay sends its own fixed text for these (ADR-011), so none of it is model output. */
@@ -179,7 +182,7 @@ export class ChatStore {
     this.active.unsubscribe();
     this.active = null;
     this.messages.update((list) =>
-      list.map((m) => (m.state === 'streaming' ? { ...m, state: 'stopped' } : m)),
+      list.map((m) => (m.state === 'streaming' ? { ...m, state: 'stopped', toolStatus: null } : m)),
     );
     this.status.set('idle');
   }
@@ -219,8 +222,15 @@ export class ChatStore {
     this.pending = { user: `u${n}`, assistant: `a${n}` };
     this.messages.update((list) => [
       ...list,
-      { key: `u${n}`, role: 'user', text, citations: [], state: 'complete' },
-      { key: `a${n}`, role: 'assistant', text: '', citations: [], state: 'streaming' },
+      { key: `u${n}`, role: 'user', text, citations: [], state: 'complete', toolStatus: null },
+      {
+        key: `a${n}`,
+        role: 'assistant',
+        text: '',
+        citations: [],
+        state: 'streaming',
+        toolStatus: null,
+      },
     ]);
 
     this.active = this.stream.send(chatId, text).subscribe({
@@ -233,13 +243,19 @@ export class ChatStore {
     switch (event.type) {
       case 'token':
         this.status.set('streaming');
-        this.patchStreaming((m) => ({ ...m, text: m.text + event.text }));
+        this.patchStreaming((m) => ({ ...m, text: m.text + event.text, toolStatus: null }));
+        break;
+      case 'tool':
+        // Only the words from `toolStatusOf` get into the view: nothing the server wrote is kept. Once text is on screen the line is gone.
+        this.patchStreaming((m) =>
+          m.text === '' ? { ...m, toolStatus: toolStatusOf(event.name, event.status) } : m,
+        );
         break;
       case 'citations':
         this.patchStreaming((m) => ({ ...m, citations: event.citations }));
         break;
       case 'done':
-        this.patchStreaming((m) => ({ ...m, state: 'complete' }));
+        this.patchStreaming((m) => ({ ...m, state: 'complete', toolStatus: null }));
         this.finish();
         this.loadChats(); // the first question gave the chat its title
         break;
@@ -251,7 +267,7 @@ export class ChatStore {
         );
         break;
       default:
-        break; // meta (and, from M6, tool): nothing to show yet
+        break; // meta: nothing to show
     }
   }
 
@@ -323,6 +339,7 @@ function toView(item: ChatMessageItem): ChatMessageView {
     text: item.content,
     citations: item.citations ?? [],
     state: 'complete',
+    toolStatus: null,
   };
 }
 

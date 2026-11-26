@@ -19,6 +19,11 @@ export interface MessageView {
   readonly text: string;
   readonly citations: readonly AiCitation[];
   readonly state: 'complete' | 'streaming' | 'stopped';
+  /** A fixed-words status for a tool the answer is waiting on (M6). Never server text: the store maps the tool event to it. */
+  readonly toolStatus?: {
+    readonly label: string;
+    readonly outcome: 'running' | 'done' | 'failed';
+  } | null;
 }
 
 /**
@@ -113,6 +118,13 @@ export interface MessageView {
       flex: none;
       width: 4.5rem;
     }
+    .status {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .tool-status[data-outcome='failed'] {
+      color: var(--dm-ink);
+    }
     .note {
       margin: 0.75rem 0 0;
       font-size: 0.8125rem;
@@ -164,7 +176,15 @@ export interface MessageView {
             @if (message.state === 'streaming' && message.text === '') {
               <div class="thinking">
                 <div class="orb"><app-thinking-orb [active]="true" /></div>
-                <span class="muted">Thinking…</span>
+                <span class="status muted" aria-live="polite">
+                  @if (message.toolStatus; as tool) {
+                    <span class="tool-status" [attr.data-outcome]="tool.outcome">{{
+                      tool.label
+                    }}</span>
+                  } @else {
+                    Thinking…
+                  }
+                </span>
               </div>
             }
             @if (message.state === 'stopped') {

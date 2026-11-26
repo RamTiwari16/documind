@@ -2,6 +2,7 @@ import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import type { AuditLogItem, AuditOutcome } from '../../../shared/api/models';
 import { initials } from '../../../shared/ui/initials';
+import { ToolCallsResult, parseToolCalls } from './tool-calls';
 
 /** The outcome's chip colour: green for success, red for a failure, amber for a refusal. */
 const TONE: Readonly<Record<AuditOutcome, string>> = {
@@ -52,6 +53,22 @@ const TONE: Readonly<Record<AuditOutcome, string>> = {
     .about .details {
       display: block;
       margin-top: 0.15rem;
+    }
+    .tool-calls {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+      margin: 0.3rem 0 0;
+      padding: 0;
+      list-style: none;
+      font-family: var(--dm-mono);
+      font-size: 0.75rem;
+    }
+    .tool-calls-more,
+    .tool-calls-unreadable {
+      display: block;
+      margin-top: 0.15rem;
+      font-size: 0.75rem;
     }
     .ai {
       font-family: var(--dm-mono);
@@ -108,6 +125,25 @@ const TONE: Readonly<Record<AuditOutcome, string>> = {
                 @if (entry.details) {
                   <span class="details">{{ entry.details }}</span>
                 }
+                @if (toolCalls(entry); as tools) {
+                  @if (tools.kind === 'calls') {
+                    <ul class="tool-calls" aria-label="Tool calls">
+                      @for (call of tools.calls; track $index) {
+                        <li>
+                          {{ call.tool }} · {{ call.outcome }}
+                          @if (call.ms !== null) {
+                            · {{ call.ms }} ms
+                          }
+                        </li>
+                      }
+                    </ul>
+                    @if (tools.more > 0) {
+                      <span class="tool-calls-more muted">+{{ tools.more }} more</span>
+                    }
+                  } @else {
+                    <span class="tool-calls-unreadable muted">Tool calls: unreadable</span>
+                  }
+                }
               </td>
               <td class="ai">{{ aiSummary(entry) }}</td>
             </tr>
@@ -124,6 +160,10 @@ export class AuditTableComponent {
 
   protected readonly initialsOf = initials;
   protected readonly toneOf = (outcome: AuditOutcome) => TONE[outcome];
+
+  protected toolCalls(entry: AuditLogItem): ToolCallsResult | null {
+    return parseToolCalls(entry.toolCallsJson);
+  }
 
   protected nameOf(id: string | null | undefined): string | null {
     return id ? (this.names().get(id) ?? null) : null;
