@@ -81,6 +81,19 @@ public class ToolValidatorTests
     }
 
     [Fact]
+    public void A_date_at_the_edge_of_what_a_date_can_be_is_invalid_not_an_exception()
+    {
+        var validator = new GetAuditStatsToolQueryValidator(Clock);
+
+        Should.NotThrow(() => validator.Validate(new GetAuditStatsToolQuery(null, DateTimeOffset.MinValue)));
+        validator.Validate(new GetAuditStatsToolQuery(null, DateTimeOffset.MinValue)).IsValid.ShouldBeFalse();
+        validator.Validate(new GetAuditStatsToolQuery(null, DateTimeOffset.MinValue.AddDays(3))).IsValid.ShouldBeFalse();
+        validator.Validate(new GetAuditStatsToolQuery(DateTimeOffset.MaxValue, null)).IsValid.ShouldBeFalse();
+        validator.Validate(new GetAuditStatsToolQuery(DateTimeOffset.MinValue, DateTimeOffset.MaxValue)).IsValid.ShouldBeFalse();
+        validator.Validate(new GetAuditStatsToolQuery(null, DateTimeOffset.MaxValue)).IsValid.ShouldBeTrue("seven days back from the far future is a real range");
+    }
+
+    [Fact]
     public void An_end_date_alone_is_valid_it_looks_back_seven_days()
     {
         new GetAuditStatsToolQueryValidator(Clock).Validate(new GetAuditStatsToolQuery(null, Clock.UtcNow.AddDays(-200))).IsValid.ShouldBeTrue();

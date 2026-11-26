@@ -50,8 +50,10 @@ public sealed class GetAuditStatsToolQueryValidator : AbstractValidator<GetAudit
         RuleFor(q => q.To)
             .Must((query, _) =>
             {
-                var (from, to) = GetAuditStatsRange.Resolve(query, clock.UtcNow);
-                return to > from && to - from <= TimeSpan.FromDays(ToolLimits.MaxAuditRangeDays);
+                // A date at the very edge (0001-01-01, 9999-12-31) cannot be looked back from or compared sanely: invalid, never an exception.
+                return GetAuditStatsRange.TryResolve(query, clock.UtcNow, out var from, out var to)
+                    && to > from
+                    && to - from <= TimeSpan.FromDays(ToolLimits.MaxAuditRangeDays);
             })
             .WithMessage($"The range must be after its start and at most {ToolLimits.MaxAuditRangeDays} days long.");
     }
@@ -60,10 +62,23 @@ public sealed class GetAuditStatsToolQueryValidator : AbstractValidator<GetAudit
 internal static class GetAuditStatsRange
 {
     /// <summary>No dates: the last seven days up to now. A start date alone: up to now. An end date alone: seven days back from it.</summary>
-    public static (DateTimeOffset From, DateTimeOffset To) Resolve(GetAuditStatsToolQuery query, DateTimeOffset now)
+    /// <summary>False when "seven days back from the end date" does not exist (the end date is within seven days of the smallest date).</summary>
+    public static bool TryResolve(GetAuditStatsToolQuery query, DateTimeOffset now, out DateTimeOffset from, out DateTimeOffset to)
     {
-        var to = query.To ?? now;
-        var from = query.From ?? to.AddDays(-ToolLimits.DefaultAuditRangeDays);
-        return (from, to);
+        to = query.To ?? now;
+        if (query.From is { } given)
+        {
+            from = given;
+            return true;
+        }
+
+        if (to < DateTimeOffset.MinValue.AddDays(ToolLimits.DefaultAuditRangeDays))
+        {
+            from = default;
+            return false;
+        }
+
+        from = to.AddDays(-ToolLimits.DefaultAuditRangeDays);
+        return true;
     }
 }

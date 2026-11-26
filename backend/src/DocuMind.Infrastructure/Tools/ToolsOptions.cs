@@ -22,8 +22,11 @@ public sealed class ToolsOptions
     /// <summary>The most calls one token may make.</summary>
     public int MaxCallsPerToken { get; set; } = 5;
 
-    /// <summary>How long one tool may run, in seconds (spec 5.2: 10).</summary>
-    public int ToolTimeoutSeconds { get; set; } = 10;
+    /// <summary>
+    /// How long one tool may run, in seconds. The spec limit is 10 and the AI service gives up at 10, so the default is SHORTER (8): the
+    /// answer the AI service normally sees is this side's 504, with its audit row, rather than a dropped connection.
+    /// </summary>
+    public int ToolTimeoutSeconds { get; set; } = 8;
 
     /// <summary>
     /// The shared secret the AI service sends in <c>X-Internal-Api-Key</c>. NOT a setting of this section: it is copied from
