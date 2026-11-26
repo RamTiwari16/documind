@@ -191,6 +191,30 @@ def main(path: str) -> int:
           bool(frontend_ip) and api_env.get("ForwardedHeaders__TrustedNetworks__0") == f"{frontend_ip}/32"
           and "ForwardedHeaders__TrustedNetworks__1" not in api_env)
 
+    # M6 (tools): the API signs and validates the context tokens with its own key; the ai-service only forwards them and calls back through
+    # the `ai` network; nothing else holds the key, the worker still has no secrets, and nginx never proxies the internal route.
+    repo = Path(__file__).resolve().parent.parent
+    def source(value: str) -> str:
+        """The variable a raw compose value reads (`${NAME:?...}` -> NAME); in `docker compose config` output the value itself."""
+        return value[2:].split(":")[0].split("}")[0] if value.startswith("${") else value
+
+    tools_key = api_env.get("Tools__ContextTokenKey", "")
+    other_keys = {source(api_env.get(name, "")) for name in ("Jwt__SigningKey", "AiService__InternalApiKey")}
+    check("the api has its own context-token key (Tools__ContextTokenKey), different from the JWT signing key and the internal API key",
+          bool(tools_key) and source(tools_key) not in other_keys)
+    check("only the api receives the context-token key (not the ai-service, the worker or the frontend)",
+          not any("CONTEXT_TOKEN" in key.upper() or key.startswith("Tools__")
+                  for name in services if name != "api" for key in environment(services[name])))
+    check("the ai-service calls the tools back at the api (TOOLS_BASE_URL=http://api:8080) and can reach it",
+          str(environment(services["ai-service"]).get("TOOLS_BASE_URL")) == "http://api:8080" and "api" in neighbours("ai-service"))
+    check("the worker still gets no tool, key or token setting at all",
+          not any(key.startswith(("TOOLS", "INTERNAL_API_KEY", "GEMINI")) or "CONTEXT_TOKEN" in key.upper() for key in worker_env))
+    nginx_conf = (repo / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+    check("nginx has no /internal route (the tool endpoint is reachable from the ai-service only)", "/internal" not in nginx_conf)
+    env_example = {line.split("=", 1)[0]: line.split("=", 1)[1].strip() for line in
+                   (repo / ".env.example").read_text(encoding="utf-8").splitlines() if "=" in line and not line.lstrip().startswith("#")}
+    check("the example env file leaves TOOLS_CONTEXT_TOKEN_KEY empty (no placeholder secret)", env_example.get("TOOLS_CONTEXT_TOKEN_KEY") == "")
+
     init = services["sqlserver-init"]
     check("the sqlserver-init job runs once (no restart), publishes no port and sits only on the data network",
           init.get("restart") in ("no", False, None) and not init.get("ports") and set(init.get("networks") or []) == {"data"})

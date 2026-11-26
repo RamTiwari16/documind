@@ -142,6 +142,9 @@ services:
       # until Docker is available to verify it (see PROGRESS.md).
       ConnectionStrings__Default: Server=sqlserver,1433;Database=DocuMind;User Id=documind_app;Password=${MSSQL_APP_PASSWORD:?set MSSQL_APP_PASSWORD in .env};Encrypt=True;TrustServerCertificate=True
       Jwt__SigningKey: ${JWT_SIGNING_KEY:?set JWT_SIGNING_KEY in .env (64 hex characters)}
+      # M6: signs the short-lived context tokens the ai-service forwards to POST /internal/tools/{name}. Its own key (the API refuses to start
+      # when it equals Jwt__SigningKey or AiService__InternalApiKey), so a context token is never an access token. Only the api gets it.
+      Tools__ContextTokenKey: ${TOOLS_CONTEXT_TOKEN_KEY:?set TOOLS_CONTEXT_TOKEN_KEY in .env (64 hex characters, different from JWT_SIGNING_KEY and INTERNAL_API_KEY)}
       Database__MigrateOnStartup: "true"
       # Uploads land on the shared volume the worker reads (read-only there). The broker carries the outbox and the status events.
       Storage__RootPath: /data/files
@@ -181,6 +184,9 @@ services:
       # M3: the ai-service searches the chunks the worker wrote.
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
       QDRANT_URL: http://qdrant:6333
+      # M6: where the ai-service calls the tools back (POST /internal/tools/{name}, with the internal key and the context token).
+      # The `ai` network is the only way between the two; nginx does not proxy /internal.
+      TOOLS_BASE_URL: http://api:8080
       # The Ollama fallback (compose profile `local-llm`); only used when OLLAMA_MODEL is set in ai-service/.env.
       OLLAMA_URL: http://ollama:11434
       HF_HOME: /models

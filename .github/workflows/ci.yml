@@ -195,6 +195,7 @@ jobs:
           QDRANT_API_KEY=$(openssl rand -hex 32)
           MSSQL_APP_PASSWORD=Aa1!$(openssl rand -hex 12)
           JWT_SIGNING_KEY=$(openssl rand -hex 32)
+          TOOLS_CONTEXT_TOKEN_KEY=$(openssl rand -hex 32)
           SEED_ADMIN_PASSWORD=Aa1-$(openssl rand -hex 12)
           SEED_MANAGER_PASSWORD=Aa1-$(openssl rand -hex 12)
           SEED_VIEWER_PASSWORD=Aa1-$(openssl rand -hex 12)
@@ -206,7 +207,7 @@ jobs:
           cp docker-compose.yml empty/ && cp .env.example empty/.env && cp ai-service/.env.example empty/ai-service/.env
           if out="$(cd empty && docker compose config --quiet 2>&1)"; then echo "compose accepted empty secrets"; exit 1; fi
           # refused because of an empty secret (compose reports one of them), not because of some other error
-          echo "$out" | grep -qE "MSSQL_SA_PASSWORD|MSSQL_APP_PASSWORD|JWT_SIGNING_KEY|SEED_[A-Z]+_PASSWORD|RABBITMQ_DEFAULT_PASS|INTERNAL_API_KEY|QDRANT_API_KEY"
+          echo "$out" | grep -qE "MSSQL_SA_PASSWORD|MSSQL_APP_PASSWORD|JWT_SIGNING_KEY|SEED_[A-Z]+_PASSWORD|RABBITMQ_DEFAULT_PASS|INTERNAL_API_KEY|QDRANT_API_KEY|TOOLS_CONTEXT_TOKEN_KEY"
       - name: Validate the Compose file (with and without the Ollama profile)
         run: |
           docker compose config --quiet
