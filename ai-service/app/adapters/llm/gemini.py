@@ -18,7 +18,8 @@ Calls used (checked against the installed 3.3.0 sources and https://googleapis.g
 * Failures raise `google.genai.errors.APIError` with `.code` (the HTTP status); the message is
   never logged or passed on because it may quote the request.
 
-The model names come from the settings; this file has no default.
+The model names come from the settings; this file has no default. Which of the two serves a task is
+the routing table's answer (M6), not a constant set in this file.
 """
 
 import logging
@@ -29,7 +30,6 @@ from google import genai
 from google.genai import errors, types
 
 from app.adapters.llm.base import (
-    SMALL_MODEL_TASKS,
     LlmCompletion,
     LlmError,
     LlmEvent,
@@ -43,6 +43,7 @@ from app.adapters.llm.base import (
     Usage,
     collect,
 )
+from app.core.routing import RoutingTable
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +69,12 @@ class GeminiClient:
         model_small: str,
         timeout_seconds: float = 30.0,
         thinking_budget: int | None = None,
+        routes: RoutingTable | None = None,
         client: Any = None,
     ) -> None:
         self._model_main = model_main
         self._model_small = model_small
+        self._routes = routes or RoutingTable.default()
         self._thinking_budget = thinking_budget
         self._client: Any = client or genai.Client(
             api_key=api_key,
@@ -82,7 +85,8 @@ class GeminiClient:
         )
 
     def model_for(self, task: LlmTask) -> str:
-        return self._model_small if task in SMALL_MODEL_TASKS else self._model_main
+        """The model of the task's tier in the routing table (`core/routing.py`)."""
+        return self._model_small if self._routes.tier_for(task) == "small" else self._model_main
 
     async def aclose(self) -> None:
         await self._client.aio.aclose()

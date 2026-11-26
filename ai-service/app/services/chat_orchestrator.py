@@ -25,9 +25,16 @@ The order of the work is the order of the spec, and it is what makes the permiss
 9. After a good answer, if more than the trigger number of messages are not summarised yet, the
    history summary is refreshed (best effort) and sent as a `summary` event; then `done`.
 
-Events (`chat_models.py`): `meta` first, always, then `token`s, `citations`, `memory`, `summary`,
-`done`; or `error`. After streamed tokens an `error` means "discard what was streamed": the
-filter's last check can only run when the answer is complete. Nothing here logs the question, the
+M6 (docs/plan/M6.md): for `file_lookup`, `document_summary` and `admin_query`, when the caller may
+use at least one of the intent's tools, a tool loop runs first (`tool_turn.py`). Nothing gathered
+means the steps above, unchanged. A tool result is answered from (main model, streamed through the
+same output filter and PII masker); a `summarize_document` result that is ready continues with the
+document's own chunks at step 6.
+
+Events (`chat_models.py`): `tool` events as the loop works, then `meta`, then `token`s, `citations`,
+`memory`, `summary`, `done`; or `error`. (Without tools `meta` is first, as before.) After streamed
+tokens an `error` means "discard what was streamed": the filter's last check can only run when the
+answer is complete. Nothing here logs the question, the
 answer, a memory, a summary or chunk text. A PII detector that fails fails the turn (closed): text
 is never released unchecked.
 """
@@ -53,6 +60,7 @@ from app.adapters.llm.base import (
     Usage,
 )
 from app.adapters.pii.base import PiiDetector
+from app.adapters.tools.base import ToolExecutor
 from app.adapters.vectorstore.base import VectorStore
 from app.core import guardrails
 from app.core.chat_models import (
@@ -61,10 +69,12 @@ from app.core.chat_models import (
     CitationsEvent,
     DoneEvent,
     ErrorEvent,
+    HistoryMessage,
     MemoryEvent,
     MetaEvent,
     SummaryEvent,
     TokenEvent,
+    ToolEvent,
 )
 from app.core.citations import build_citations
 from app.core.context_budget import BudgetLimits, fit_context
@@ -90,6 +100,7 @@ from app.core.rewrite import rewrite_question
 from app.core.structured import TRANSIENT_RETRY_DELAY_SECONDS
 from app.core.summary import SUMMARY_TRIGGER_MESSAGES, needs_summary, refresh_summary
 from app.core.tokens import estimate_tokens
+from app.services.tool_turn import TOOL_INTENTS, ToolTurn, ToolTurnConfig, ToolTurnResult
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +132,9 @@ class ChatConfig:
     # for all their calls, which may include one retry of a transient error after a short pause.
     small_model_seconds: float | None = 10.0
     transient_retry_seconds: float = TRANSIENT_RETRY_DELAY_SECONDS
+    # M6: the tool loop (spec 5.2: at most three iterations, ten seconds per tool call).
+    tool_timeout_seconds: float = 10.0
+    tool_max_iterations: int = 3
 
 
 @dataclass(slots=True)
@@ -163,6 +177,7 @@ class ChatOrchestrator:
         prompts: PromptBuilder | None = None,
         config: ChatConfig | None = None,
         canary_factory: Callable[[], str] = new_canary,
+        tools: ToolExecutor | None = None,
     ) -> None:
         self._embedder = embedder
         self._store = store
@@ -171,6 +186,22 @@ class ChatOrchestrator:
         self._prompts = prompts or PromptBuilder()
         self._config = config or ChatConfig()
         self._canary_factory = canary_factory
+        # Without an executor (no `TOOLS_BASE_URL`) no tool is ever offered: the M5 behaviour.
+        self._tool_turn: ToolTurn | None = None
+        if tools is not None:
+            self._tool_turn = ToolTurn(
+                llm=llm,
+                prompts=self._prompts,
+                executor=tools,
+                store=store,
+                config=ToolTurnConfig(
+                    max_iterations=self._config.tool_max_iterations,
+                    tool_timeout_seconds=self._config.tool_timeout_seconds,
+                    choice_deadline_seconds=self._config.small_model_seconds,
+                    retry_delay_seconds=self._config.transient_retry_seconds,
+                    summary_top_k=self._config.summary_top_k,
+                ),
+            )
 
     async def run(self, request: ChatRequest) -> AsyncGenerator[ChatEvent, None]:
         """The events of one turn. An unexpected failure (a PII detector that raises included)
@@ -219,6 +250,20 @@ class ChatOrchestrator:
         turn.intent = self._effective_intent(request, outcome)
 
         handler = route(turn.intent)
+        if self._tool_turn is not None and turn.intent in TOOL_INTENTS:
+            result: ToolTurnResult | None = None
+            async with aclosing(self._tool_turn.run(request, turn.intent)) as tool_events:
+                async for tool_event in tool_events:
+                    if isinstance(tool_event, ToolEvent):
+                        yield tool_event
+                    else:
+                        result = tool_event
+            if result is not None:
+                self._absorb(turn, result)
+                if result.action != "fall_back":
+                    async for event in self._after_tools(request, result, turn):
+                        yield event
+                    return
         if handler is Handler.REFUSE:
             turn.flag(guardrails.OUT_OF_SCOPE)
             async for event in self._fixed_reply(direct_reply(turn.intent, request.user), turn):
@@ -333,13 +378,39 @@ class ChatOrchestrator:
             async for event in self._not_found(turn):
                 yield event
             return
+        folder_line = self._named_folders(request, hint) if hint_applied else ""
+        async for event in self._answer_from_chunks(
+            request,
+            turn,
+            question=question,
+            chunks=retrieved.chunks,
+            handler=handler,
+            history=history,
+            folder_line=folder_line,
+        ):
+            yield event
 
+    async def _answer_from_chunks(
+        self,
+        request: ChatRequest,
+        turn: _Turn,
+        *,
+        question: str,
+        chunks: Sequence[RetrievedChunk],
+        handler: Handler,
+        history: Sequence[HistoryMessage],
+        folder_line: str,
+    ) -> AsyncGenerator[ChatEvent, None]:
+        """Steps 6 to 9 for chunks that are already readable and relevant: fit the budget, build the
+        prompt, stream the answer through the filter and the masker, then refresh the history
+        summary
+        and send `done`. Shared by the search path and the `summarize_document` tool path."""
+        is_summary = handler is Handler.RAG_SUMMARY
         canary = self._canary_factory()
         limits = self._config.limits
         fallback_message = not_found_message(turn.language)
         memories = [memory.text for memory in request.memories]
         mode: QaMode = "lookup" if handler is Handler.RAG_LOOKUP else "answer"
-        folder_line = self._named_folders(request, hint) if hint_applied else ""
         # The summarise prompt has no summary block: the summary is not budgeted for it.
         summary = "" if is_summary else prepare_summary(request.history.summary or "")
 
@@ -367,7 +438,7 @@ class ChatOrchestrator:
             limits=limits,
             system_tokens=estimate_tokens(system_text([])),
             question_tokens=estimate_tokens(user_text([], "")),
-            chunks=retrieved.chunks,
+            chunks=chunks,
             history=history,
             memories=memories,
             summary=summary,
@@ -403,6 +474,103 @@ class ChatOrchestrator:
         if summary_event is not None:
             yield summary_event
         yield turn.done(fallback_used=turn.fallback_used)
+
+    # ---- the tool path (M6) -------------------------------------------------------------------
+
+    @staticmethod
+    def _absorb(turn: _Turn, result: ToolTurnResult) -> None:
+        """What the loop spent and flagged becomes part of the turn."""
+        for flag in result.flags:
+            turn.flag(flag)
+        turn.spend(result.tokens_in, result.tokens_out)
+        if result.rejected_hits:
+            turn.flag(guardrails.RETRIEVAL_FILTER_VIOLATION)
+
+    async def _after_tools(
+        self, request: ChatRequest, result: ToolTurnResult, turn: _Turn
+    ) -> AsyncGenerator[ChatEvent, None]:
+        if result.action == "not_found":
+            async for event in self._not_found(turn):
+                yield event
+        elif result.action == "summarize":
+            # `summarize_document` resolved a ready document: the M5 summary path on ITS chunks,
+            # with the normal prompt, citations and history-summary refresh.
+            async for event in self._answer_from_chunks(
+                request,
+                turn,
+                question=request.question,
+                chunks=result.chunks,
+                handler=Handler.RAG_SUMMARY,
+                history=window(request.history.messages),
+                folder_line="",
+            ):
+                yield event
+        else:
+            async for event in self._tool_answer(request, result, turn):
+                yield event
+
+    async def _tool_answer(
+        self, request: ChatRequest, result: ToolTurnResult, turn: _Turn
+    ) -> AsyncGenerator[ChatEvent, None]:
+        """The answer from the results of the tools (main model). The results are fenced, declared
+        untrusted and already cleaned; the answer goes through the same output filter (no citation
+        is required: there are no documents) and PII masker as every other answer, with the same
+        canary and error handling."""
+        canary = self._canary_factory()
+        limits = self._config.limits
+        history = window(request.history.messages)
+        memories = [memory.text for memory in request.memories]
+
+        def system_text(kept_memories: Sequence[str]) -> str:
+            return self._prompts.render_system_tools(
+                user=request.user,
+                memories=kept_memories,
+                canary=canary,
+                field_chars=limits.user_field_chars,
+            )
+
+        # The results share the budget of the documents: when they are too long the oldest go first
+        # (the last call is the most specific), and the last one stays, whatever its size (it is
+        # already cut to its caps).
+        lines = list(result.results)
+        while len(lines) > 1 and sum(estimate_tokens(line) for line in lines) > limits.documents:
+            lines.pop(0)
+            turn.flag(guardrails.CONTEXT_TRIMMED)
+        user_text = self._prompts.render_tools_answer(question=request.question, results=lines)
+        fitted = fit_context(
+            limits=limits,
+            system_tokens=estimate_tokens(system_text([])),
+            question_tokens=estimate_tokens(user_text),
+            chunks=[],
+            history=history,
+            memories=memories,
+        )
+        if fitted.trimmed:
+            turn.flag(guardrails.CONTEXT_TRIMMED)
+        llm_request = LlmRequest(
+            task="answer",
+            system=system_text(fitted.memories),
+            messages=(
+                *(LlmMessage(message.role, message.content) for message in fitted.history),
+                LlmMessage("user", user_text),
+            ),
+            max_output_tokens=limits.answer,
+            temperature=self._config.temperature,
+        )
+        async with aclosing(
+            self._answer(
+                llm_request,
+                (),
+                canary,
+                turn,
+                grounded=False,
+                version=self._prompts.tools_answer_version,
+            )
+        ) as events:
+            async for event in events:
+                yield event
+        if turn.answered:
+            yield turn.done(fallback_used=turn.fallback_used)
 
     def _folder_hint(
         self, request: ChatRequest, outcome: IntentOutcome, turn: _Turn
@@ -455,18 +623,30 @@ class ChatOrchestrator:
         chunks: Sequence[RetrievedChunk],
         canary: str,
         turn: _Turn,
+        *,
+        grounded: bool = True,
+        version: str | None = None,
     ) -> AsyncGenerator[ChatEvent, None]:
         """Streams the model's answer. When it ends well it sets `turn.answered` and yields no
-        `done` (the caller may add a `summary` event first); a refusal yields `done` itself."""
+        `done` (the caller may add a `summary` event first); a refusal yields `done` itself.
+
+        `grounded` is for an answer from documents: it must cite them and ends with a `citations`
+        event. An answer from tool results (M6) has no documents: no citation is required and no
+        `citations` event is sent, but links, images, HTML, a canary leak and PII are handled the
+        same. `version` is the template version reported in `meta`."""
         model = self._llm.model_for(request.task)
         fallback_used = False
         usage: Usage | None = None
         raw_characters = 0
         streamed = False
         meta_sent = False
-        output_filter = OutputFilter(canary=canary, valid_citations={chunk.n for chunk in chunks})
+        output_filter = OutputFilter(
+            canary=canary,
+            valid_citations={chunk.n for chunk in chunks},
+            require_citation=grounded,
+        )
         masker = PiiStreamMasker(self._pii) if self._config.mask_answers else None
-        version = self._prompts.system_version
+        version = version or self._prompts.system_version
 
         try:
             async with aclosing(self._llm.stream(request)) as events:
@@ -525,12 +705,13 @@ class ChatOrchestrator:
             turn.flag(guardrails.ANSWER_PII_MASKED)
         if output_filter.sanitized:
             turn.flag(guardrails.OUTPUT_SANITIZED)
-        if not output_filter.cited:
+        if grounded and not output_filter.cited:
             turn.flag(guardrails.MODEL_SAID_NOT_FOUND)
         if usage is not None and usage.truncated:
             turn.flag(guardrails.ANSWER_TRUNCATED)
         self._count_tokens(turn, request, usage, raw_characters)
-        yield CitationsEvent(tuple(build_citations(output_filter.cited, chunks)))
+        if grounded:
+            yield CitationsEvent(tuple(build_citations(output_filter.cited, chunks)))
         turn.answered = True
         turn.fallback_used = fallback_used
 

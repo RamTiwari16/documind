@@ -10,19 +10,21 @@ from uuid import UUID
 
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import (
+    Direction,
     Distance,
     FieldCondition,
     Filter,
     FilterSelector,
     MatchAny,
     MatchValue,
+    OrderBy,
     PayloadSchemaType,
     PointStruct,
     Range,
     VectorParams,
 )
 
-from app.adapters.vectorstore.base import ChunkPoint, SearchHit
+from app.adapters.vectorstore.base import ChunkPoint, SearchHit, StoredChunk
 from app.core.errors import PermanentIngestionError
 
 INDEXED_FIELDS: dict[str, PayloadSchemaType] = {
@@ -121,6 +123,32 @@ class QdrantVectorStore:
             SearchHit(str(point.id), point.score, dict(point.payload or {}))
             for point in response.points
         ]
+
+    async def document_chunks(
+        self, document_id: UUID, folder_ids: Sequence[UUID], limit: int
+    ) -> list[StoredChunk]:
+        # The permission filter again, now with the document id: both conditions must hold. An empty
+        # folder list means nothing is readable, so the store is not queried at all.
+        allowed = sorted({str(folder_id) for folder_id in folder_ids})
+        if not allowed or limit < 1:
+            return []
+        if not await self._client.collection_exists(self._collection):
+            return []  # nothing has been ingested yet
+
+        points, _ = await self._client.scroll(
+            self._collection,
+            scroll_filter=Filter(
+                must=[
+                    _document(document_id),
+                    FieldCondition(key="folderId", match=MatchAny(any=allowed)),
+                ]
+            ),
+            limit=limit,
+            with_payload=True,
+            with_vectors=False,
+            order_by=OrderBy(key="chunkNo", direction=Direction.ASC),  # the start of the document
+        )
+        return [StoredChunk(str(point.id), dict(point.payload or {})) for point in points]
 
     async def _delete(self, condition: Filter) -> None:
         await self._client.delete(

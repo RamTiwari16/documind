@@ -26,6 +26,7 @@ from app.core.chat_models import ChatUser, HistoryMessage
 from app.core.neutralize import neutralize_text, single_line
 from app.core.retrieval import RetrievedChunk
 from app.core.text import cap_utf16
+from app.core.tools import TOOL_DEFINITIONS
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 SYSTEM_TEMPLATE = "system.v2.j2"
@@ -34,6 +35,9 @@ REWRITE_TEMPLATE = "rewrite.v2.j2"
 SUMMARIZE_TEMPLATE = "summarize.v1.j2"
 INTENT_TEMPLATE = "intent.v1.j2"
 HISTORY_SUMMARY_TEMPLATE = "history_summary.v1.j2"
+TOOL_CHOICE_TEMPLATE = "tool_choice.v1.j2"
+TOOLS_ANSWER_TEMPLATE = "tools_answer.v1.j2"
+SYSTEM_TOOLS_TEMPLATE = "system_tools.v1.j2"
 
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi"}
 NO_DEPARTMENT = "no department"
@@ -47,6 +51,8 @@ MAX_SUMMARY_CHARS = 4_000  # the history summary (the .NET API ignores anything 
 MAX_INTENT_QUESTION_CHARS = 2_000
 MAX_FOLDER_NAME_CHARS = 80  # a folder name in the answer prompt
 MAX_INTENT_CONTEXT_CHARS = 300  # one earlier message as the classifier sees it
+MAX_TOOL_RESULT_LINE_CHARS = 8_200  # one tool result line (the result itself is capped at 8,000)
+MAX_TOOL_QUESTION_CHARS = 2_000
 
 QaMode = Literal["answer", "lookup"]
 
@@ -89,6 +95,11 @@ class PromptBuilder:
     @property
     def system_version(self) -> str:
         return template_version(SYSTEM_TEMPLATE)
+
+    @property
+    def tools_answer_version(self) -> str:
+        """The version reported (`meta.templateVersion`) for an answer built from tool results."""
+        return template_version(TOOLS_ANSWER_TEMPLATE)
 
     def render(self, template_name: str, **context: Any) -> str:
         """Renders one template; a variable it needs but `context` lacks raises."""
@@ -141,6 +152,65 @@ class PromptBuilder:
             folder=single_line(folder, MAX_FOLDER_NAME_CHARS).replace('"', "'"),
         )
 
+    def render_system_tools(
+        self,
+        *,
+        user: ChatUser,
+        memories: Sequence[str],
+        canary: str,
+        field_chars: int = MAX_NAME_CHARS,
+    ) -> str:
+        """The system prompt of an answer built from tool results (rules, the user line, the
+        canary)."""
+        return self.render(
+            SYSTEM_TOOLS_TEMPLATE,
+            canary=canary,
+            user={
+                "name": single_line(user.name, field_chars),
+                "role": user.role,
+                "department": single_line(user.department, field_chars) or NO_DEPARTMENT,
+                "language": LANGUAGE_NAMES[user.language],
+            },
+            memories_as_preferences=memories_as_preferences(
+                [single_line(memory, MAX_MEMORY_CHARS) for memory in memories]
+            ),
+        )
+
+    def render_tool_choice(
+        self,
+        *,
+        question: str,
+        tools: Sequence[str],
+        results: Sequence[str],
+        recent: Sequence[HistoryMessage] = (),
+    ) -> str:
+        """The prompt of one tool choice. `tools` are the OFFERED names (the only ones the prompt
+        mentions); their descriptions are fixed text. `results` are the lines of the tool calls so
+        far (already cleaned by `core/tools`; cleaned again here, so no line can close the
+        fence)."""
+        return self.render(
+            TOOL_CHOICE_TEMPLATE,
+            tools=[TOOL_DEFINITIONS[name] for name in tools],
+            results=_result_lines(results),
+            recent=[
+                {
+                    "label": "User" if message.role == "user" else "Assistant",
+                    "content": single_line(message.content, MAX_INTENT_CONTEXT_CHARS),
+                }
+                for message in recent
+            ],
+            question=neutralize_text(question).strip()[:MAX_TOOL_QUESTION_CHARS],
+        )
+
+    def render_tools_answer(self, *, question: str, results: Sequence[str]) -> str:
+        """The user message of an answer built from tool results: the fenced results, then the
+        question."""
+        return self.render(
+            TOOLS_ANSWER_TEMPLATE,
+            results=_result_lines(results),
+            question=neutralize_text(question).strip()[:MAX_TOOL_QUESTION_CHARS],
+        )
+
     def render_summarize(self, *, chunks: Sequence[RetrievedChunk], question: str) -> str:
         return self.render(
             SUMMARIZE_TEMPLATE,
@@ -190,6 +260,11 @@ class PromptBuilder:
             ],
             question=neutralize_text(question).strip(),
         )
+
+
+def _result_lines(results: Sequence[str]) -> list[str]:
+    """Each tool result line as one clean line with every angle bracket defused."""
+    return [single_line(line, MAX_TOOL_RESULT_LINE_CHARS) for line in results]
 
 
 def _chunks_for_template(chunks: Sequence[RetrievedChunk]) -> list[dict[str, Any]]:

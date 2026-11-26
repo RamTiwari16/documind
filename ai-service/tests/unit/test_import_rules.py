@@ -158,8 +158,12 @@ def test_the_gemini_sdk_is_imported_by_one_file_only() -> None:
     assert _files_importing("google") == {"adapters/llm/gemini.py"}
 
 
-def test_httpx_is_imported_by_the_ollama_adapter_only() -> None:
-    assert _files_importing("httpx") == {"adapters/llm/ollama.py"}
+def test_httpx_is_imported_by_the_ollama_adapter_and_the_tool_executor_only() -> None:
+    # M6 added the HTTP adapter that calls .NET for tools (docs/plan/M6.md).
+    assert _files_importing("httpx") == {
+        "adapters/llm/ollama.py",
+        "adapters/tools/http_executor.py",
+    }
 
 
 def test_jinja_is_imported_by_the_prompt_builder_only() -> None:
