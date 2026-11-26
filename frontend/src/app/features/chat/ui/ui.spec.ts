@@ -523,3 +523,111 @@ describe('ComposerComponent in the console layout', () => {
     expect(root.querySelector('.foot .count')?.textContent).toContain(`/ ${COMPOSER_MAX_CHARS}`);
   });
 });
+
+describe('MessageListComponent tool status line (M6 A1)', () => {
+  const streaming = (over: Partial<MessageView> = {}) =>
+    message({ key: 'a', role: 'assistant', text: '', state: 'streaming', ...over });
+  const line = (root: HTMLElement) => root.querySelector('.thinking .tool-status');
+
+  it('shows the status line in place of the "Thinking…" words, next to the orb, while nothing has been written yet', async () => {
+    const { root } = await renderMessages(
+      [
+        message({ role: 'user', text: 'q' }),
+        streaming({ toolStatus: { label: 'Searching your files', outcome: 'running' } }),
+      ],
+      true,
+    );
+
+    expect(line(root)?.textContent?.trim()).toBe('Searching your files');
+    expect(root.querySelector('.thinking app-thinking-orb')).not.toBeNull();
+    expect(root.querySelector('.thinking')?.textContent).not.toContain('Thinking…');
+  });
+
+  it('shows "Thinking…" when no tool is being used', async () => {
+    const { root } = await renderMessages([streaming()], true);
+
+    expect(root.querySelector('.thinking')?.textContent).toContain('Thinking…');
+    expect(line(root)).toBeNull();
+  });
+
+  it('updates the same line when the status changes, and marks a failed call', async () => {
+    const { host, root, fixture } = await renderMessages(
+      [streaming({ toolStatus: { label: 'Checking your folders', outcome: 'running' } })],
+      true,
+    );
+
+    host.messages.set([
+      streaming({ toolStatus: { label: 'Could not check your folders', outcome: 'failed' } }),
+    ]);
+    await fixture.whenStable();
+
+    expect(line(root)?.textContent?.trim()).toBe('Could not check your folders');
+    expect(line(root)?.getAttribute('data-outcome')).toBe('failed');
+  });
+
+  it('removes the line as soon as the first word of the answer arrives', async () => {
+    const { host, root, fixture } = await renderMessages(
+      [streaming({ toolStatus: { label: 'Searching your files', outcome: 'running' } })],
+      true,
+    );
+
+    host.messages.set([
+      streaming({
+        text: 'Found it',
+        toolStatus: { label: 'Searching your files', outcome: 'done' },
+      }),
+    ]);
+    await fixture.whenStable();
+
+    expect(root.querySelector('.tool-status')).toBeNull();
+    expect(root.textContent).not.toContain('Searching your files');
+  });
+
+  it('shows no line for an answer that was stopped or has finished, even if a status is still set', async () => {
+    const status = { label: 'Searching your files', outcome: 'running' } as const;
+    const { root } = await renderMessages([
+      message({ key: 'a1', role: 'assistant', text: '', state: 'stopped', toolStatus: status }),
+      message({
+        key: 'a2',
+        role: 'assistant',
+        text: 'Done.',
+        state: 'complete',
+        toolStatus: status,
+      }),
+    ]);
+
+    expect(root.querySelector('.tool-status')).toBeNull();
+  });
+
+  it('puts the line in a polite live region that does not exist while tokens stream, and puts no text in attributes', async () => {
+    const { host, root, fixture } = await renderMessages(
+      [streaming({ toolStatus: { label: 'Reading document details', outcome: 'running' } })],
+      true,
+    );
+    const region = root.querySelector('.thinking [aria-live]');
+    expect(region?.getAttribute('aria-live')).toBe('polite');
+    expect(region?.textContent).toContain('Reading document details');
+    expect(root.querySelector('[title]')).toBeNull();
+    for (const element of Array.from(root.querySelectorAll('[aria-label]'))) {
+      expect(element.getAttribute('aria-label')).not.toContain('Reading document details');
+    }
+
+    host.messages.set([streaming({ text: 'A' })]);
+    await fixture.whenStable();
+    host.messages.set([streaming({ text: 'A few more words' })]);
+    await fixture.whenStable();
+
+    expect(root.querySelector('.thinking')).toBeNull();
+    expect(root.querySelector('[aria-live]')).toBeNull();
+  });
+
+  it('renders the label as text, not as markup', async () => {
+    const { root } = await renderMessages(
+      [streaming({ toolStatus: { label: '<b>bold</b>', outcome: 'running' } })],
+      true,
+    );
+
+    expect(line(root)?.querySelector('b')).toBeNull();
+    expect(line(root)?.textContent).toContain('<b>bold</b>');
+  });
+});
