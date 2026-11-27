@@ -161,8 +161,8 @@ def warn_if_silence_can_exceed_the_relay_limit(settings: Settings) -> None:
     if worst > STREAM_IDLE_LIMIT_SECONDS:
         logger.warning(
             "the longest silence before the first answer event is %.0f s with these settings, "
-            "above the %.0f s the API waits (Ai__StreamIdleTimeout): lower the LLM timeouts or "
-            "retries, or raise that setting",
+            "above the %.0f s the API waits (AiService__StreamIdleTimeout): lower the LLM "
+            "timeouts or retries, or raise that setting",
             worst,
             STREAM_IDLE_LIMIT_SECONDS,
         )
