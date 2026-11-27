@@ -1,4 +1,5 @@
 using DocuMind.Application.Audit;
+using DocuMind.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -51,7 +52,8 @@ internal sealed class AuditSettings(IOptions<AuditOptions> options) : IAuditSett
 /// purge and the stuck-document sweeper: a failure (the database blips) is logged and the next round tries again.
 /// </summary>
 public sealed partial class AuditRetentionJob(
-    IServiceScopeFactory scopes, IOptions<AuditOptions> options, ILogger<AuditRetentionJob> logger) : BackgroundService
+    IServiceScopeFactory scopes, IOptions<AuditOptions> options, DatabaseReadiness readiness, ILogger<AuditRetentionJob> logger)
+    : BackgroundService
 {
     /// <summary>A purge that has this many full batches in a row is stopped for this round (it continues on the next one).</summary>
     private const int MaxBatchesPerRound = 200;
@@ -68,7 +70,12 @@ public sealed partial class AuditRetentionJob(
 
         try
         {
-            // Not at the very start: the database may still be migrating.
+            // Not before the start-up migrations are done, and not at the very start either.
+            if (!await readiness.WaitUntilReadyAsync(stoppingToken))
+            {
+                return;
+            }
+
             await Task.Delay(settings.PurgeInterval < StartupDelay ? settings.PurgeInterval : StartupDelay, stoppingToken);
             using var timer = new PeriodicTimer(settings.PurgeInterval);
             do
