@@ -125,7 +125,8 @@ def test_every_template_renders_with_sample_data() -> None:
 
 def test_every_template_file_is_covered_by_a_render_test() -> None:
     # A new template must come with a render test above: this fails until someone adds one.
-    # The v1 files of the replaced templates are gone (git keeps them).
+    # The v1 files of the replaced templates are gone (git keeps them). The three tool templates
+    # (M6) are rendered by `test_prompts_tools.py`.
     assert sorted(path.name for path in PROMPTS_DIR.glob("*.j2")) == [
         "history_summary.v1.j2",
         "intent.v1.j2",
@@ -133,6 +134,9 @@ def test_every_template_file_is_covered_by_a_render_test() -> None:
         "rewrite.v2.j2",
         "summarize.v1.j2",
         "system.v2.j2",
+        "system_tools.v1.j2",
+        "tool_choice.v1.j2",
+        "tools_answer.v1.j2",
     ]
 
 

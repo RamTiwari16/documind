@@ -9,7 +9,8 @@ from typing import Any
 from app.adapters.embeddings.fake import FakeEmbedder
 from app.adapters.llm.base import LlmClient, LlmCompletion, LlmEvent, LlmRequest, TextDelta, Usage
 from app.adapters.llm.fake import FakeTurn
-from app.adapters.vectorstore.base import ChunkPoint, SearchHit, VectorStore
+from app.adapters.tools.base import ToolExecutor
+from app.adapters.vectorstore.base import ChunkPoint, SearchHit, StoredChunk, VectorStore
 from app.adapters.vectorstore.in_memory import InMemoryVectorStore
 from app.core.chat_models import ChatEvent, ChatRequest, CitationsEvent, ErrorEvent, TokenEvent
 from app.core.ids import point_id
@@ -175,6 +176,13 @@ class SpyStore(InMemoryVectorStore):
     def __init__(self) -> None:
         super().__init__()
         self.searches: list[list[uuid.UUID]] = []
+        self.document_reads: list[tuple[uuid.UUID, list[uuid.UUID], int]] = []
+
+    async def document_chunks(
+        self, document_id: uuid.UUID, folder_ids: Sequence[uuid.UUID], limit: int
+    ) -> list[StoredChunk]:
+        self.document_reads.append((document_id, list(folder_ids), limit))
+        return await super().document_chunks(document_id, folder_ids, limit)
 
     async def search(
         self,
@@ -318,6 +326,7 @@ def orchestrator_for(
     canary: str = "qx-0123456789abcdef",
     pii: Any = None,
     intent_scripted: bool = False,
+    tools: ToolExecutor | None = None,
 ) -> ChatOrchestrator:
     """An orchestrator over fakes. `pii` defaults to the regex test double (no Presidio).
     Unless `intent_scripted`, the classifier calls are answered with `document_question`."""
@@ -328,6 +337,7 @@ def orchestrator_for(
         pii=pii or RegexPiiDetector(),
         config=config or ChatConfig(score_threshold=0.5),
         canary_factory=lambda: canary,
+        tools=tools,
     )
 
 

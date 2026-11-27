@@ -5,10 +5,12 @@ using DocuMind.Application.Contracts.Audit;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Contracts.Memories;
+using DocuMind.Application.Contracts.Tools;
 using DocuMind.Domain.Chats;
 using DocuMind.Domain.Common;
 using DocuMind.Domain.Contracts.Audit;
 using DocuMind.Domain.Contracts.Identity;
+using DocuMind.Domain.Contracts.Tools;
 using Microsoft.EntityFrameworkCore;
 
 namespace DocuMind.Application.Chats;
@@ -25,6 +27,7 @@ public sealed class StartChatTurnCommandHandler(
     IReadableFolders readableFolders,
     IUserMemories memories,
     IUserDirectory users,
+    IContextTokens contextTokens,
     IClock clock,
     ICorrelationContext correlation) : ICommandHandler<StartChatTurnCommand, ChatTurn>
 {
@@ -72,6 +75,11 @@ public sealed class StartChatTurnCommandHandler(
                 .ToListAsync(cancellationToken);
         recent.Reverse();
 
+        // The tools this role may use, and a token for them only when there is one to use (spec 5.2). The token says who asks and in which
+        // chat; the role is NOT in it: every tool call reads the user's role and folders from the database again.
+        var allowedTools = ToolCatalog.AllowedFor(role);
+        var contextToken = allowedTools.Count > 0 ? contextTokens.Issue(userId, chat.Id).Value : null;
+
         var now = clock.UtcNow;
         var userMessage = ChatMessage.FromUser(chat.Id, question, now);
         db.ChatMessages.Add(userMessage);
@@ -90,12 +98,12 @@ public sealed class StartChatTurnCommandHandler(
             new AiChatUser(user.Id, user.DisplayName, RoleNames.ToName(role), user.Department, user.Language),
             allowedFolders.Select(f => f.Id).ToList(),
             Folders: allowedFolders.Select(f => new AiChatFolder(f.Id, f.Name)).ToList(),
-            AllowedTools: [],
+            AllowedTools: [.. allowedTools],
             Memories: userMemories.Select(m => new AiChatMemory(m.Id, m.Text)).ToList(),
             new AiChatHistory(
                 Summary: chat.HistorySummary,
                 recent.Select(m => new AiChatHistoryMessage(m.Role == ChatRole.User ? "user" : "assistant", m.Content)).ToList()),
-            ContextToken: null);
+            ContextToken: contextToken);
 
         // The AI service counts what it covers from the first message it was sent, so the turn remembers what came before that.
         return new ChatTurn(chat.Id, now, request, allowedFoldersTruncated, chat.SummarizedMessageCount, waiting - uncovered);
@@ -199,7 +207,8 @@ public sealed class CompleteChatTurnCommandHandler(ICurrentUser currentUser, IAp
                 command.TokensIn,
                 command.TokensOut,
                 LatencyMs(command.StartedAt, now),
-                flags.Count == 0 ? null : string.Join(',', flags.Distinct()))));
+                flags.Count == 0 ? null : string.Join(',', flags.Distinct()),
+                command.ToolCallsJson)));
 
         try
         {

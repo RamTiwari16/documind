@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.routing import RoutingTable
+
 _COMMON = SettingsConfigDict(
     env_file=".env",
     env_file_encoding="utf-8",
@@ -15,9 +17,9 @@ _COMMON = SettingsConfigDict(
 
 CONTEXT_HEADROOM = 1.2  # the token estimate is rough: Ollama's window must beat the budget by 20%
 EMBED_AND_SEARCH_ALLOWANCE_SECONDS = 5.0  # embedding the question and one Qdrant search
-# The .NET relay gives up on a silent AI service after this long (`AiService:StreamIdleTimeout`,
-# ADR-010).
-STREAM_IDLE_LIMIT_SECONDS = 240.0
+# The .NET relay gives up on a silent AI service after this long (`AiService__StreamIdleTimeout`,
+# default 5 minutes since M6: the tool loop adds a model call before the first event; ADR-010).
+STREAM_IDLE_LIMIT_SECONDS = 300.0
 # A local model that has to load first is slow to answer: its small-model steps (classifier,
 # rewrite, summary) get at least this long.
 OLLAMA_REWRITE_MIN_SECONDS = 30.0
@@ -58,6 +60,17 @@ class Settings(BaseSettings):
     # is retried once and an unusable JSON reply is asked for once more (up to three calls, never
     # more time): a slow one must not eat the time the answer needs.
     llm_rewrite_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+    # --- Routing table and circuit breaker (M6, ADR-020) ---
+    # A JSON object that overrides single entries of the routing table, for example
+    # {"summarize": "small"}. Tasks: answer, summarize, rewrite, intent, history_summary,
+    # tool_choice;
+    # tiers: small, main. An unknown task or tier stops the service at start-up. Empty = the
+    # default.
+    llm_routes: dict[str, str] = Field(default_factory=dict)
+    # This many consecutive retryable failures of one model open its breaker; while it is open the
+    # model is skipped at once (no call, no wait) for the cooldown, then one trial call decides.
+    llm_breaker_failures: int = Field(default=5, ge=1)
+    llm_breaker_cooldown_seconds: float = Field(default=60.0, gt=0.0)
 
     # Ollama: the offline model and the fallback when Gemini fails. No model = no fallback.
     ollama_url: str = "http://localhost:11434"
@@ -66,6 +79,16 @@ class Settings(BaseSettings):
     # Ollama drops the OLDEST tokens of a prompt longer than this, which is the system prompt. The
     # default fits the default token budget below with room to spare (checked at start-up).
     ollama_num_ctx: int = Field(default=12288, ge=2048, le=131072)
+
+    # --- Tools (M6, spec 5.2) ---
+    # The .NET API that runs the tools (`POST {base}/internal/tools/{name}`). Empty = no tools:
+    # every
+    # turn goes the M5 way. The internal API key above authenticates the call; the context token
+    # (sent by .NET with each question) says which user and chat it is for.
+    tools_base_url: str | None = Field(default=None, min_length=1)
+    # The spec's limits: ten seconds per tool call, three tool iterations per question.
+    tool_timeout_seconds: float = Field(default=10.0, gt=0.0, le=10.0)
+    tool_max_iterations: int = Field(default=3, ge=1, le=3)
 
     # --- Retrieval (spec component 2) ---
     retrieval_top_k: int = Field(default=6, ge=1, le=20)
@@ -103,9 +126,11 @@ class Settings(BaseSettings):
     budget_documents_tokens: int = Field(default=4_000, ge=0)
     budget_answer_tokens: int = Field(default=1_000, ge=64)
 
-    @field_validator("ollama_url", "qdrant_url")
+    @field_validator("ollama_url", "qdrant_url", "tools_base_url")
     @classmethod
-    def _http_url(cls, value: str) -> str:
+    def _http_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if not value.startswith(("http://", "https://")):
             raise ValueError("must start with http:// or https://")
         return value.rstrip("/")
@@ -121,6 +146,7 @@ class Settings(BaseSettings):
             )
         if self.llm_backoff_cap_seconds < self.llm_backoff_base_seconds:
             raise ValueError("LLM_BACKOFF_CAP_SECONDS must not be below LLM_BACKOFF_BASE_SECONDS")
+        RoutingTable.from_overrides(self.llm_routes)  # an unknown task or tier: refuse to start
         if self.ollama_model and self.ollama_num_ctx < self.budget_total_tokens * CONTEXT_HEADROOM:
             # Ollama silently drops the oldest tokens, which is the system prompt with the rules.
             raise ValueError(
@@ -142,6 +168,11 @@ class Settings(BaseSettings):
         )
 
     @property
+    def routing(self) -> RoutingTable:
+        """The routing table: the default with `LLM_ROUTES` applied."""
+        return RoutingTable.from_overrides(self.llm_routes)
+
+    @property
     def rewrite_timeout_seconds(self) -> float:
         """The time limit of each small-model step (classifier, rewrite, history summary):
         `LLM_REWRITE_TIMEOUT_SECONDS`, but not under 30 s when they run on Ollama (no Gemini key),
@@ -155,9 +186,9 @@ class Settings(BaseSettings):
     def worst_case_first_token_seconds(self) -> float:
         """The longest the service can stay silent before its first SSE event (`meta`), when every
         model call takes as long as it is allowed to: the intent classifier and the rewrite (one
-        quick attempt each), the embedding and search (allowance), then the answer on the primary
-        model (attempts, backoff) and on the fallback. The .NET relay's idle timeout must be longer
-        than this (ADR-010)."""
+        quick attempt each, and the first tool choice when `TOOLS_BASE_URL` is set), the embedding
+        and search (allowance), then the answer on the primary model (attempts, backoff) and on the
+        fallback. The .NET relay's idle timeout must be longer than this (ADR-010)."""
         has_gemini = bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
         primary_timeout = self.llm_timeout_seconds if has_gemini else self.ollama_timeout_seconds
         attempts = 1 + self.llm_max_retries if (has_gemini or self.ollama_model) else 0
@@ -166,8 +197,13 @@ class Settings(BaseSettings):
             for attempt in range(max(0, attempts - 1))
         )
         fallback = self.ollama_timeout_seconds if has_gemini and self.ollama_model else 0.0
-        # The classifier runs first and then the rewrite; both have the small-model time limit.
-        small_model_calls = 2 * self.rewrite_timeout_seconds
+        # The classifier runs first and then the rewrite; both have the small-model time limit. With
+        # tools configured a first tool choice sits between them: when it ends in "no tool" (or
+        # fails)
+        # no `tool` event has been sent yet, so nothing resets the relay's timer. Once a tool event
+        # has been sent every later gap is shorter than this (the loop sends one at every step:
+        # `tests/unit/test_tool_gap_bound.py`).
+        small_model_calls = (3 if self.tools_base_url else 2) * self.rewrite_timeout_seconds
         return (
             small_model_calls
             + EMBED_AND_SEARCH_ALLOWANCE_SECONDS

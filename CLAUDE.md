@@ -59,6 +59,7 @@ Integration tests that need Docker are marked/segregated and are not part of the
 - SQL Server **LocalDB** (`(localdb)\MSSQLLocalDB`) is installed and is what the API integration tests use here.
 - Running the API locally needs secrets in user-secrets (never in a file in git):
   `cd backend/src/DocuMind.Api && dotnet user-secrets set "ConnectionStrings:Default" "..." && dotnet user-secrets set "Jwt:SigningKey" "<64 hex chars>"`
+  and, since M6, `Tools:ContextTokenKey` (another 64 hex chars, different from `Jwt:SigningKey` and `AiService:InternalApiKey`; the API refuses to start without it),
   and optionally `Seed:AdminPassword`, `Seed:ManagerPassword`, `Seed:ViewerPassword` plus `Database:MigrateOnStartup=true`.
 - In heredocs, backslashes can be collapsed by the shell tool; prefer the Write/Edit tools for files containing `\`.
 

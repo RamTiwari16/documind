@@ -4,7 +4,7 @@ import math
 from collections.abc import Sequence
 from uuid import UUID
 
-from app.adapters.vectorstore.base import ChunkPoint, SearchHit
+from app.adapters.vectorstore.base import ChunkPoint, SearchHit, StoredChunk
 
 
 class InMemoryVectorStore:
@@ -55,6 +55,21 @@ class InMemoryVectorStore:
             hits = [hit for hit in hits if hit.score >= score_threshold]
         hits.sort(key=lambda hit: (-hit.score, hit.id))
         return hits[:top_k]
+
+    async def document_chunks(
+        self, document_id: UUID, folder_ids: Sequence[UUID], limit: int
+    ) -> list[StoredChunk]:
+        allowed = {str(folder_id) for folder_id in folder_ids}
+        if not allowed or limit < 1:
+            return []
+        found = [
+            point
+            for point in self.points.values()
+            if point.payload.get("documentId") == str(document_id)
+            and point.payload.get("folderId") in allowed
+        ]
+        found.sort(key=lambda point: point.payload["chunkNo"])
+        return [StoredChunk(point.id, point.payload) for point in found[:limit]]
 
     def of_document(self, document_id: UUID) -> list[ChunkPoint]:
         found = [p for p in self.points.values() if p.payload["documentId"] == str(document_id)]

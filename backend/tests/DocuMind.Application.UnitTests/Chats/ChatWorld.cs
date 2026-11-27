@@ -5,6 +5,7 @@ using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Contracts.Memories;
+using DocuMind.Application.Contracts.Tools;
 using DocuMind.Application.Memories;
 using DocuMind.Application.UnitTests.TestSupport;
 using DocuMind.Domain.Chats;
@@ -79,6 +80,8 @@ internal sealed class ChatWorld
         Users.GetContextAsync(UserId, Arg.Any<CancellationToken>())
             .Returns(new UserContext(UserId, "Asha Rao", "Compliance", "en"));
         CanRead((FolderA, FolderAName));
+        ContextTokens.Issue(Arg.Any<Guid>(), Arg.Any<Guid>())
+            .Returns(call => new ContextToken($"ctx-{call.ArgAt<Guid>(0):N}-{call.ArgAt<Guid>(1):N}", Clock.UtcNow.AddSeconds(120)));
         Documents.GetFolderIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<IReadOnlyCollection<Guid>>().ToDictionary(id => id, _ => FolderA));
         Documents.GetNotReadyIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
@@ -110,6 +113,9 @@ internal sealed class ChatWorld
 
     public IDocumentCatalog Documents { get; } = Substitute.For<IDocumentCatalog>();
 
+    /// <summary>The context-token service (M6): the real one lives in Infrastructure; here it hands out a recognisable value per user and chat.</summary>
+    public IContextTokens ContextTokens { get; } = Substitute.For<IContextTokens>();
+
     /// <summary>The real memories service over the same lists as <see cref="Db"/>.</summary>
     public UserMemories Memories { get; }
 
@@ -139,6 +145,7 @@ internal sealed class ChatWorld
         services.AddSingleton<IUserMemories>(Memories);
         services.AddSingleton<IAuditTrail>(Audit);
         services.AddSingleton(Documents);
+        services.AddSingleton(ContextTokens);
         services.AddSingleton<IAiChatClient>(Ai);
         return services.BuildServiceProvider();
     }

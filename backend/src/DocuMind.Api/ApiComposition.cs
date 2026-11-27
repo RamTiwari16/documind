@@ -1,6 +1,7 @@
 using DocuMind.Api.Documents;
 using DocuMind.Api.Http;
 using DocuMind.Api.Security;
+using DocuMind.Api.Tools;
 using DocuMind.Application.Abstractions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors.Infrastructure;
@@ -62,6 +63,7 @@ public static class ApiComposition
         services.AddExceptionHandler<ConflictExceptionHandler>();
 
         services.AddBearerAuthentication();
+        services.AddToolContextAuthentication();
         services.AddAuthorizationPolicies();
         services.AddScoped<IAuthorizationHandler, FolderPermissionHandler>();
 

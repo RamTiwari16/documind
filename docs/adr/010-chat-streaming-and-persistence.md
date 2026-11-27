@@ -24,10 +24,10 @@ client that disconnects, an upstream that dies half way and an upstream that mis
    timeout (retrying after bytes were sent would repeat a half-answered question). A failure before the first byte is a ProblemDetails
    502 (`Chat.AiUnavailable`) and no SSE byte has been written; after that a failure is an `error` event. The stream is bounded three
    ways, because only the idle timer would let a faulty or compromised upstream hold a request and memory for ever: silence
-   (`AiService:StreamIdleTimeout`, default **4 minutes**), volume (`MaxStreamBytes` 1 MiB and `MaxEvents` 10,000 per turn) and total
+   (`AiService:StreamIdleTimeout`, default **5 minutes**, raised from 4 in M6), volume (`MaxStreamBytes` 1 MiB and `MaxEvents` 10,000 per turn) and total
    time (`MaxTurnDuration`, default 10 minutes). The idle default is derived from the AI service's worst case before its first
-   event: rewrite timeout 10 s + 5 s search allowance + 3 Gemini attempts of 30 s + 3 s backoff + Ollama 120 s = 228 s (`Settings.worst_case_first_token_seconds`,
-   asserted by a Python test), so the Ollama fallback can finish before .NET gives up. Raise it if those Python settings are raised.
+   event: rewrite timeout 10 s + 5 s search allowance + 3 Gemini attempts of 30 s + 3 s backoff + Ollama 120 s = 228 s when this was written (M3); M5 and M6 added steps, so it is now 238 s with tools off and 248 s with tools on (`Settings.worst_case_first_token_seconds`,
+   asserted by a Python test; ADR-019), so the Ollama fallback can finish before .NET gives up. Raise it if those Python settings are raised.
 4. **Events.** The contract is the one in `docs/plan/M3.md`. .NET forwards `meta`, `token`, `citations`, `error` and adds `messageId`
    to `done`. After streamed tokens, an `error` means the client must discard them: .NET stores the fixed fallback message instead.
 5. **Abort and failure.** A client that disconnects cancels the upstream call; the turn is audited `chat.message_aborted` and no

@@ -14,6 +14,7 @@ public sealed class AuditLog
     public const int MaxModelLength = 100;
     public const int MaxTemplateVersionLength = 100;
     public const int MaxGuardrailFlagsLength = 500;
+    public const int MaxToolCallsJsonLength = 1000;
 
     private AuditLog()
     {
@@ -37,7 +38,7 @@ public sealed class AuditLog
 
     public string? Details { get; private set; }
 
-    // The columns below are filled by AI turns only (spec 4.6). ToolCallsJson arrives with M6.
+    // The columns below are filled by AI turns and tool calls only (spec 4.6).
     public string? Intent { get; private set; }
 
     public string? Model { get; private set; }
@@ -55,6 +56,12 @@ public sealed class AuditLog
 
     /// <summary>The names of the guardrails that fired, separated by commas.</summary>
     public string? GuardrailFlags { get; private set; }
+
+    /// <summary>
+    /// The tool calls of the row, as JSON: one entry per call on a tool-call row (<c>tool</c>, <c>outcome</c>, <c>ms</c>, <c>args</c> as a
+    /// shape), or the tools a turn used (<c>tool</c>, <c>status</c>) on a chat turn row. Names, outcomes, durations and ids: never typed text.
+    /// </summary>
+    public string? ToolCallsJson { get; private set; }
 
     public static AuditLog Record(
         DateTimeOffset occurredAt,
@@ -88,6 +95,8 @@ public sealed class AuditLog
             TokensOut = ai?.TokensOut,
             LatencyMs = ai?.LatencyMs,
             GuardrailFlags = Truncate(ai?.GuardrailFlags, MaxGuardrailFlagsLength),
+            // JSON: never cut. A value that does not fit the column is dropped, which is better than a row that cannot be saved or parsed.
+            ToolCallsJson = ai?.ToolCallsJson is { Length: <= MaxToolCallsJsonLength } toolCalls ? toolCalls : null,
         };
     }
 

@@ -94,5 +94,6 @@ public sealed class CompleteChatTurnCommandValidator : AbstractValidator<Complet
         RuleFor(c => c.SummaryCoversMessages).GreaterThanOrEqualTo(0);
         RuleFor(c => c.SummaryBase).GreaterThanOrEqualTo(0).When(c => c.SummaryBase is not null);
         RuleFor(c => c.SkippedMessages).GreaterThanOrEqualTo(0);
+        RuleFor(c => c.ToolCallsJson).MaximumLength(ChatLimits.MaxToolCallsJsonLength);
     }
 }

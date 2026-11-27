@@ -301,7 +301,7 @@ public class HttpAiChatClientTests
     [Fact]
     public async Task Comments_and_events_this_version_does_not_know_are_skipped()
     {
-        var events = await ReadAllAsync(Client(Serving(Whole(": keep-alive\n\n", Meta, Frame("tool", """{"name":"x","status":"started"}"""), Token, "event: surprise\ndata: not json\n\n", Done))));
+        var events = await ReadAllAsync(Client(Serving(Whole(": keep-alive\n\n", Meta, Frame("something_new", """{"name":"x"}"""), Token, "event: surprise\ndata: not json\n\n", Done))));
 
         events.Select(e => e.GetType().Name).ShouldBe(["AiMetaEvent", "AiTokenEvent", "AiDoneEvent"]);
     }

@@ -1,3 +1,5 @@
+using DocuMind.Domain.Contracts.Identity;
+
 namespace DocuMind.Application.Contracts.Documents;
 
 /// <summary>
@@ -18,4 +20,39 @@ public interface IDocumentCatalog
     /// answer must not cite a document that is not complete and current.
     /// </summary>
     Task<IReadOnlyCollection<Guid>> GetNotReadyIdsAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// A document as the tools may describe it: metadata only. There is deliberately no storage path, no uploader, no hash and no text of the
+/// document in it, so no tool result can carry any of those.
+/// </summary>
+/// <param name="Status">The status name (<c>Pending</c>, <c>Processing</c>, <c>Ready</c>, <c>Failed</c>).</param>
+public sealed record ReadableDocument(
+    Guid Id,
+    string FileName,
+    Guid FolderId,
+    string FolderName,
+    string Status,
+    bool IsReady,
+    long SizeBytes,
+    int ChunkCount,
+    DateTimeOffset UploadedAt);
+
+public sealed record DocumentSearchPage(IReadOnlyList<ReadableDocument> Documents, int Total);
+
+/// <summary>
+/// What the tools ask the Documents module (M6): documents in folders the caller may READ. A document in a folder the caller cannot read
+/// is exactly as absent as one that does not exist.
+/// </summary>
+public interface IReadableDocuments
+{
+    /// <summary>
+    /// Documents whose name contains <paramref name="nameQuery"/> (case-insensitive; <c>%</c> and <c>_</c> are plain characters), in readable
+    /// folders only and, when given, in that folder only (a folder the caller cannot read finds nothing). At most <paramref name="max"/> are
+    /// returned, in a stable order; <c>Total</c> counts every match.
+    /// </summary>
+    Task<DocumentSearchPage> SearchAsync(Guid userId, Role role, string nameQuery, Guid? folderId, int max, CancellationToken cancellationToken);
+
+    /// <summary>The document, or null when it does not exist OR the caller may not read its folder (the same answer for both).</summary>
+    Task<ReadableDocument?> FindAsync(Guid userId, Role role, Guid documentId, CancellationToken cancellationToken);
 }

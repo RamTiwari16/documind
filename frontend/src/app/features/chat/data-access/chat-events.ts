@@ -1,7 +1,10 @@
 import type { AiCitation } from '../../../shared/api/models';
 import type { SseFrame } from './sse-parser';
 
-/** The events of an answer (spec 4.5). `tool` arrives with M6; the screen ignores it until then. */
+/**
+ * The events of an answer (spec 4.5). `tool` (M6) reports a read-only tool call; the chat shows a fixed-word status line for it
+ * and never the server's own text.
+ */
 export type ChatEvent =
   | {
       readonly type: 'meta';

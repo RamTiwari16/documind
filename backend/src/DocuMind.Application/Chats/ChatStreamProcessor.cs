@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using DocuMind.Application.Abstractions;
 using DocuMind.Application.Abstractions.Messaging;
@@ -22,6 +23,9 @@ namespace DocuMind.Application.Chats;
 /// <item>A client that goes away cancels the upstream call; the turn is audited as aborted, no assistant message is stored.</item>
 /// <item>The <c>memory</c> and <c>summary</c> events (M5) are for the chat only: the first of each is kept, none is ever forwarded, and
 /// they are handed to <see cref="CompleteChatTurnCommand"/> only when the turn is <see cref="ChatTurnOutcome.Answered"/>.</item>
+/// <item>The <c>tool</c> events (M6) ARE forwarded, but only the plain ones: a name of 1 to 40 lowercase letters and underscores and one of
+/// the four statuses, at most <see cref="ChatLimits.MaxToolEvents"/> per turn. What passes is also written into the turn's audit row
+/// (<c>ToolCallsJson</c>: name and last status of each call), whatever the outcome. The context token is in none of it.</item>
 /// </list>
 /// </summary>
 public sealed partial class ChatStreamProcessor(
@@ -44,6 +48,9 @@ public sealed partial class ChatStreamProcessor(
 
     [GeneratedRegex("^[A-Za-z0-9_.:/-]{1,100}$")]
     private static partial Regex SafeLabelPattern();
+
+    [GeneratedRegex(@"\A[a-z_]{1,40}\z")]
+    private static partial Regex SafeToolName();
 
     /// <summary>
     /// Calls the AI service and waits for the first event. A failure up to that point is returned as a result (the caller answers
@@ -162,6 +169,18 @@ public sealed partial class ChatStreamProcessor(
 
                         run.Citations.AddRange(citations.Citations);
                         yield return citations;
+                        break;
+
+                    case AiToolEvent tool:
+                        // Forwarded (unlike memory and summary), but the AI service is trusted, not blindly: only a plain name, a known
+                        // status and at most a dozen per turn get through. The rest is dropped, and the turn goes on.
+                        if (run.ToolEvents < ChatLimits.MaxToolEvents && SafeToolName().IsMatch(tool.Name ?? string.Empty) && ToolEventStatuses.IsKnown(tool.Status))
+                        {
+                            run.ToolEvents++;
+                            run.NoteTool(tool);
+                            yield return tool;
+                        }
+
                         break;
 
                     case AiMemoryEvent memory:
@@ -319,6 +338,7 @@ public sealed partial class ChatStreamProcessor(
                 SummaryCoversMessages = outcome == ChatTurnOutcome.Answered ? run.SummaryCoversMessages : 0,
                 SummaryBase = turn.SummaryBase,
                 SkippedMessages = turn.SkippedMessages,
+                ToolCallsJson = run.ToolCallsJson(),
             },
             cancellationToken);
 
@@ -389,6 +409,31 @@ public sealed partial class ChatStreamProcessor(
         public string? Summary { get; set; }
 
         public int SummaryCoversMessages { get; set; }
+
+        /// <summary>How many <c>tool</c> events were passed on so far.</summary>
+        public int ToolEvents { get; set; }
+
+        private List<(string Name, string Status)> Tools { get; } = [];
+
+        /// <summary>A <c>running</c> event starts a call; any other status ends the latest call of that name that is still running (or stands alone).</summary>
+        public void NoteTool(AiToolEvent tool)
+        {
+            if (tool.Status != ToolEventStatuses.Running)
+            {
+                var open = Tools.FindLastIndex(t => t.Name == tool.Name && t.Status == ToolEventStatuses.Running);
+                if (open >= 0)
+                {
+                    Tools[open] = (tool.Name, tool.Status);
+                    return;
+                }
+            }
+
+            Tools.Add((tool.Name, tool.Status));
+        }
+
+        /// <summary><c>[{"tool","status"}]</c>, or null when no tool was used. At most 12 entries of at most 40 plain characters: it always fits the audit column.</summary>
+        public string? ToolCallsJson() =>
+            Tools.Count == 0 ? null : JsonSerializer.Serialize(Tools.Select(t => new { tool = t.Name, status = t.Status }), ChatJson.Options);
     }
 
     /// <summary>The upstream enumerator with its first event already read (so a failure before it could still be a 502).</summary>

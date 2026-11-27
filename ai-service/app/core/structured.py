@@ -122,6 +122,15 @@ def retry_until_for(deadline_seconds: float | None) -> float | None:
     return asyncio.get_running_loop().time() + deadline_seconds / 2
 
 
+def deadline_at_for(deadline_seconds: float | None) -> float | None:
+    """The event-loop time at which the caller's deadline ends (None when there is none). Each call
+    is told when it ends (`LlmRequest.deadline_at`), so a provider that only hangs is
+    ended by the resilient client, and counted by its breaker, before the caller cancels it."""
+    if deadline_seconds is None:
+        return None
+    return asyncio.get_running_loop().time() + deadline_seconds
+
+
 def is_transient(error: LlmError) -> bool:
     """A 5xx or a 429 that another try may fix. A timeout is not (the step has used its time), a
     safety block and a rejected key are not (the same call would fail the same way)."""
@@ -134,15 +143,19 @@ async def complete_with_transient_retry(
     *,
     retry_delay_seconds: float = TRANSIENT_RETRY_DELAY_SECONDS,
     retry_until: float | None = None,
+    deadline_at: float | None = None,
     on_call: Any = None,
 ) -> LlmCompletion:
     """`llm.complete(request)`, and once more after `retry_delay_seconds` if the first call failed
     with a transient error before the event-loop time `retry_until` (None: always). The error of the
     second call is raised as it is. `on_call` (optional) is called with no arguments before each
-    call, for counting."""
+    call, for counting. With `deadline_at` (see `deadline_at_for`) each call is told when the
+    caller's deadline ends."""
     for retry in (False, True):
         if on_call is not None:
             on_call()
+        if deadline_at is not None:
+            request = replace(request, deadline_at=deadline_at)
         try:
             return await llm.complete(request)
         except LlmError as error:
@@ -177,17 +190,24 @@ async def complete_structured[T: BaseModel](
     model: type[T],
     deadline_seconds: float | None = None,
     retry_delay_seconds: float = TRANSIENT_RETRY_DELAY_SECONDS,
+    schema: dict[str, Any] | None = None,
 ) -> StructuredResult[T]:
     """Asks for JSON in the schema of `model` and validates the reply strictly (no coercion, no
     code fences, nothing before or after the JSON). An invalid or truncated reply is asked for once
     more with the same request; a transient provider error is retried once; any other provider
-    error ends the call at once. Everything is inside `deadline_seconds` (None: no deadline)."""
-    asked = replace(request, response_schema=schema_for(model))
+    error ends the call at once. Everything is inside `deadline_seconds` (None: no deadline).
+
+    `schema` replaces the schema derived from `model` when the caller narrows it per request (the
+    tool choice puts the OFFERED tools in an enum); the reply is still validated against `model`."""
+    asked = replace(request, response_schema=schema if schema is not None else schema_for(model))
     tally = _Tally()
     retry_until = retry_until_for(deadline_seconds)
+    deadline_at = deadline_at_for(deadline_seconds)
     try:
         async with asyncio.timeout(deadline_seconds):
-            value = await _attempts(llm, asked, model, tally, retry_delay_seconds, retry_until)
+            value = await _attempts(
+                llm, asked, model, tally, retry_delay_seconds, retry_until, deadline_at
+            )
     except LlmError as error:
         return StructuredResult(None, tally.tokens_in, tally.tokens_out, tally.calls, error)
     except TimeoutError:
@@ -214,6 +234,7 @@ async def _attempts[T: BaseModel](
     tally: _Tally,
     retry_delay_seconds: float,
     retry_until: float | None,
+    deadline_at: float | None,
 ) -> T | None:
     for _ in range(MAX_ATTEMPTS):
         completion = await complete_with_transient_retry(
@@ -221,6 +242,7 @@ async def _attempts[T: BaseModel](
             asked,
             retry_delay_seconds=retry_delay_seconds,
             retry_until=retry_until,
+            deadline_at=deadline_at,
             on_call=tally.call,
         )
         tally.tokens_in += completion.tokens_in or 0

@@ -7,7 +7,9 @@ strings. `allowedFolderIds` has no default on purpose: a request without it is r
 missing list can never mean "every folder".
 
 M5 adds `folders` (the readable folders' names, used only to resolve a folder hint) and the events
-`memory` and `summary` (for the .NET API; never forwarded to the browser).
+`memory` and `summary` (for the .NET API; never forwarded to the browser). M6 adds the event `tool`
+(forwarded to the browser) and gives `allowedTools` and `contextToken` their meaning; the context
+token is only ever handed to the tool executor.
 
 Events are plain dataclasses with a `payload()` in the camel-case wire form. `format_sse` writes
 one event as `event: <name>`, one line of JSON in `data:` and a blank line.
@@ -187,6 +189,25 @@ class SummaryEvent:
         return {"text": self.text, "coversMessages": self.covers_messages}
 
 
+ToolEventStatus = Literal["running", "ok", "denied", "error"]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolEvent:
+    """A tool call is about to run (`running`) or has finished (`ok`, `denied`, `error`). Sent
+    before
+    and after each call; forwarded to the browser as a small status line. Carries only the tool's
+    name and a status: never an argument, a result or the context token. (`name` is the SSE event
+    name like on every event, so the tool is called `tool`; on the wire the payload says `name`.)"""
+
+    name: ClassVar[str] = "tool"
+    tool: str
+    status: ToolEventStatus
+
+    def payload(self) -> dict[str, Any]:
+        return {"name": self.tool, "status": self.status}
+
+
 @dataclass(frozen=True, slots=True)
 class ErrorEvent:
     name: ClassVar[str] = "error"
@@ -198,7 +219,14 @@ class ErrorEvent:
 
 
 ChatEvent = (
-    MetaEvent | TokenEvent | CitationsEvent | MemoryEvent | SummaryEvent | DoneEvent | ErrorEvent
+    MetaEvent
+    | TokenEvent
+    | CitationsEvent
+    | MemoryEvent
+    | SummaryEvent
+    | ToolEvent
+    | DoneEvent
+    | ErrorEvent
 )
 
 # JSON allows U+2028 and U+2029 inside strings, but some SSE and JavaScript consumers treat them

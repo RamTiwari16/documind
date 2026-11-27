@@ -28,6 +28,7 @@ from app.core.prompt_builder import PromptBuilder
 from app.core.structured import (
     TRANSIENT_RETRY_DELAY_SECONDS,
     complete_with_transient_retry,
+    deadline_at_for,
     retry_until_for,
     schema_for,
 )
@@ -123,6 +124,7 @@ async def rewrite_question(
                 request,
                 retry_delay_seconds=retry_delay_seconds,
                 retry_until=retry_until_for(deadline_seconds),
+                deadline_at=deadline_at_for(deadline_seconds),
             )
     except (LlmError, TimeoutError) as error:
         logger.warning(

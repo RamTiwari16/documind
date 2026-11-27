@@ -6,6 +6,7 @@ using DocuMind.Application.Contracts.Documents;
 using DocuMind.Application.Contracts.Folders;
 using DocuMind.Application.Contracts.Identity;
 using DocuMind.Application.Contracts.Memories;
+using DocuMind.Application.Contracts.Tools;
 using DocuMind.Application.Memories;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -30,6 +31,7 @@ public class ChatCompositionTests
         services.AddSingleton(Substitute.For<IUserDirectory>());
         services.AddSingleton(Substitute.For<IDocumentCatalog>());
         services.AddSingleton(Substitute.For<IUserMemories>());
+        services.AddSingleton(Substitute.For<IContextTokens>());
         services.AddSingleton(Substitute.For<IChatSettings>());
         services.AddSingleton(Substitute.For<IAiChatClient>());
         services.AddApplication(); // and nothing else: no host registers the processor

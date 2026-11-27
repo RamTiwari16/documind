@@ -34,13 +34,15 @@ def request(task: str, **options: object) -> LlmRequest:
     )
 
 
-def test_the_task_names_are_the_five_of_the_plan() -> None:
+def test_the_task_names_are_the_six_of_the_plan() -> None:
+    # M6 added `tool_choice` (docs/plan/M6.md, routing table).
     assert set(typing.get_args(LlmTask)) == {
         "answer",
         "summarize",
         "rewrite",
         "intent",
         "history_summary",
+        "tool_choice",
     }
 
 

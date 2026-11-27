@@ -20,6 +20,8 @@ from app.adapters.llm.gemini import GeminiClient
 from app.adapters.llm.ollama import OllamaClient
 from app.adapters.llm.resilient import ResilientLlmClient
 from app.adapters.pii.presidio_detector import PresidioDetector
+from app.adapters.tools.base import ToolExecutor
+from app.adapters.tools.http_executor import HttpToolExecutor
 from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
 from app.config import STREAM_IDLE_LIMIT_SECONDS, Settings
 from app.core.context_budget import BudgetLimits
@@ -55,6 +57,8 @@ def build_chat_config(settings: Settings) -> ChatConfig:
         intent_min_confidence=settings.intent_min_confidence,
         mask_answers=settings.pii_mask_answers,
         small_model_seconds=settings.rewrite_timeout_seconds,
+        tool_timeout_seconds=settings.tool_timeout_seconds,
+        tool_max_iterations=settings.tool_max_iterations,
     )
 
 
@@ -100,6 +104,7 @@ def build_llm(settings: Settings, closers: list[Callable[[], Awaitable[None]]]) 
             model_small=settings.llm_model_small,
             timeout_seconds=settings.llm_timeout_seconds,
             thinking_budget=settings.llm_thinking_budget,
+            routes=settings.routing,
         )
         closers.append(gemini.aclose)
     ollama: OllamaClient | None = None
@@ -126,7 +131,26 @@ def build_llm(settings: Settings, closers: list[Callable[[], Awaitable[None]]]) 
         ),
         fallback_timeout_seconds=settings.ollama_timeout_seconds,
         rewrite_timeout_seconds=settings.rewrite_timeout_seconds,
+        breaker_failures=settings.llm_breaker_failures,
+        breaker_cooldown_seconds=settings.llm_breaker_cooldown_seconds,
     )
+
+
+def build_tool_executor(
+    settings: Settings, closers: list[Callable[[], Awaitable[None]]]
+) -> ToolExecutor | None:
+    """The HTTP executor for the .NET tool endpoint, or None (no tools) without `TOOLS_BASE_URL`.
+    The internal API key is the same shared secret the API uses towards this service."""
+    if not settings.tools_base_url:
+        logger.info("no TOOLS_BASE_URL: the assistant answers without tools")
+        return None
+    executor = HttpToolExecutor(
+        base_url=settings.tools_base_url,
+        internal_api_key=settings.internal_api_key.get_secret_value(),
+        timeout_seconds=settings.tool_timeout_seconds,
+    )
+    closers.append(executor.aclose)
+    return executor
 
 
 def warn_if_silence_can_exceed_the_relay_limit(settings: Settings) -> None:
@@ -137,8 +161,8 @@ def warn_if_silence_can_exceed_the_relay_limit(settings: Settings) -> None:
     if worst > STREAM_IDLE_LIMIT_SECONDS:
         logger.warning(
             "the longest silence before the first answer event is %.0f s with these settings, "
-            "above the %.0f s the API waits (Ai__StreamIdleTimeout): lower the LLM timeouts or "
-            "retries, or raise that setting",
+            "above the %.0f s the API waits (AiService__StreamIdleTimeout): lower the LLM "
+            "timeouts or retries, or raise that setting",
             worst,
             STREAM_IDLE_LIMIT_SECONDS,
         )
@@ -168,6 +192,7 @@ async def build_chat_runtime(settings: Settings) -> ChatRuntime:
         llm=build_llm(settings, closers),
         config=build_chat_config(settings),
         pii=detector,
+        tools=build_tool_executor(settings, closers),
     )
     return ChatRuntime(
         orchestrator, closers, warm_up=asyncio.create_task(warm_up_embedder(embedder))
