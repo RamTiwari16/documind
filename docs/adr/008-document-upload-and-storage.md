@@ -58,7 +58,10 @@ The upload is also the first endpoint that takes a large, untrusted body, and it
    per-service broker credentials (ADR-007) and a container per parse, which this milestone does not attempt.
 10. **The worker holds only what it needs.** `WorkerSettings` has no field for the Gemini key or the internal API key; compose gives the
     `ai-worker` its own `environment` and no `env_file` (`ai-service/.env` holds the Gemini key). The shared `models` volume is mounted
-    read-only in the `ai-service`, so a compromised worker cannot replace the model it loads. `scripts/check-compose.py` asserts all of this.
+    read-only in the `ai-service`, so the ai-service cannot alter the model. **Correction (M7 review): this does not stop a compromised
+    worker from replacing it**, because the worker mounts the same volume read-write to download the model; the original wording above
+    claimed more than the mount gives. Accepted risk (`docs/threat-model.md` R4); the fix is a read-only worker mount after the first
+    download, or a model baked into the image. `scripts/check-compose.py` asserts the rest of this point.
 11. **Invisible text is removed, not just flagged.** The Unicode tag block (U+E0000..E007F) spells ASCII that a person cannot see and a
     model may read. File names drop it (the walk is by code point: a UTF-16 unit check sees only surrogates and lets it through; line and
     paragraph separators go too). In the worker the scan decodes what the tag characters spell and scans that like visible text, flags the

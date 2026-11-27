@@ -41,7 +41,7 @@ Python table lists every package in `uv.lock`. Add a row in the same commit that
 ## Python (`ai-service/uv.lock`)
 
 Direct: fastapi, uvicorn[standard], pydantic-settings, aio-pika, pypdf, qdrant-client, google-genai, jinja2, httpx (runtime); sentence-transformers and
-torch (optional extra `embeddings`, installed by the Docker image only); pytest, pytest-asyncio, pytest-cov, reportlab, respx, ruff, mypy (dev).
+torch (optional extra `embeddings`, installed by the Docker image only); pytest, pytest-asyncio, pytest-cov, pyyaml, reportlab, respx, ruff, mypy (dev).
 
 | Package | Version | Licence |
 |---|---|---|
@@ -95,7 +95,7 @@ of CUDA libraries) is installed by the Docker image but not by `uv sync`, so uni
 | multidict | 7.2.1 | Apache-2.0 | runtime |
 | narwhals | 2.28.0 | MIT | `embeddings` extra |
 | networkx | 3.7 | BSD-3-Clause | `embeddings` extra |
-| numpy | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | runtime |
+| numpy | 2.4.6 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | runtime |
 | pamqp | 5.0.0 | BSD-3-Clause | runtime |
 | pillow | 13.0.0 | MIT-CMU (HPND-style, permissive) | dev |
 | portalocker | 4.4.2 | BSD-3-Clause | runtime |
@@ -211,6 +211,35 @@ None is in a package that ships. CI therefore gates on the runtime dependencies 
 
 Not an npm package: the Material Icons **paths** used by `shared/ui/icon.component.ts` (send, stop, upload, delete, refresh, warning, add) are
 Apache-2.0 (Google Material Icons); they are drawn inline, no font or image is loaded.
+
+## Evaluation suite (M7, `ai-service/eval`, ADR-021)
+
+**DeepEval 4.3.6 (Apache-2.0)** is the judge of faithfulness and answer relevance (spec component 20). It is **deliberately not in `uv.lock` or `pyproject.toml`**:
+it pins `click<8.4` and `rich<15`, which made `uv lock` downgrade `click`, `rich`, `huggingface-hub` and `transformers`, packages of the production image. The
+nightly workflow and a developer install it on top of the locked environment (`uv pip install "deepeval==4.3.6"`); the unit tests and the service image never
+need it. Its telemetry and its `.env` autoloading are switched off in code (`DEEPEVAL_TELEMETRY_OPT_OUT=YES`, `DEEPEVAL_DISABLE_DOTENV=1`) and its pytest plugin is
+disabled in `pyproject.toml` (`-p no:deepeval`). No LangChain or LlamaIndex is in its tree (resolved with uv, 82 packages in all). Licences read from the installed
+package metadata on 2026-11-27. The ones that are not already in `uv.lock`:
+
+| Package | Version | Licence |
+|---|---|---|
+| deepeval | 4.3.6 | Apache-2.0 |
+| confident-trace | 0.1.15 | Apache-2.0 (licence file in the wheel) |
+| openai | 3.60.0 | Apache-2.0 |
+| posthog | 7.91.4 | MIT |
+| aiohttp / aiohappyeyeballs / aiosignal / frozenlist | 3.14.5 / 2.7.1 / 1.4.0 / 1.8.0 | Apache-2.0 AND MIT / PSF-2.0 / Apache-2.0 / Apache-2.0 |
+| asgiref | 3.13.0 | BSD-3-Clause |
+| attrs / backoff / jiter / nest-asyncio | 26.1.0 / 2.2.1 / 0.19.0 / 1.6.0 | MIT / MIT / MIT / BSD |
+| googleapis-common-protos | 1.76.0 | Apache-2.0 |
+| opentelemetry-exporter-otlp-proto-grpc / -http / -common, opentelemetry-proto | 1.45.2 | Apache-2.0 |
+| opentelemetry-sdk, opentelemetry-semantic-conventions, opentelemetry-instrumentation (+ -asgi, -util-http, exporter-http-transport, exporter-otlp-common) | 1.45.2 / 0.66b2 | Apache-2.0 |
+| prompt-toolkit / questionary / wcwidth | 3.0.53 / 2.1.1 / 0.9.5 | BSD-3-Clause / MIT / MIT |
+| pyfiglet / tabulate / wheel | 1.0.4 / 0.9.0 / 0.48.0 | MIT |
+| pytest-repeat / pytest-rerunfailures | 0.9.4 / 16.7 | MPL-2.0 (file-level copyleft; unmodified use is fine) |
+| pytest-xdist / execnet | 3.8.0 / 2.1.2 | MIT |
+
+**PyYAML 6.0.3 (MIT)** was already in `uv.lock` (via `uvicorn[standard]`); M7 declares it directly in the dev group because `eval/thresholds.py` reads
+`eval/thresholds.yaml` with it. `reportlab` (dev group) also builds the evaluation corpus PDFs.
 
 ## Tools and container images
 
