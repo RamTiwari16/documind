@@ -1,6 +1,6 @@
 # ADR-020: Model routing table and circuit breaker
 
-- Status: Accepted (M6, merged locally)
+- Status: Accepted (M6)
 - Date: 2026-11-26
 - Milestone: M6
 

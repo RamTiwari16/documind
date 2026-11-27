@@ -61,8 +61,10 @@ public sealed class GetAuditStatsToolQueryValidator : AbstractValidator<GetAudit
 
 internal static class GetAuditStatsRange
 {
-    /// <summary>No dates: the last seven days up to now. A start date alone: up to now. An end date alone: seven days back from it.</summary>
-    /// <summary>False when "seven days back from the end date" does not exist (the end date is within seven days of the smallest date).</summary>
+    /// <summary>
+    /// No dates: the last seven days up to now. A start date alone: up to now. An end date alone: seven days back from it. False when that
+    /// "seven days back from the end date" does not exist (the end date is within seven days of the smallest date).
+    /// </summary>
     public static bool TryResolve(GetAuditStatsToolQuery query, DateTimeOffset now, out DateTimeOffset from, out DateTimeOffset to)
     {
         to = query.To ?? now;

@@ -38,6 +38,9 @@ public sealed class ExecuteToolCommandHandler(
     /// <summary>The error code of a call whose caller dropped the connection before the answer (recorded in the audit row only).</summary>
     private const string CallerAbortedCode = "caller_aborted";
 
+    /// <summary>How long a cancelled tool is waited for before its failure row is saved anyway.</summary>
+    private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(2);
+
     private delegate Task<Result<object>> Runner(CancellationToken cancellationToken);
 
     public async Task<Result<ToolResponse>> Handle(ExecuteToolCommand command, CancellationToken cancellationToken)
@@ -75,21 +78,28 @@ public sealed class ExecuteToolCommandHandler(
         }
 
         Result<object> outcomeOfTool;
+        Task<Result<object>>? running = null;
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(settings.ToolTimeout);
+            running = runner(limit.Token);
             // WaitAsync: the answer is a 504 at the limit even from a tool that ignores its cancellation token.
-            outcomeOfTool = await runner(limit.Token).WaitAsync(limit.Token);
+            outcomeOfTool = await running.WaitAsync(limit.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return await Refuse(AuditActions.ToolFailed, AuditOutcome.Failure, ToolCallAudit.OutcomeError, ToolErrors.Timeout);
+            // The abandoned tool may still be unwinding on this scope's database context; saving before it has let go throws "a second
+            // operation was started on this context" and the row (and the 504) would be lost (M6 review round 2).
+            await SettleAsync(running);
+            await TryRecordFailureAsync(command, userId, tool, shape, started, ToolErrors.Timeout.Code);
+            return Result.Failure<ToolResponse>(ToolErrors.Timeout);
         }
         catch (OperationCanceledException)
         {
             // The caller went away (the AI service gives up and drops the connection): nobody reads an answer, but the call happened and
             // leaves its row, saved with a token of its own because the caller's is already cancelled. Then the cancellation goes on.
+            await SettleAsync(running);
             await TryRecordFailureAsync(command, userId, tool, shape, started, CallerAbortedCode);
             throw;
         }
@@ -97,6 +107,7 @@ public sealed class ExecuteToolCommandHandler(
         {
             // A fault inside a tool is still a call that happened. The audit row says so (no exception text in it), and the exception goes on
             // to the host's handler, which logs it and answers 500.
+            await SettleAsync(running);
             await TryRecordFailureAsync(command, userId, tool, shape, started, "tool_error");
             throw;
         }
@@ -190,6 +201,24 @@ public sealed class ExecuteToolCommandHandler(
             ToolCallDetails.Format(tool, errorCode),
             new AuditAiDetails(LatencyMs: (int)Math.Min(milliseconds, int.MaxValue), ToolCallsJson: ToolCallAudit.CallJson(tool, toolOutcome, milliseconds, shape))));
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Gives a tool that was cancelled or abandoned a moment to let go of the database context before the audit row is saved on it. Bounded,
+    /// so a tool that ignores cancellation cannot hold the answer; its own failure is observed here and never reported (the call already failed).
+    /// </summary>
+    private static async Task SettleAsync(Task? running)
+    {
+        if (running is null)
+        {
+            return;
+        }
+
+        await Task.WhenAny(running, Task.Delay(SettleLimit));
+        if (running.IsFaulted)
+        {
+            _ = running.Exception; // observed
+        }
     }
 
     private async Task TryRecordFailureAsync(ExecuteToolCommand command, Guid userId, string tool, string shape, long started, string errorCode)

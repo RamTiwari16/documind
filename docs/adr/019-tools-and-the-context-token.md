@@ -1,6 +1,6 @@
 # ADR-019: Read-only tools, the context token and the internal tool endpoint
 
-- Status: Accepted (M6, merged locally; point 6 is **awaiting the owner's confirmation**)
+- Status: Accepted (M6; points 6 and 7 are **awaiting the owner's confirmation**)
 - Date: 2026-11-26
 - Milestone: M6
 
@@ -21,7 +21,7 @@ permission-owning service. The rules that must still hold: the LLM never decides
 3. **The context token says who asked and in which chat, not what they may do.** HS256 JWT with its own signing key (at least 32 characters, different from the user JWT key
    and from the internal API key: the host refuses to start otherwise), its own audience (`documind-tools`), no clock skew, lifetime at most 120 seconds (validated on issue and
    again on validation), claims `sub`, `chat`, `jti`, `iat`, `exp`. It carries no role and no e-mail. The user must still exist and not be locked and the chat must be the user's
-   own on every call, so a role change, a lock or a revoked folder grant applies to the next call, not after two minutes. Python only forwards the token; it is never in a prompt,
+   own on every call, so a role change, a lock or a revoked folder grant applies to the next call, not after two minutes (the one exception is the chunk read of `summarize_document`, which uses the folder list taken at the start of the turn, the same window as any answer). Python only forwards the token; it is never in a prompt,
    a log line, an event, an audit row or `ToString()` output.
 4. **The endpoint authenticates with its own scheme** (`ToolContext`): `X-Internal-Api-Key` (compared in constant time) plus `X-Context-Token`. The user-bearer scheme is never
    used and a user access token gets 401 there. Every authentication failure is the same plain 401. The body is at most 4 KB with strict arguments (unknown or repeated keys are

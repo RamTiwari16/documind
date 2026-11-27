@@ -17,8 +17,8 @@ _COMMON = SettingsConfigDict(
 
 CONTEXT_HEADROOM = 1.2  # the token estimate is rough: Ollama's window must beat the budget by 20%
 EMBED_AND_SEARCH_ALLOWANCE_SECONDS = 5.0  # embedding the question and one Qdrant search
-# The .NET relay gives up on a silent AI service after this long (`Ai__StreamIdleTimeout`, default
-# 5 minutes since M6: the tool loop adds one small-model call before the first event; ADR-010).
+# The .NET relay gives up on a silent AI service after this long (`AiService__StreamIdleTimeout`,
+# default 5 minutes since M6: the tool loop adds a model call before the first event; ADR-010).
 STREAM_IDLE_LIMIT_SECONDS = 300.0
 # A local model that has to load first is slow to answer: its small-model steps (classifier,
 # rewrite, summary) get at least this long.
