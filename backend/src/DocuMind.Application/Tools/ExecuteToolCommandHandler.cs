@@ -214,7 +214,9 @@ public sealed class ExecuteToolCommandHandler(
             return;
         }
 
-        await Task.WhenAny(running, Task.Delay(SettleLimit));
+        using var stopWaiting = new CancellationTokenSource();
+        await Task.WhenAny(running, Task.Delay(SettleLimit, stopWaiting.Token));
+        await stopWaiting.CancelAsync(); // no timer left running when the tool settled first
         if (running.IsFaulted)
         {
             _ = running.Exception; // observed
