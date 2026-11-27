@@ -1,0 +1,12 @@
+# Pass/fail limits of the evaluation (spec 6.20). Rates and scores are 0 to 1.
+# These are PLACEHOLDERS until the first real run: the baseline is measured, then each limit is set a
+# little below it (docs/adr/021-evaluation-suite.md records the baseline and the margin).
+# permission_leakage is fixed at 0 and the loader refuses any other value.
+retrieval_hit_rate: 0.80
+page_hit_rate: 0.50
+answer_contains_rate: 0.75
+refusal_accuracy: 0.85
+faithfulness: 0.70
+answer_relevance: 0.70
+max_error_rate: 0.10
+permission_leakage: 0
