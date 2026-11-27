@@ -1,4 +1,5 @@
 using DocuMind.Application.Documents;
+using DocuMind.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -20,6 +21,7 @@ public sealed partial class IngestionStatusConsumer(
     RabbitMqPublisher publisher,
     IServiceScopeFactory scopes,
     IOptions<RabbitMqOptions> options,
+    DatabaseReadiness readiness,
     ILogger<IngestionStatusConsumer> logger) : BackgroundService
 {
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(5);
@@ -31,6 +33,12 @@ public sealed partial class IngestionStatusConsumer(
         if (!options.Value.Enabled)
         {
             return; // no broker configured: nothing to consume
+        }
+
+        // A status message is applied to the database, so no consuming before the start-up migrations are done.
+        if (!await readiness.WaitUntilReadyAsync(stoppingToken))
+        {
+            return;
         }
 
         while (!stoppingToken.IsCancellationRequested)
