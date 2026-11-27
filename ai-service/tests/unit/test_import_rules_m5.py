@@ -52,6 +52,7 @@ def test_the_orchestrator_imports_only_the_protocol_of_each_adapter() -> None:
         "app.adapters.llm.base",
         "app.adapters.vectorstore.base",
         "app.adapters.pii.base",
+        "app.adapters.tools.base",  # M6: the tool executor port
     }
     assert "app.adapters.pii.base" in adapter_imports  # the detector is used through its port
 

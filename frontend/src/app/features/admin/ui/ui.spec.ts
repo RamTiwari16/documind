@@ -457,6 +457,106 @@ describe('AuditTableComponent', () => {
 
     expect(root.querySelectorAll('tbody td')[3].textContent).toBe('Denied');
   });
+
+  describe('tool calls (M6 A2)', () => {
+    const about = (root: HTMLElement, row = 0) =>
+      root.querySelectorAll('tbody tr')[row].querySelectorAll('td')[4];
+
+    it('lists the tool, the outcome and the duration of each call in the row details', async () => {
+      const { root } = await renderAudit([
+        entry({
+          action: 'tool.called',
+          toolCallsJson:
+            '[{"tool":"search_files","outcome":"ok","ms":12,"args":{"nameQuery":12}},{"tool":"get_audit_stats","outcome":"denied","ms":3}]',
+        }),
+      ]);
+
+      const items = Array.from(about(root).querySelectorAll('.tool-calls li')).map((li) =>
+        li.textContent?.replace(/\s+/g, ' ').trim(),
+      );
+      expect(items).toEqual(['search_files · ok · 12 ms', 'get_audit_stats · denied · 3 ms']);
+      expect(about(root).querySelector('.tool-calls')?.getAttribute('aria-label')).toBe(
+        'Tool calls',
+      );
+      expect(about(root).textContent).not.toContain('nameQuery');
+    });
+
+    it('lists the tools of a chat turn, which have a status and no duration', async () => {
+      const { root } = await renderAudit([
+        entry({ toolCallsJson: '[{"tool":"list_my_folders","status":"ok"}]' }),
+      ]);
+
+      expect(about(root).querySelector('.tool-calls li')?.textContent?.trim()).toBe(
+        'list_my_folders · ok',
+      );
+    });
+
+    it('keeps the details text next to the tool calls', async () => {
+      const { root } = await renderAudit([
+        entry({
+          details: 'tool=search_files',
+          toolCallsJson: '[{"tool":"search_files","outcome":"ok","ms":1}]',
+        }),
+      ]);
+
+      expect(about(root).querySelector('.details')?.textContent).toContain('tool=search_files');
+      expect(about(root).querySelectorAll('.tool-calls li')).toHaveLength(1);
+    });
+
+    it('looks as before for a row without tool calls (missing, null, empty)', async () => {
+      const { root } = await renderAudit([
+        entry({ details: 'x' }),
+        entry({ id: 'e2', toolCallsJson: null }),
+        entry({ id: 'e3', toolCallsJson: '' }),
+        entry({ id: 'e4', toolCallsJson: '[]' }),
+      ]);
+
+      expect(root.querySelector('.tool-calls')).toBeNull();
+      expect(root.querySelector('.tool-calls-unreadable')).toBeNull();
+    });
+
+    it('says the tool calls are unreadable for a malformed or oversized value, and the table still renders', async () => {
+      const { root } = await renderAudit([
+        entry({ toolCallsJson: '[{"tool":' }),
+        entry({ id: 'e2', action: 'auth.login', toolCallsJson: '{"not":"an array"}' }),
+        entry({ id: 'e3', action: 'chat.message', toolCallsJson: 'x'.repeat(100_000) }),
+      ]);
+
+      expect(root.querySelectorAll('tbody tr')).toHaveLength(3);
+      expect(root.querySelectorAll('.tool-calls-unreadable')).toHaveLength(3);
+      expect(about(root, 0).textContent).toContain('Tool calls: unreadable');
+      expect(root.querySelector('.tool-calls')).toBeNull();
+    });
+
+    it('shows hostile values as nothing but a fixed word, and never raw argument text', async () => {
+      const { root } = await renderAudit([
+        entry({
+          toolCallsJson: JSON.stringify([
+            { tool: HOSTILE, outcome: HOSTILE, ms: 1, args: { q: HOSTILE } },
+          ]),
+        }),
+      ]);
+
+      expect(root.querySelector('tbody img')).toBeNull();
+      expect(root.querySelector('tbody')?.textContent).not.toContain('onerror');
+      expect(
+        about(root).querySelector('.tool-calls li')?.textContent?.replace(/\s+/g, ' ').trim(),
+      ).toBe('unknown tool · unknown · 1 ms');
+      expect(pwned()).toBeUndefined();
+    });
+
+    it('says how many more calls there are when the list is long', async () => {
+      const calls = Array.from({ length: 15 }, () => ({
+        tool: 'search_files',
+        outcome: 'ok',
+        ms: 1,
+      }));
+      const { root } = await renderAudit([entry({ toolCallsJson: JSON.stringify(calls) })]);
+
+      expect(about(root).querySelectorAll('.tool-calls li')).toHaveLength(12);
+      expect(about(root).textContent).toContain('+3 more');
+    });
+  });
 });
 
 @Component({

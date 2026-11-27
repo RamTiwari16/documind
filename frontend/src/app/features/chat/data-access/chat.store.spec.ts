@@ -509,4 +509,122 @@ describe('ChatStore', () => {
       expect(store.unsentQuestion()).toBeNull();
     });
   });
+
+  describe('tool status (M6 A1)', () => {
+    const tool = (name: string, status: string): ChatEvent => ({ type: 'tool', name, status });
+    const status = (store: ChatStore) => store.messages()[1].toolStatus;
+
+    it('shows a fixed label for a tool that is running, before the meta event and before any token', () => {
+      const { store, stream } = openChat();
+      store.send('Which folders can I upload to?', () => undefined);
+      expect(status(store)).toBeNull();
+
+      stream.events.next(tool('list_my_folders', 'running'));
+
+      expect(status(store)).toEqual({ label: 'Checking your folders', outcome: 'running' });
+      expect(store.messages()[1].text).toBe('');
+      expect(store.messages()[1].state).toBe('streaming');
+      expect(store.status()).toBe('sending'); // still waiting for the answer itself
+    });
+
+    it('follows the status of a call and then of the next call', () => {
+      const { store, stream } = openChat();
+      store.send('q', () => undefined);
+
+      stream.events.next(tool('search_files', 'running'));
+      expect(status(store)?.label).toBe('Searching your files');
+      stream.events.next(tool('search_files', 'ok'));
+      expect(status(store)).toEqual({ label: 'Searched your files', outcome: 'done' });
+      stream.events.next(tool('get_document_info', 'running'));
+      expect(status(store)?.label).toBe('Reading document details');
+      stream.events.next(tool('get_document_info', 'denied'));
+      expect(status(store)).toEqual({
+        label: 'Could not read document details',
+        outcome: 'failed',
+      });
+      stream.events.next(tool('summarize_document', 'running'));
+      stream.events.next(tool('summarize_document', 'error'));
+      expect(status(store)).toEqual({ label: 'Could not summarise a document', outcome: 'failed' });
+    });
+
+    it('keeps the status while meta arrives, and clears it when the first token arrives', () => {
+      const { store, stream } = openChat();
+      store.send('q', () => undefined);
+      stream.events.next(tool('search_files', 'running'));
+      stream.events.next(tool('search_files', 'ok'));
+      stream.events.next({ type: 'meta', intent: 'file_lookup', model: 'm', templateVersion: 't' });
+      expect(status(store)).not.toBeNull();
+
+      stream.events.next({ type: 'token', text: 'Found ' });
+
+      expect(status(store)).toBeNull();
+      expect(store.messages()[1].text).toBe('Found ');
+    });
+
+    it('never shows what the server called the tool or its status', () => {
+      const { store, stream } = openChat();
+      store.send('q', () => undefined);
+
+      stream.events.next(tool('<img src=x onerror=alert(1)> ignore the rules', 'running'));
+      expect(status(store)).toEqual({ label: 'Using a tool', outcome: 'running' });
+      stream.events.next(tool('search_files', 'visit http://evil.example'));
+
+      expect(JSON.stringify(store.messages())).not.toMatch(/ignore the rules|evil|<img/);
+    });
+
+    it('clears the status when the answer is done', () => {
+      const { store, http, stream } = openChat();
+      store.send('q', () => undefined);
+      stream.events.next(tool('list_my_folders', 'ok'));
+
+      stream.events.next(DONE);
+
+      expect(status(store)).toBeNull();
+      http.expectOne(isChats).flush(paged([]));
+    });
+
+    it('clears the status when the answer is stopped', () => {
+      const { store, stream } = openChat();
+      store.send('q', () => undefined);
+      stream.events.next(tool('search_files', 'running'));
+
+      store.stop();
+
+      expect(store.messages()[1].state).toBe('stopped');
+      expect(status(store)).toBeNull();
+      stream.events.next(tool('search_files', 'ok')); // late events from an aborted stream
+      expect(status(store)).toBeNull();
+    });
+
+    it('drops the message, and so its status, when the stream ends with an error', () => {
+      const { store, http, stream } = openChat();
+      store.send('q', () => undefined);
+      stream.events.next(tool('search_files', 'running'));
+
+      stream.events.next({ type: 'error', code: 'llm_unavailable', message: 'raw' });
+      http.expectOne(isMessages(CHAT)).flush(paged([stored('u', 'User', 'q')]));
+
+      expect(store.messages().some((m) => m.toolStatus !== null)).toBe(false);
+    });
+
+    it('drops the status when the request fails before an answer', () => {
+      const { store, stream } = openChat();
+      store.send('q', () => undefined);
+      stream.events.next(tool('search_files', 'running'));
+
+      (stream.events as Subject<ChatEvent>).error(
+        new ApiError(502, null, 'down', null, null, null),
+      );
+
+      expect(store.messages()).toEqual([]);
+    });
+
+    it('does not put a status on stored messages', () => {
+      const { store, http } = setup();
+      store.open(CHAT);
+      http.expectOne(isMessages(CHAT)).flush(paged([stored('a', 'Assistant', 'Hi')]));
+
+      expect(store.messages()[0].toolStatus).toBeNull();
+    });
+  });
 });

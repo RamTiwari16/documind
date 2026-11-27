@@ -57,6 +57,7 @@ internal sealed class ServerSentEventsResult(IAsyncEnumerable<AiChatEvent> event
         AiCitationsEvent => AiChatEventNames.Citations,
         AiDoneEvent => AiChatEventNames.Done,
         AiErrorEvent => AiChatEventNames.Error,
+        AiToolEvent => AiChatEventNames.Tool,
         _ => throw new InvalidOperationException($"{chatEvent.GetType().Name} is not an event of the chat contract."),
     };
 }

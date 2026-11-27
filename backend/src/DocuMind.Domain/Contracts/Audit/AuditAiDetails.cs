@@ -7,6 +7,7 @@ namespace DocuMind.Domain.Contracts.Audit;
 /// </summary>
 /// <param name="SourcesJson">A JSON array of document ids.</param>
 /// <param name="GuardrailFlags">Flag names separated by commas.</param>
+/// <param name="ToolCallsJson">A JSON array describing tool calls (M6): names, outcomes, durations and ids, never text. At most 1,000 characters.</param>
 public sealed record AuditAiDetails(
     string? Intent = null,
     string? Model = null,
@@ -15,4 +16,5 @@ public sealed record AuditAiDetails(
     int? TokensIn = null,
     int? TokensOut = null,
     int? LatencyMs = null,
-    string? GuardrailFlags = null);
+    string? GuardrailFlags = null,
+    string? ToolCallsJson = null);

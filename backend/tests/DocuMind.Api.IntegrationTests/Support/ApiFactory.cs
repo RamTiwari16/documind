@@ -31,6 +31,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     public string JwtSigningKey { get; } = TestSecrets.HexKey();
 
+    /// <summary>Signs the tool context tokens (M6). Random per run and different from the access-token key and the internal API key.</summary>
+    public string ToolsContextTokenKey { get; } = TestSecrets.HexKey();
+
     /// <summary>The shared secret the API would send to the AI service. Random per run; the fake client below never sends it anywhere.</summary>
     public string InternalApiKey { get; } = TestSecrets.HexKey();
 
@@ -108,6 +111,7 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             ["ConnectionStrings:Default"] = _database?.ConnectionString ?? "Server=not-used;Database=not-used",
             ["Database:MigrateOnStartup"] = _database is null ? "false" : "true",
             ["Jwt:SigningKey"] = JwtSigningKey,
+            ["Tools:ContextTokenKey"] = ToolsContextTokenKey,
             ["Seed:AdminPassword"] = _database is null ? null : AdminPassword,
             ["Seed:ManagerPassword"] = _database is null ? null : ManagerPassword,
             ["Seed:ViewerPassword"] = _database is null ? null : ViewerPassword,

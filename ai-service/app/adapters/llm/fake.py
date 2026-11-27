@@ -10,7 +10,6 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field
 
 from app.adapters.llm.base import (
-    SMALL_MODEL_TASKS,
     LlmCompletion,
     LlmError,
     LlmEvent,
@@ -20,6 +19,7 @@ from app.adapters.llm.base import (
     Usage,
     collect,
 )
+from app.core.routing import RoutingTable
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +51,11 @@ class FakeLlmClient:
     responder: Responder | None = None
     main_model: str = "fake-main"
     small_model: str = "fake-small"
+    routes: RoutingTable = field(default_factory=RoutingTable.default)
     requests: list[LlmRequest] = field(default_factory=list)
 
     def model_for(self, task: LlmTask) -> str:
-        return self.small_model if task in SMALL_MODEL_TASKS else self.main_model
+        return self.small_model if self.routes.tier_for(task) == "small" else self.main_model
 
     @property
     def calls(self) -> int:

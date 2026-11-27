@@ -37,4 +37,6 @@ export interface AuditLogItem {
   latencyMs?: number | null;
   /** @nullable */
   guardrailFlags?: string | null;
+  /** @nullable */
+  toolCallsJson?: string | null;
 }

@@ -3,8 +3,9 @@
 Every provider (Gemini, Ollama, the fake) turns its own wire format and its own errors into the
 types below, so nothing above `adapters/llm` imports an SDK. A request names the *task*
 ("answer", "rewrite", ...), not a model: model names come from configuration inside each adapter
-(spec 3: never hard-coded). The small model serves the cheap internal steps (`SMALL_MODEL_TASKS`),
-the main model serves what the user reads.
+(spec 3: never hard-coded). Which model serves which task is the routing table of `core/routing.py`
+(M6, spec component 18); the four internal tasks (`OPTIONAL_TASKS`) are optional work whatever the
+table says.
 
 A stream is a sequence of `TextDelta` items, then at most one `Usage`. The resilient wrapper adds
 a `StreamStart` before the first text, so the caller learns which model answered and whether the
@@ -15,12 +16,16 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol
 
-LlmTask = Literal["answer", "summarize", "rewrite", "intent", "history_summary"]
+LlmTask = Literal["answer", "summarize", "rewrite", "intent", "history_summary", "tool_choice"]
 LlmRole = Literal["user", "assistant"]
 
-# Internal steps nobody reads: they run on the small model and are optional work (one quick
-# attempt, no retries, no local fallback: if one fails the turn goes on without it).
-SMALL_MODEL_TASKS: Final[frozenset[LlmTask]] = frozenset({"rewrite", "intent", "history_summary"})
+# Internal steps nobody reads: they are optional work (one quick attempt on the primary provider, no
+# retries, no local fallback: if one fails the turn goes on without it). This is a fixed property of
+# the task, NOT a routing choice: a typo in `LLM_ROUTES` must not turn the answer into best-effort
+# work.
+OPTIONAL_TASKS: Final[frozenset[LlmTask]] = frozenset(
+    {"rewrite", "intent", "history_summary", "tool_choice"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +44,11 @@ class LlmRequest:
     # A JSON schema the reply must follow (spec component 12), already flat and null-free; see
     # `core/structured.py`. `None` = free text.
     response_schema: dict[str, Any] | None = None
+    # The event-loop time (`loop.time()`) at which the caller gives up (a small-model step inside
+    # its one deadline). The resilient client ends the call itself a little BEFORE that with
+    # `LlmTimeoutError`, so the circuit breaker sees a hanging model as the failure it is instead of
+    # a cancellation. `None` = no caller deadline (an answer that streams).
+    deadline_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

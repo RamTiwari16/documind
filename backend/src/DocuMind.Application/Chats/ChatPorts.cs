@@ -50,9 +50,9 @@ public sealed class AiChatProtocolException : Exception
 /// <param name="AllowedFolderIds">The folders the user may read. An empty list means nothing, never everything.</param>
 /// <param name="Folders">The names of the readable folders (at most 500, in the order of <paramref name="AllowedFolderIds"/>). Only used by the
 /// AI service to resolve a folder hint such as "in the HR folder"; the ids stay the only authority.</param>
-/// <param name="AllowedTools">Always empty until M6.</param>
+/// <param name="AllowedTools">The tools the caller's role may use (M6); empty means none. The AI service offers nothing else, and .NET re-checks the role on every call.</param>
 /// <param name="Memories">The caller's own memories, oldest first, at most 20.</param>
-/// <param name="ContextToken">Always null until M6.</param>
+/// <param name="ContextToken">The short-lived token the AI service forwards to <c>POST /internal/tools/{name}</c> (M6); null when no tool is allowed. A secret: it is never logged, audited or sent to the client.</param>
 public sealed record AiChatRequest(
     Guid ChatId,
     string CorrelationId,
@@ -63,7 +63,11 @@ public sealed record AiChatRequest(
     IReadOnlyList<string> AllowedTools,
     IReadOnlyList<AiChatMemory> Memories,
     AiChatHistory History,
-    string? ContextToken);
+    string? ContextToken)
+{
+    // The default would print every member: the question, the folders and the context token. A request is never worth printing in full.
+    public override string ToString() => $"AiChatRequest {{ ChatId = {ChatId}, CorrelationId = {CorrelationId} }}";
+}
 
 /// <summary>What the prompt may say about the user: name, role, department and language. Never an email, a token or a secret.</summary>
 public sealed record AiChatUser(Guid Id, string Name, string Role, string Department, string Language);
@@ -94,6 +98,9 @@ public static class AiChatEventNames
 
     /// <summary>The new summary of the older messages (M5). Consumed by the chat, never forwarded to the client.</summary>
     public const string Summary = "summary";
+
+    /// <summary>A tool is being used, or has finished (M6). Unlike <see cref="Memory"/> and <see cref="Summary"/> it IS forwarded: the chat shows a status line.</summary>
+    public const string Tool = "tool";
 }
 
 /// <summary>The error codes the AI service sends (spec plan M3 contract) and the ones the chat adds itself.</summary>
@@ -161,6 +168,24 @@ public sealed record AiMemoryEvent(string Text) : AiChatEvent;
 
 /// <summary>The new summary of the older messages. It covers the first <paramref name="CoversMessages"/> of the history messages that were sent.</summary>
 public sealed record AiSummaryEvent(string Text, int CoversMessages) : AiChatEvent;
+
+/// <summary>The values a <c>tool</c> event may have in its <c>status</c>.</summary>
+public static class ToolEventStatuses
+{
+    public const string Running = "running";
+    public const string Ok = "ok";
+    public const string Denied = "denied";
+    public const string Error = "error";
+
+    public static bool IsKnown(string? status) => status is Running or Ok or Denied or Error;
+}
+
+/// <summary>
+/// The AI service is using a tool (M6): sent before a call (<c>running</c>) and after it (<c>ok</c>, <c>denied</c> or <c>error</c>). Only the
+/// name and the status, never the arguments or the result. The chat accepts plain names and the four statuses only, at most
+/// <see cref="ChatLimits.MaxToolEvents"/> per turn, and forwards them to the client.
+/// </summary>
+public sealed record AiToolEvent(string Name, string Status) : AiChatEvent;
 
 /// <summary>After streamed tokens an error means: discard what was streamed (the chat stores the fixed fallback text instead).</summary>
 public sealed record AiErrorEvent(string Code, string Message) : AiChatEvent;

@@ -410,16 +410,15 @@ public class StartChatTurnTests
     // --- the contract ---------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Tools_and_the_context_token_are_empty_until_M6_and_a_new_chat_has_no_memories_or_summary()
+    public async Task A_new_chat_has_no_memories_or_summary()
     {
+        // The tools and the context token were empty until M6; what a turn sends about tools is covered by StartChatTurnToolsTests.
         var chat = _w.AddChat();
 
         var request = (await Start(chat.Id)).Value.Request;
 
-        request.AllowedTools.ShouldBeEmpty();
         request.Memories.ShouldBeEmpty();
         request.History.Summary.ShouldBeNull();
-        request.ContextToken.ShouldBeNull();
     }
 
     [Fact]

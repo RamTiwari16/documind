@@ -45,3 +45,16 @@ public static class FolderAccessErrors
     /// <summary>The caller can read the folder but not write to it.</summary>
     public static readonly Error WriteForbidden = Error.Forbidden("Folder.WriteForbidden", "You have read-only access to this folder.");
 }
+
+/// <summary>A folder the user may read, and whether they may also write to it (<c>list_my_folders</c>).</summary>
+public sealed record AccessibleFolder(Guid Id, string Name, bool CanWrite);
+
+/// <summary>
+/// The folders a user may read with their write flag, from the same rule as every folder endpoint (ADR-003: Admin all, others the folders
+/// with a Read or Write grant, nobody an empty list). Other modules (Documents, Tools) read the user's folders only through this.
+/// </summary>
+public interface IFolderCatalog
+{
+    /// <summary>Never null; empty when the user can read nothing. Ordered by id, so the same user gets the same list every time.</summary>
+    Task<IReadOnlyList<AccessibleFolder>> ListReadableAsync(Guid userId, Role role, CancellationToken cancellationToken);
+}

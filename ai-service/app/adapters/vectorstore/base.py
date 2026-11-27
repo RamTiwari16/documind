@@ -18,6 +18,14 @@ class SearchHit:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class StoredChunk:
+    """A stored chunk read by id, not found by similarity: there is no score."""
+
+    id: str
+    payload: dict[str, Any]
+
+
 class VectorStore(Protocol):
     async def ensure_collection(self, dimension: int) -> None: ...
 
@@ -40,5 +48,16 @@ class VectorStore(Protocol):
 
         This is the permission filter of spec component 3: an empty `folder_ids` returns nothing
         (never "every folder") and the store is not even queried.
+        """
+        ...
+
+    async def document_chunks(
+        self, document_id: UUID, folder_ids: Sequence[UUID], limit: int
+    ) -> list[StoredChunk]:
+        """The first `limit` chunks (by chunk number) of ONE document, **inside `folder_ids`**.
+
+        Filtered by BOTH the document id and the folder ids (M6, `summarize_document`): a document
+        in a folder the caller cannot read is exactly as absent as one that does not exist. An empty
+        `folder_ids` returns nothing (never "every folder") and the store is not even queried.
         """
         ...
