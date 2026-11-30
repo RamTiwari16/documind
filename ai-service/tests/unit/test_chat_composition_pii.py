@@ -42,7 +42,14 @@ class StubDetector:
 class StubQdrant:
     instances: ClassVar[list["StubQdrant"]] = []
 
-    def __init__(self, *, url: str, api_key: str | None, trust_env: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        url: str,
+        api_key: str | None,
+        trust_env: bool = True,
+        check_compatibility: bool = True,
+    ) -> None:
         self.closed = False
         StubQdrant.instances.append(self)
 

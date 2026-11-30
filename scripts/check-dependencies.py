@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "dependencies.md"
+DEEPEVAL_FILE = ROOT / "ai-service" / "eval" / "requirements-deepeval.txt"
 
 VERSIONED_BANS = {"mediatr": 13, "automapper": 15, "fluentassertions": 8, "masstransit": 9}
 NEVER = ("pymupdf", "langchain", "llama-index", "llama_index", "llamaindex")
@@ -100,7 +101,7 @@ def npm_locked() -> list[str]:
 
 def deepeval_requirements(path: Path | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     """(problems with the hash-pinned file, [(name, version)]) of `eval/requirements-deepeval.txt`."""
-    path = path or ROOT / "ai-service" / "eval" / "requirements-deepeval.txt"
+    path = path or DEEPEVAL_FILE
     if not path.exists():
         return ["the DeepEval requirements file is missing"], []
     problems: list[str] = []
@@ -115,7 +116,9 @@ def deepeval_requirements(path: Path | None = None) -> tuple[list[str], list[tup
             if re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", line) and current:
                 hashes[current] += 1
             else:
-                problems.append(f"deepeval requirements: a malformed hash line after {current or '?'}")
+                problems.append(
+                    f"deepeval requirements: a malformed hash line after {current or '?'}"
+                )
             continue
         match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.!+_-]+)", line)
         if match is None:
@@ -124,7 +127,9 @@ def deepeval_requirements(path: Path | None = None) -> tuple[list[str], list[tup
         current = match.group(1)
         packages.append((current, match.group(2)))
         hashes[current] = 0
-    problems += [f"deepeval requirements: {name} has no hash" for name, count in hashes.items() if count == 0]
+    problems += [
+        f"deepeval requirements: {name} has no hash" for name, count in hashes.items() if count == 0
+    ]
     return problems, packages
 
 
@@ -158,11 +163,17 @@ def main() -> int:
         if not cells:
             return
         if kind == "npm":  # the manifest holds a range, the document the installed version
-            agree = any(str(major(wanted)) == str(major(part)) for cell in cells for part in cell.split(" / "))
+            agree = any(
+                str(major(wanted)) == str(major(part))
+                for cell in cells
+                for part in cell.split(" / ")
+            )
         else:
             agree = any(wanted == cell.lstrip("^~") or wanted in cell for cell in cells)
         if not agree:
-            problems.append(f"{kind}: {name} is {version} in the manifest, the document says {cells}")
+            problems.append(
+                f"{kind}: {name} is {version} in the manifest, the document says {cells}"
+            )
 
     nuget = nuget_packages()
     for name, version in nuget.items():

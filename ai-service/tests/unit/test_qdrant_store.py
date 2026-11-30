@@ -1,5 +1,6 @@
 """The real Qdrant adapter, run on qdrant-client's local in-memory engine (no server)."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -215,7 +216,12 @@ def test_the_qdrant_client_is_built_without_proxy_support(monkeypatch: pytest.Mo
 
     qdrant_store.create_qdrant_client("http://qdrant:6333", "a-key")
 
-    assert seen == {"url": "http://qdrant:6333", "api_key": "a-key", "trust_env": False}
+    assert seen == {
+        "url": "http://qdrant:6333",
+        "api_key": "a-key",
+        "trust_env": False,
+        "check_compatibility": False,
+    }
 
 
 def test_no_other_module_builds_a_qdrant_client_directly() -> None:
@@ -227,3 +233,30 @@ def test_no_other_module_builds_a_qdrant_client_directly() -> None:
     ]
 
     assert offenders == []
+
+
+async def test_the_start_up_check_does_not_send_the_api_key_through_a_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client's version check is a thread with its own request: it must not run."""
+    connections: list[bytes] = []
+
+    async def record(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connections.append(await reader.read(2048))
+        writer.close()
+
+    proxy = await asyncio.start_server(record, "127.0.0.1", 0)
+    port = proxy.sockets[0].getsockname()[1]
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    try:
+        client = qdrant_store.create_qdrant_client("http://qdrant.invalid:6333", "SECRET-KEY-VALUE")
+        await asyncio.sleep(0.5)  # a version-check thread would have connected long before this
+        await client.close()
+    finally:
+        proxy.close()
+        await proxy.wait_closed()
+
+    assert connections == []

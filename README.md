@@ -223,7 +223,7 @@ uv run --no-sync python -m eval.run_eval --sweep-threshold
 
 This is component 20: 29 fixed questions run through the real pipeline (real chunking, real local embeddings, real prompts and guardrails, a real Gemini
 model), with metrics and thresholds (`eval/thresholds.yaml`), and a hard check that **permission leakage is 0**. It needs a Gemini key (`GEMINI_API_KEY`) and the two
-model names in `ai-service/.env`, uses part of the free-tier quota (a full run took 20 to 30 minutes and about a hundred model calls), and downloads the embedding model
+model names in `ai-service/.env`, uses part of the free-tier quota (a full run took 20 to 30 minutes and about 140 model calls, over 80 of them the judge's), and downloads the embedding model
 once (about 470 MB). `--no-judge`, `--limit N` and `--sweep-only` need less or no quota; the report goes to `ai-service/eval/reports/` (git-ignored).
 
 On 2026-11-30 two complete runs of `gemini-3.1-flash-lite` gave permission leakage 0, retrieval hit rate 1.00, refusal accuracy 0.97, answer-contains rate 0.92, faithfulness 1.00

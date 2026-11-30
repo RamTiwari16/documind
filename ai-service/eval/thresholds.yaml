@@ -4,8 +4,8 @@
 # They are PROVISIONAL: two runs of one model on a 29-case fictional corpus. Re-set them when the
 # model, the corpus or the prompts change. permission_leakage is fixed at 0 and the loader refuses
 # any other value.
-retrieval_hit_rate: 0.90      # baseline 1.00, 1.00: one miss in 15 still passes
-page_hit_rate: 0.80           # baseline 1.00, 1.00 (counts a chunk's START page: close to vacuous, ADR-021)
+retrieval_hit_rate: 0.90      # baseline 1.00, 1.00 over 19 cases: one miss still passes (18 of 19)
+page_hit_rate: 0.80           # baseline 1.00, 1.00 over 15 cases (a chunk's START page: close to vacuous, ADR-021)
 answer_contains_rate: 0.85    # baseline 0.92, 0.92 (23 of 25): one more miss passes
 refusal_accuracy: 0.90        # baseline 0.966, 0.966 (28 of 29): one more miss passes
 faithfulness: 0.85            # baseline 1.00, 1.00 (mean over the answers the judge scored)
