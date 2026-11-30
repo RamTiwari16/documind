@@ -1,6 +1,9 @@
+using System.Net;
+using System.Net.Sockets;
 using DocuMind.Application.Audit;
 using DocuMind.Infrastructure.Audit;
 using DocuMind.Infrastructure.Documents;
+using DocuMind.Infrastructure.Messaging;
 using DocuMind.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -194,6 +197,82 @@ public class DatabaseReadinessTests
         scopes.Created.ShouldBe(0);
     }
 
+    [Fact]
+    public async Task The_status_consumer_does_not_touch_the_broker_or_the_database_until_it_is_ready_and_then_connects()
+    {
+        var scopes = new CountingScopeFactory();
+        var readiness = new DatabaseReadiness();
+        await using var broker = new BrokerProbe();
+        await using var connection = new RabbitMqConnection(broker.Options);
+        await using var publisher = new RabbitMqPublisher(connection);
+        using var consumer = StatusConsumer(connection, publisher, scopes, broker, readiness);
+
+        await consumer.StartAsync(CancellationToken.None);
+        await Task.Delay(Settle);
+        broker.Connections.ShouldBe(0, "the migrations have not finished");
+        scopes.Created.ShouldBe(0, "the migrations have not finished");
+
+        readiness.MarkReady();
+
+        await WaitUntilAsync(() => broker.Connections > 0);
+        scopes.Created.ShouldBe(0, "no message was delivered, so the database is still untouched");
+
+        // Not stopped with StopAsync here: the broker client's handshake against a peer that drops the connection ignores the
+        // cancellation until its own 20 s timeout. Disposing the consumer cancels it and the test is over.
+    }
+
+    [Fact]
+    public async Task The_status_consumer_stops_cleanly_on_shutdown_while_still_waiting_without_touching_the_broker_or_the_database()
+    {
+        var scopes = new CountingScopeFactory();
+        await using var broker = new BrokerProbe();
+        await using var connection = new RabbitMqConnection(broker.Options);
+        await using var publisher = new RabbitMqPublisher(connection);
+        using var consumer = StatusConsumer(connection, publisher, scopes, broker, new DatabaseReadiness());
+
+        await consumer.StartAsync(CancellationToken.None);
+        await Task.Delay(100);
+        consumer.ExecuteTask!.IsCompleted.ShouldBeFalse();
+        await consumer.StopAsync(CancellationToken.None).WaitAsync(Patience);
+
+        consumer.ExecuteTask.IsCompletedSuccessfully.ShouldBeTrue(); // a shutdown is not a fault
+        broker.Connections.ShouldBe(0);
+        scopes.Created.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task The_status_consumer_ends_without_running_when_the_start_up_database_work_failed()
+    {
+        var scopes = new CountingScopeFactory();
+        var readiness = new DatabaseReadiness();
+        await using var broker = new BrokerProbe();
+        await using var connection = new RabbitMqConnection(broker.Options);
+        await using var publisher = new RabbitMqPublisher(connection);
+        using var consumer = StatusConsumer(connection, publisher, scopes, broker, readiness);
+        await consumer.StartAsync(CancellationToken.None);
+
+        readiness.MarkFailed();
+
+        (await Task.WhenAny(consumer.ExecuteTask!, Task.Delay(Patience))).ShouldBe(consumer.ExecuteTask);
+        consumer.ExecuteTask!.IsCompletedSuccessfully.ShouldBeTrue(); // ends quietly: no fault, no retry loop
+        await Task.Delay(Settle);
+        broker.Connections.ShouldBe(0);
+        scopes.Created.ShouldBe(0);
+    }
+
+    private static IngestionStatusConsumer StatusConsumer(
+        RabbitMqConnection connection,
+        RabbitMqPublisher publisher,
+        IServiceScopeFactory scopes,
+        BrokerProbe broker,
+        DatabaseReadiness readiness) => new(
+        connection,
+        publisher,
+        scopes,
+        broker.Options,
+        readiness,
+        NullLogger<IngestionStatusConsumer>.Instance);
+
     private static DatabaseInitializer Initializer(IServiceScopeFactory scopes, bool migrate) => new(
         scopes,
         Options.Create(new DatabaseOptions { MigrateOnStartup = migrate }),
@@ -221,6 +300,60 @@ public class DatabaseReadinessTests
         {
             Interlocked.Increment(ref _created);
             throw new InvalidOperationException("No database in this test.");
+        }
+    }
+
+    /// <summary>
+    /// A local port that stands in for the broker: it accepts a TCP connection and drops it at once (so a connection attempt fails
+    /// fast, no real broker needed) and counts how many were made. A consumer that has not been told to start must make none.
+    /// </summary>
+    private sealed class BrokerProbe : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _accepting;
+        private int _connections;
+
+        public BrokerProbe()
+        {
+            _listener.Start();
+            Options = Microsoft.Extensions.Options.Options.Create(new RabbitMqOptions
+            {
+                Enabled = true,
+                HostName = IPAddress.Loopback.ToString(),
+                Port = ((IPEndPoint)_listener.LocalEndpoint).Port,
+                UserName = "probe",
+                Password = "probe",
+            });
+            _accepting = AcceptAsync();
+        }
+
+        public IOptions<RabbitMqOptions> Options { get; }
+
+        public int Connections => Volatile.Read(ref _connections);
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            _listener.Stop();
+            await _accepting;
+            _stop.Dispose();
+        }
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    Interlocked.Increment(ref _connections);
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException or SocketException)
+            {
+                // the probe was shut down
+            }
         }
     }
 }
