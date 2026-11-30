@@ -1,11 +1,16 @@
 # End-to-end tests
 
-Playwright drives a real browser against a running stack. There are two specs:
+Playwright drives a real browser against a running stack. There are seven specs:
 
 | Spec | What it proves | Needs |
 |---|---|---|
 | `auth-and-access.spec.ts` | Sign-in, `returnUrl`, session restore from the refresh cookie, sign-out, the token kept out of storage, what a Viewer / Manager / Admin can reach, and that the **API** answers 403 to a Viewer | the API + the app (no Docker) |
 | `happy-path.spec.ts` | Upload with live status, delete, a streamed answer with sources, Stop, a blocked answer being discarded, a refused question coming back into the box, hostile model output rendered safely in a real browser | the API + the app; **full stack** for "becomes Ready"; a model key for the real answer |
+| `settings.spec.ts` | The Settings page (M5): what the assistant remembers and knows about the person; deleting a memory; a hostile memory text shown as text | the API + the app (memories are answered with `page.route`) |
+| `tools.spec.ts` | The tool status line while an answer streams and the tool calls in the Admin audit log (M6). **Written and type-checked, never executed**: Docker could not start after M5 | the API + the app |
+| `theme-and-tabs.spec.ts` | The palettes, the day and night toggle and reduced motion (ADR-016) | the app |
+| `admin-look.spec.ts` | The look of the Users page: cards, role pills, entrances, phone width (ADR-016) | the API + the app |
+| `screens-look.spec.ts` | Folders, a folder's documents, Permissions and Audit line up with each other and fit a phone (ADR-016) | the API + the app |
 
 The chat answer in `happy-path.spec.ts` is a **scripted event stream** (the chat is created through the real API, only the answer is
 scripted), so the client path (stream parsing, citations, Stop, rendering) is tested deterministically without a model. The test that
@@ -23,6 +28,7 @@ with as `Seed__AdminPassword` and so on). The emails default to `admin@`, `manag
 # 1. the API on LocalDB, with throw-away values for the secrets (nothing here is written to a file in git)
 export Jwt__SigningKey=$(python -c "import secrets; print(secrets.token_hex(32))")
 export AiService__InternalApiKey=$(python -c "import secrets; print(secrets.token_hex(32))")
+export Tools__ContextTokenKey=$(python -c "import secrets; print(secrets.token_hex(32))")   # since M6 the API refuses to start without it
 export Seed__AdminPassword=Aa1-$(python -c "import secrets; print(secrets.token_hex(12))")   # likewise Manager and Viewer
 export ConnectionStrings__Default='Server=(localdb)\MSSQLLocalDB;Database=DocuMindE2E;Trusted_Connection=True;TrustServerCertificate=True'
 export Database__MigrateOnStartup=true RabbitMq__Enabled=false Documents__BackgroundJobs=false

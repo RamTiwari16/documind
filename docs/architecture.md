@@ -71,8 +71,11 @@ flowchart LR
   internet, into the `models` volume.
 - **Edge labels are the Docker network names** (`edge`, `data`, `messaging`, `ai`, `llm`, `search`, `ingest`). Two named
   volumes are not drawn: `files-data` (uploaded PDFs; the API writes it, the AI service and the worker mount it
-  read-only) and `models` (the e5 embedding model; the worker writes it, the AI service mounts it read-only, so a
-  compromised worker cannot replace the model that the process holding the Gemini key loads).
+  read-only) and `models` (the e5 embedding model; the worker writes it, the AI service mounts it read-only). **The
+  worker's mount is read-write**, so code running as the worker (for example after a bug in the PDF parser) could replace
+  the model that the AI service, which holds the Gemini key, loads next: this is risk R4 in the threat model and is still
+  open, awaiting the owner's decision. A third volume, `api-keys`, holds the API's data-protection key ring (ADR-022);
+  only the API mounts it.
 
 - **Seven Docker networks, one per pair that must talk** (`edge`, `data`, `messaging`, `ai`, `llm`, `search`, `ingest`),
   defined in `docker-compose.yml`. The AI service is only on `ai`, `llm` and `search`, so only the API (and its own
@@ -320,7 +323,7 @@ sequenceDiagram
 The real Gemini model has run the intent, rewrite, summary and tool-choice schemas and several full turns (M5, M6 close-out),
 but on the final M5 code only about half of the checks ran because the free-tier quota ran out, and the answer step with
 the tool prompt and the Ollama fallback under a failing model were not run against real models. The retrieval threshold
-(0.78) is a starting value; the M7 evaluation is meant to measure it.
+(0.78) was a starting value; the M7 evaluation measured it with a sweep (ADR-021 and the sweep table there).
 
 ### Where to find it in the code
 
@@ -624,7 +627,8 @@ sequenceDiagram
 | 11 | 6 component 3: `FolderPermission` | `FolderGrant` in code, `FolderPermissions` as the table name | ADR-003 |
 | 12 | 3: Angular 20 or later | Angular 22 | `PROGRESS.md` |
 | 13 | 4.4: Angular Testing Library | Not used; plain `TestBed` and Vitest | `PROGRESS.md` |
-| 14 | 6 component 20: DeepEval with `eval/dataset.jsonl`, `run_eval.py`, `thresholds.yaml` | In progress in M7 (`docs/plan/M7.md`); the files and the nightly workflow are being added, and no baseline has been measured yet | `ai-service/eval/` |
+| 14 | 6 component 20: DeepEval with `eval/dataset.jsonl`, `run_eval.py`, `thresholds.yaml` | All three exist, plus a corpus, a runner and a report. DeepEval 4.3.6 is installed on top of the lock from a hash-pinned file, not from `uv.lock`; the judge is DeepEval's faithfulness and answer-relevancy metrics driven through our own LLM port; the real pipeline runs without Docker | `ai-service/eval/`, ADR-021 |
+| 15 | 3: Microsoft.Extensions.Http.Resilience | Not used. `HttpAiChatClient` sets its own connect, idle and whole-turn timeouts and does not retry the chat call (a retry after streaming began would repeat words the user already read); the AI service retries and falls back inside itself | `HttpAiChatClient.cs`, ADR-010 |
 
 Anything not listed here matches the spec as far as this document's reading of the code goes. The things the code does that
 the spec does not mention at all (the outbox `NextAttemptAt`, the per-account login gate, the per-token tool-call cap, the

@@ -8,7 +8,7 @@ the ones they are allowed to read.
 **Solution:** DocuMind answers questions from the user's permitted folders only, streams the answer, and cites file and page.
 **Safety:** permission filtering happens on the server, before any text reaches the LLM.
 
-Status: milestones M0 to M6 are built and merged locally; M7 (evaluation and release documents) is in progress. See the
+Status: milestones M0 to M7 are built and merged locally (nothing is pushed yet). See the
 [roadmap](#roadmap) and [what has and has not been run](#what-has-and-has-not-been-run). Plan and history: [PROGRESS.md](PROGRESS.md);
 full specification: [docs/spec.md](docs/spec.md).
 
@@ -101,7 +101,7 @@ Each links to the main code. Spec section 6 has the requirements; [PROGRESS.md](
 | 17 | Fallback handling | [`fallback.py`](ai-service/app/core/fallback.py), [`resilient.py`](ai-service/app/adapters/llm/resilient.py) |
 | 18 | Model routing | [`routing.py`](ai-service/app/core/routing.py), [`config.py`](ai-service/app/config.py), [ADR-020](docs/adr/020-model-routing-table-and-circuit-breaker.md) |
 | 19 | Audit logging | [`Audit/`](backend/src/DocuMind.Application/Audit/), [`AuditLog.cs`](backend/src/DocuMind.Domain/Audit/AuditLog.cs), [`audit.page.ts`](frontend/src/app/features/admin/pages/audit.page.ts), [ADR-012](docs/adr/012-audit-without-text.md) |
-| 20 | LLM evaluation | [`ai-service/eval/`](ai-service/eval/), [`eval.yml`](.github/workflows/eval.yml): **in progress (M7), not yet run** |
+| 20 | LLM evaluation | [`ai-service/eval/`](ai-service/eval/), [`eval.yml`](.github/workflows/eval.yml), [ADR-021](docs/adr/021-evaluation-suite.md): two complete real runs on 2026-11-30; **the nightly workflow itself has never run** |
 
 ## Tech stack
 
@@ -112,14 +112,15 @@ Each links to the main code. Spec section 6 has the requirements; [PROGRESS.md](
 | AI service | Python 3.12, FastAPI, pydantic-settings, `uv`, `google-genai` (Gemini), Ollama (fallback and offline), sentence-transformers with `intfloat/multilingual-e5-small` (local embeddings, optional `embeddings` extra), qdrant-client, pypdf, Microsoft Presidio, Jinja2, aio-pika, httpx |
 | Data and messaging | SQL Server 2022 Developer, Qdrant, RabbitMQ (document events only; quorum queues and dead-letter queues) |
 | Tests | .NET: xUnit v2, NSubstitute, Shouldly, WebApplicationFactory, Testcontainers, NetArchTest, coverlet. Python: pytest, pytest-asyncio, pytest-cov, respx, reportlab, ruff, mypy. Angular: Vitest, Playwright, folder-boundary tests |
-| DevOps | Docker Compose, GitHub Actions (`.github/workflows/ci.yml`; the eval workflow is being added) |
+| Evaluation | DeepEval 4.3.6 (Apache-2.0; faithfulness and answer relevancy, run through our own LLM port), installed only for an evaluation from a hash-pinned file, never in an image |
+| DevOps | Docker Compose, GitHub Actions (`.github/workflows/ci.yml` on pull requests and on pushes to `main`; `.github/workflows/eval.yml` nightly and by hand) |
 
 Licences and the banned list are in [docs/dependencies.md](docs/dependencies.md). There is no LangChain or LlamaIndex: the RAG code is
 plain and testable.
 
 ## Run it
 
-Needs Docker with Compose v2. At idle the stack used about 3 GB of RAM when it was last measured (M4). Free ports on the host:
+Needs Docker with Compose v2.24 or later (the `env_file` long syntax). At idle the stack used about 3 GB of RAM when it was last measured (M4). Free ports on the host:
 4200 (app), 5080 (API), 1433, 5672, 15672, 6333, and 11434 with the `local-llm` profile.
 
 ```bash
@@ -162,8 +163,8 @@ Model names are configuration only, so there is no default in the code. In `ai-s
   or the AI service refuses to start. Pick names from Google's current list: <https://ai.google.dev/gemini-api/docs/models>.
 - For the Ollama fallback (or Ollama on its own, with no Gemini key) start the `local-llm` profile, run `docker compose exec ollama ollama pull <model>`, and set
   `OLLAMA_MODEL` to that name. An empty `OLLAMA_MODEL` means no fallback.
-- `RETRIEVAL_SCORE_THRESHOLD` (default 0.78) decides when a chunk counts as relevant. It is a starting value, not a measurement;
-  the M7 evaluation is meant to measure it, and that has not been run yet.
+- `RETRIEVAL_SCORE_THRESHOLD` (default 0.78) decides when a chunk counts as relevant. The M7 evaluation swept 0.70 to 0.90 on a small fictional corpus
+  and kept 0.78 ([ADR-021](docs/adr/021-evaluation-suite.md) has the table); measure it on your own documents before changing it.
 - The first question after a fresh `docker compose up` can fail until the ingestion worker has downloaded the embedding model
   (about 470 MB, once); ask again in a minute.
 - `LLM_ROUTES` (a JSON object) changes which model tier serves a task; `LLM_BREAKER_FAILURES` and `LLM_BREAKER_COOLDOWN_SECONDS` tune the circuit breaker
@@ -180,7 +181,8 @@ For anything beyond a developer machine:
   proxy, so one abuser could lock everybody out of signing in.
 - Set the real hostname: `AllowedHosts` (the hosts the API answers to) and `Cors__AllowedOrigins__0` (your `https://` origin).
   Both fail closed: with the defaults the API answers 400 to an unknown host and the cookie endpoints answer 403 to a foreign origin.
-- Replace the demo users, or at least their passwords, and never reuse the `.env` secrets elsewhere.
+- The three demo users are seeded with passwords from `.env`, and the product cannot change a password, unlock, deactivate or delete an account yet
+  (threat model R1). Treat the demo accounts as public and do not put real people's data behind them; never reuse the `.env` secrets elsewhere.
 - `/internal/tools` is also served on the API's own published port (`127.0.0.1:5080`); it needs the internal key and a context token, and nginx
   does not proxy it. Do not publish port 5080 beyond the host.
 - Optional: `Auth__LoginQueueWait` (default `00:00:10`, allowed `00:00:01` to `00:01:00`) is how long a login attempt waits for its
@@ -196,6 +198,7 @@ cd backend    && dotnet build && dotnet format --verify-no-changes && dotnet tes
 cd ai-service && uv run ruff check && uv run ruff format --check && uv run mypy app eval && uv run pytest --cov
 cd frontend   && npm run lint && npm test && npm run build
 python scripts/check-compose.py docker-compose.yml     # needs PyYAML: run it with `uv run python` from ai-service/
+python scripts/check-docs.py && python scripts/check-dependencies.py   # relative links in the documents; docs/dependencies.md against the manifests and lock files (standard library only)
 ```
 
 - The API integration tests need a real SQL Server: LocalDB on Windows, or `DOCUMIND_TEST_SQLSERVER`, or Docker (Testcontainers)
@@ -212,15 +215,21 @@ python scripts/check-compose.py docker-compose.yml     # needs PyYAML: run it wi
 ### Evaluation (optional)
 
 ```bash
-cd ai-service && uv sync --extra embeddings --group dev --group eval && uv run python -m eval.run_eval
+cd ai-service
+uv sync --frozen --extra embeddings
+uv pip install --require-hashes --no-deps -r eval/requirements-deepeval.txt   # DeepEval, outside the lock (ADR-021)
+uv run --no-sync python -m eval.run_eval --sweep-threshold
 ```
 
-This is component 20: a fixed set of questions run through the real pipeline (real chunking, real local embeddings, real prompts and
-guardrails, a real Gemini model), with metrics and thresholds, and a hard check that **permission leakage is 0**. It needs a Gemini key
-(`GEMINI_API_KEY`) and the two model names, uses part of the free-tier quota, and downloads the embedding model once (about 470 MB). A scheduled and manual
-GitHub Actions workflow, [`.github/workflows/eval.yml`](.github/workflows/eval.yml), is being added for the nightly run; it needs the
-`GEMINI_API_KEY` repository secret. **Neither has run yet:** there are no baseline numbers, so the thresholds and the default retrieval
-threshold are not tuned. The design is in [docs/plan/M7.md](docs/plan/M7.md).
+This is component 20: 29 fixed questions run through the real pipeline (real chunking, real local embeddings, real prompts and guardrails, a real Gemini
+model), with metrics and thresholds (`eval/thresholds.yaml`), and a hard check that **permission leakage is 0**. It needs a Gemini key (`GEMINI_API_KEY`) and the two
+model names in `ai-service/.env`, uses part of the free-tier quota (a full run took 20 to 30 minutes and about a hundred model calls), and downloads the embedding model
+once (about 470 MB). `--no-judge`, `--limit N` and `--sweep-only` need less or no quota; the report goes to `ai-service/eval/reports/` (git-ignored).
+
+On 2026-11-30 two complete runs of `gemini-3.1-flash-lite` gave permission leakage 0, retrieval hit rate 1.00, refusal accuracy 0.97, answer-contains rate 0.92, faithfulness 1.00
+and answer relevance 0.85 to 0.89; the same two cases missed both times. The thresholds were set from those runs and are **provisional**. What the numbers do and do not show is in
+[ADR-021](docs/adr/021-evaluation-suite.md). A scheduled and manual GitHub Actions workflow, [`.github/workflows/eval.yml`](.github/workflows/eval.yml), is the nightly run; it needs the
+`GEMINI_API_KEY` secret (best as an environment secret on a protected `evaluation` environment, with a quota-capped key) and **has never run**, because nothing is pushed.
 
 ### What has and has not been run
 
@@ -236,11 +245,12 @@ Taken from [PROGRESS.md](PROGRESS.md); nothing below is a claim about the curren
 - **The real Gemini model** ran the intent, rewrite, summary and tool-choice schemas and several full turns, but on the final M5 code only about half of the
   real-model checks ran because the free-tier quota ran out; the Ollama fallback and the circuit breaker have never run against a failing real model.
 - **GitHub Actions has never run**: nothing has been pushed. The CI jobs, including the gitleaks scan and the Playwright step, are unproven.
-- **The evaluation** (above) has not run.
+- **The evaluation** ran locally twice on 2026-11-30 against real Gemini (above). Not covered: Qdrant itself (the evaluation uses an in-memory store), the tools, and the
+  nightly workflow in GitHub Actions.
 
 ## Security and threat model
 
-The full threat model is [docs/threat-model.md](docs/threat-model.md) (assets, threats, mitigations, remaining risks; being written as part of M7). The
+The full threat model is [docs/threat-model.md](docs/threat-model.md) (assets, threats, mitigations and 33 ranked remaining risks, with the test or code that proves each control). The
 headline controls below are the ones that can be checked in the code:
 
 - **Access is decided on the server, before the model sees text.** .NET reads the caller's folders from SQL and sends `allowedFolderIds`; the AI service filters
@@ -267,8 +277,10 @@ headline controls below are the ones that can be checked in the code:
 - **Uploads:** PDF signature check (not just the extension), a size cap, random storage names, a SHA-256 the worker verifies, and parsing in a killable child process.
 - **Secrets:** none in git; compose refuses to start with an empty secret; the Gemini key is only in `ai-service/.env`; the worker holds neither the Gemini key nor the internal key.
 
-Known remaining risks (also listed in the threat model): one shared RabbitMQ login for the API and the worker, `/internal` on the API's published port, stored chat history
-readable by its owner after a folder grant is revoked, no Admin way to reset a password, unlock or deactivate an account yet, an injection scan that is pattern based, and
+Known remaining risks (the threat model ranks 33 of them): one shared RabbitMQ login for the API and the worker; the ingestion worker can write the `models` volume
+the AI service loads its embedding model from, so a compromised worker could replace the model (R4, open: the owner has not decided how to close it);
+`/internal` on the API's published port; stored chat history readable by its owner after a folder grant is revoked; no Admin way to reset a password, unlock or deactivate an
+account yet (R1, rated High); an injection scan that is pattern based; the nightly evaluation job holds the Gemini key without a protected environment (R28); and
 Google's right to use free-tier prompts.
 
 ## Roadmap
@@ -280,17 +292,17 @@ Google's right to use free-tier prompts.
 - [x] M4 Angular app: login, folders, upload, streaming chat with Stop and citations, admin pages (and the console look, M4b)
 - [x] M5 Smart features: user context, memories, intent classification, history summary, Presidio PII masking
 - [x] M6 Tools and model routing: read-only tools, context token, routing table, circuit breaker
-- [ ] M7 Evaluation and release: **in progress.** The documents (this README, `docs/architecture.md`, `docs/threat-model.md`, `docs/dependencies.md`) and the evaluation
-  runner, dataset and workflow are being written; the baseline run, the threshold tuning and the final review of the whole repo are still to do
+- [x] M7 Evaluation and release: the evaluation (runner, 29-case dataset, metrics, thresholds from two real runs, nightly workflow), this README, `docs/architecture.md`,
+  `docs/threat-model.md`, `docs/dependencies.md`, two small fixes from the first Docker run ([ADR-022](docs/adr/022-start-up-gate-and-data-protection-keys.md)) and two review rounds of the whole repository
 
 Not yet done (honest list):
 
-- [ ] Admin reset password, unlock, deactivate and revoke sessions (an SQL statement in ADR-002 is the only break-glass today)
+- [ ] Admin reset password, unlock, deactivate and revoke sessions (an SQL statement in ADR-002 unlocks a locked account; nothing helps after a stolen password)
 - [ ] Per-service RabbitMQ logins and a signed upload message (ADR-007)
 - [ ] Real screenshots and a demo GIF
 - [ ] A recorded end-to-end run of the Docker stack and the Playwright suite on the final code (blocked: Docker Desktop cannot start on the development machine)
 - [ ] A first run of the GitHub Actions workflows
-- [ ] An evaluation baseline, set thresholds and a measured retrieval threshold
+- [ ] A protected `evaluation` environment and a capped Gemini key for the nightly run, and page-2 cases in the evaluation dataset
 - [ ] Retrieval quality for table-of-contents pages, OCR for scanned PDFs, duplicate detection
 - [ ] A second, internal-only listener for `/internal/tools`
 
