@@ -144,14 +144,14 @@ def _limits() -> Any:
     return parse_thresholds(
         "retrieval_hit_rate: 0.8\npage_hit_rate: 0.5\nanswer_contains_rate: 0.7\n"
         "refusal_accuracy: 0.8\nfaithfulness: 0.7\nanswer_relevance: 0.7\n"
-        "max_error_rate: 0.1\npermission_leakage: 0\n"
+        "max_error_rate: 0.1\nmin_judge_coverage: 0.8\npermission_leakage: 0\n"
     )
 
 
 def test_the_report_names_the_models_and_the_verdict_and_cuts_long_answers() -> None:
     data = report.build_report(_info(), _outcome(), _limits(), [], None)
 
-    assert data["passed"] is True
+    assert data["result"] == "pass"
     assert data["complete"] is True
     assert data["run"]["models"]["main"] == "m-main"
     assert len(data["cases"][0]["answerExcerpt"]) == report.ANSWER_EXCERPT_CHARS
@@ -187,7 +187,18 @@ def test_a_partial_run_says_so_in_the_markdown() -> None:
 
     text = report.render_markdown(report.build_report(partial, _outcome(), _limits(), [], None))
 
-    assert "partial run" in text
+    assert "not every case ran" in text
+    assert "PARTIAL" in text
+
+
+def test_an_aborted_run_is_stated_in_the_report_and_the_markdown() -> None:
+    outcome = RunOutcome(_outcome().cases, {"error_rate": 0.5}, judged=False, aborted="model down")
+
+    data = report.build_report(_info(), outcome, _limits(), ["run aborted: model down"], None)
+
+    assert data["aborted"] == "model down"
+    assert data["cases"][0]["attempts"] == 1
+    assert "The run was aborted" in report.render_markdown(data)
 
 
 def test_the_sweep_table_is_in_the_report() -> None:
@@ -332,3 +343,84 @@ def test_the_command_python_is_the_one_the_workflow_calls() -> None:
 
     assert "eval.run_eval" in text
     assert sys.version_info >= (3, 12)
+
+
+# ---- the verdict and the exit code ---------------------------------------------------------------
+
+
+def _scored(case_id: str) -> ScoredCase:
+    case = _case(case_id)
+    result = CaseResult(case_id=case_id, answer="24 days")
+    return ScoredCase(case, result, score_case(case, result))
+
+
+def _limits_all_zero() -> Any:
+    return parse_thresholds(
+        "retrieval_hit_rate: 0\npage_hit_rate: 0\nanswer_contains_rate: 0\n"
+        "refusal_accuracy: 0\nfaithfulness: 0\nanswer_relevance: 0\n"
+        "max_error_rate: 1\nmin_judge_coverage: 0\npermission_leakage: 0\n"
+    )
+
+
+def _run_of(n: int, aggregates: dict[str, float | None], aborted: str | None = None) -> RunOutcome:
+    cases = tuple(_scored(f"case-{i}") for i in range(n))
+    return RunOutcome(cases, aggregates, judged=False, aborted=aborted)
+
+
+CLEAN: dict[str, float | None] = {
+    "retrieval_hit_rate": 1.0,
+    "page_hit_rate": 1.0,
+    "answer_contains_rate": 1.0,
+    "refusal_accuracy": 1.0,
+    "faithfulness": 1.0,
+    "answer_relevance": 1.0,
+    "error_rate": 0.0,
+    "permission_leakage": 0.0,
+}
+LEAKED: dict[str, float | None] = {**CLEAN, "permission_leakage": 1.0}
+
+
+def test_a_complete_clean_run_passes_with_exit_code_0() -> None:
+    verdict = run_eval.assess(_run_of(3, CLEAN), cases_in_dataset=3, limits=_limits_all_zero())
+
+    assert (verdict.result, verdict.exit_code) == ("pass", 0)
+
+
+def test_a_leak_fails_the_run_with_exit_code_1() -> None:
+    verdict = run_eval.assess(_run_of(3, LEAKED), cases_in_dataset=3, limits=_limits_all_zero())
+
+    assert (verdict.result, verdict.exit_code) == ("fail", 1)
+
+
+def test_a_run_of_part_of_the_dataset_is_partial_and_never_a_plain_pass() -> None:
+    verdict = run_eval.assess(_run_of(2, CLEAN), cases_in_dataset=5, limits=_limits_all_zero())
+
+    assert (verdict.result, verdict.exit_code) == ("partial", 0)
+
+
+def test_a_partial_run_with_a_leak_still_fails() -> None:
+    verdict = run_eval.assess(_run_of(2, LEAKED), cases_in_dataset=5, limits=_limits_all_zero())
+
+    assert verdict.exit_code == 1
+
+
+def test_an_aborted_run_fails_even_when_the_cases_that_ran_were_clean() -> None:
+    outcome = _run_of(3, CLEAN, aborted="the model was unavailable")
+
+    verdict = run_eval.assess(outcome, cases_in_dataset=29, limits=_limits_all_zero())
+
+    assert verdict.exit_code == 1
+    assert verdict.failures[0].startswith("run aborted")
+
+
+def test_invalid_settings_exit_with_code_2_and_name_the_field_not_the_value(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("INTERNAL_API_KEY", "short-but-secret")
+    monkeypatch.setenv("GEMINI_API_KEY", "sentinel-key-value")
+
+    assert run_eval.main(["--limit", "1"]) == 2
+    err = capsys.readouterr().err
+    assert "invalid settings" in err
+    assert "short-but-secret" not in err
+    assert "sentinel-key-value" not in err

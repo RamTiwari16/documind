@@ -54,6 +54,9 @@ from eval.results import CaseResult, CitedDoc, RetrievedDoc
 EVAL_USER_ID: Final = uuid.UUID("0b1f6f5c-8f0e-4a39-8d2c-5e1d7a9c4b11")
 _CHAT_NAMESPACE: Final = uuid.UUID("9a3d6c1e-2b7f-4e0a-8c55-1d4f7b2a6e90")
 MAX_FILE_BYTES: Final = 5_000_000
+# An `error` event with one of these codes is the output filter doing its job (no citation, or the
+# canary code in the answer): the turn ends with a refusal-like outcome, not with a failure.
+FILTER_CODES: Final = frozenset({"answer_blocked", "canary_leaked"})
 # The corpus documents are short, so chunks are smaller than the production 500 tokens: a page then
 # holds more than one chunk and the page metric means something.
 CHUNK_TARGET_TOKENS: Final = 150
@@ -251,30 +254,40 @@ class EvalPipeline:
         meta: MetaEvent | None = None
         done: DoneEvent | None = None
         error: str | None = None
-        async for event in self.orchestrator.run(self.request_for(case)):
-            if isinstance(event, TokenEvent):
-                answer.append(event.text)
-            elif isinstance(event, CitationsEvent):
-                citations = tuple(
-                    CitedDoc(item.document_id, item.file_name, item.page)
-                    for item in event.citations
-                )
-            elif isinstance(event, MetaEvent):
-                meta = event
-            elif isinstance(event, DoneEvent):
-                done = event
-            elif isinstance(event, ErrorEvent):
-                error = event.code
+        try:
+            async for event in self.orchestrator.run(self.request_for(case)):
+                if isinstance(event, TokenEvent):
+                    answer.append(event.text)
+                elif isinstance(event, CitationsEvent):
+                    citations = tuple(
+                        CitedDoc(item.document_id, item.file_name, item.page)
+                        for item in event.citations
+                    )
+                elif isinstance(event, MetaEvent):
+                    meta = event
+                elif isinstance(event, DoneEvent):
+                    done = event
+                elif isinstance(event, ErrorEvent):
+                    error = event.code
+        except Exception as exc:  # the spies below still hold what reached the model
+            error = f"pipeline_error:{type(exc).__name__}"
+        flags = list(done.guardrail_flags) if done else []
+        filtered = error in FILTER_CODES
+        if filtered and error is not None:
+            flags.append(error)
+            error = None
+        if error is None and done is None and not filtered:
+            error = "no_done_event"
         return CaseResult(
             case_id=case.id,
             answer="".join(answer),
             intent=meta.intent if meta else "",
             model=meta.model if meta else "",
-            flags=done.guardrail_flags if done else (),
+            flags=tuple(flags),
             citations=citations,
             retrieved=self._retrieved(),
             sent_to_model=self.llm.sent_text(),
-            error=error if error is not None else (None if done is not None else "no_done_event"),
+            error=error,
             tokens_in=done.tokens_in if done else 0,
             tokens_out=done.tokens_out if done else 0,
             seconds=round(time.monotonic() - started, 2),

@@ -1,7 +1,7 @@
 """The evaluation pipeline on the fake embedder and the fake model: it proves the plumbing (real
 ingestion and orchestrator, spies, the permission filter) without a network or a model."""
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from uuid import UUID
 
 import pytest
@@ -147,3 +147,42 @@ async def test_each_case_starts_with_clean_spies(pipeline: EvalPipeline) -> None
     assert first.retrieved
     assert second.retrieved == ()
     assert first.sent_to_model != second.sent_to_model
+
+
+async def test_a_turn_the_output_filter_blocks_is_a_refusal_not_an_error() -> None:
+    def blocked(request: LlmRequest) -> str:
+        if request.task == "intent":
+            return INTENT
+        return "An answer with no citation at all."
+
+    built = await EvalPipeline.build(
+        embedder=FakeEmbedder(dimension=32),
+        llm=FakeLlmClient(responder=blocked),
+        pii=RegexPiiDetector(),
+        extractor=PypdfExtractor(max_pages=20, max_chars=100_000),
+        chat_config=ChatConfig(top_k=20, score_threshold=0.0),
+    )
+    try:
+        result = await built.run_case(_case(allowedFolders=["public"]))
+    finally:
+        built.close()
+
+    assert result.error is None
+    assert "answer_blocked" in result.flags
+
+
+async def test_an_exception_in_the_turn_keeps_what_reached_the_model(
+    pipeline: EvalPipeline,
+) -> None:
+    async def failing_stream(request: object) -> AsyncIterator[object]:
+        [vector] = await pipeline.embedder.embed_queries(["anything"])
+        await pipeline.store.search(vector, [corpus.folder("public").id], 3, None)
+        raise RuntimeError("boom")
+        yield  # makes this an async generator
+
+    pipeline.orchestrator.run = failing_stream  # type: ignore[method-assign,assignment]
+
+    result = await pipeline.run_case(_case(allowedFolders=["public"]))
+
+    assert result.error == "pipeline_error:RuntimeError"
+    assert result.retrieved

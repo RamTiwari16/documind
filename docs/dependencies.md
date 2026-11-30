@@ -215,9 +215,10 @@ Apache-2.0 (Google Material Icons); they are drawn inline, no font or image is l
 ## Evaluation suite (M7, `ai-service/eval`, ADR-021)
 
 **DeepEval 4.3.6 (Apache-2.0)** is the judge of faithfulness and answer relevance (spec component 20). It is **deliberately not in `uv.lock` or `pyproject.toml`**:
-it pins `click<8.4` and `rich<15`, which made `uv lock` downgrade `click`, `rich`, `huggingface-hub` and `transformers`, packages of the production image. The
-nightly workflow and a developer install it on top of the locked environment (`uv pip install "deepeval==4.3.6"`); the unit tests and the service image never
-need it. Its telemetry and its `.env` autoloading are switched off in code (`DEEPEVAL_TELEMETRY_OPT_OUT=YES`, `DEEPEVAL_DISABLE_DOTENV=1`) and its pytest plugin is
+it pins `click<8.4` and `rich<15`, which made `uv lock` downgrade `click`, `rich`, `huggingface-hub` and `transformers`, packages of the production image. It is
+installed on top of the locked environment from its own **hash-pinned file** (`ai-service/eval/requirements-deepeval.txt`: the whole closure with `--hash` entries, shared
+packages held at their `uv.lock` versions; `uv pip install --require-hashes --no-deps -r ...`), and `pip-audit` runs over that file in CI. The unit tests and the service
+image never need it. Its telemetry and its `.env` autoloading are switched off in code (`DEEPEVAL_TELEMETRY_OPT_OUT=YES`, `DEEPEVAL_DISABLE_DOTENV=1`) and its pytest plugin is
 disabled in `pyproject.toml` (`-p no:deepeval`). No LangChain or LlamaIndex is in its tree (resolved with uv, 82 packages in all). Licences read from the installed
 package metadata on 2026-11-27. The ones that are not already in `uv.lock`:
 

@@ -37,7 +37,7 @@ ai-service:  cd ai-service && uv run ruff check && uv run ruff format --check &&
 frontend:    cd frontend && npm run lint && npm test && npm run build
 compose:     python scripts/check-compose.py docker-compose.yml   (needs PyYAML: use `uv run python` from ai-service/)
 release (M7): python scripts/check-docs.py && python scripts/check-dependencies.py   (stdlib only; also run by the ai-service unit tests)
-eval (M7):   cd ai-service && uv sync --extra embeddings && uv pip install "deepeval==4.3.6" && uv run --no-sync python -m eval.run_eval
+eval (M7):   cd ai-service && uv sync --extra embeddings && uv pip install --require-hashes --no-deps -r eval/requirements-deepeval.txt && uv run --no-sync python -m eval.run_eval
              (real Gemini + the judge; needs ai-service/.env; `--no-judge`, `--limit N`, `--sweep-only` need no quota; nightly job: .github/workflows/eval.yml)
 broker (M2): the RabbitMQ tests (`RabbitMq*`, `DocumentBrokerRoundTrip*`) need a broker: set DOCUMIND_TEST_RABBITMQ=host:port:user:password or have Docker
              (Testcontainers). Without either they are SKIPPED (CI sets DOCUMIND_REQUIRE_RABBITMQ=1 so a missing broker fails the run).

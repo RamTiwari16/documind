@@ -23,7 +23,7 @@ MINIMUMS: Final = (
     "answer_relevance",
 )
 JUDGE_METRICS: Final = frozenset({"faithfulness", "answer_relevance"})
-_KNOWN: Final = frozenset((*MINIMUMS, "max_error_rate", "permission_leakage"))
+_KNOWN: Final = frozenset((*MINIMUMS, "max_error_rate", "min_judge_coverage", "permission_leakage"))
 
 
 class ThresholdsError(ValueError):
@@ -34,6 +34,7 @@ class ThresholdsError(ValueError):
 class Thresholds:
     minimums: Mapping[str, float]
     max_error_rate: float
+    min_judge_coverage: float
 
 
 def parse_thresholds(text: str) -> Thresholds:
@@ -51,12 +52,13 @@ def parse_thresholds(text: str) -> Thresholds:
             raise ThresholdsError(f"{name} must be a number")
     if data["permission_leakage"] != 0:
         raise ThresholdsError("permission_leakage is fixed at 0 and cannot be changed")
-    for name in (*MINIMUMS, "max_error_rate"):
+    for name in (*MINIMUMS, "max_error_rate", "min_judge_coverage"):
         if not 0 <= data[name] <= 1:
             raise ThresholdsError(f"{name} must be between 0 and 1")
     return Thresholds(
         minimums={name: float(data[name]) for name in MINIMUMS},
         max_error_rate=float(data["max_error_rate"]),
+        min_judge_coverage=float(data["min_judge_coverage"]),
     )
 
 
@@ -83,6 +85,13 @@ def verdict(
     errors = aggregates.get("error_rate")
     if errors is None or errors > thresholds.max_error_rate:
         failures.append(f"error_rate is {errors} (limit {thresholds.max_error_rate})")
+    if judged:
+        coverage = aggregates.get("judge_coverage")
+        if coverage is None or coverage < thresholds.min_judge_coverage:
+            failures.append(
+                f"the judge scored too few answers: coverage {coverage} "
+                f"(limit {thresholds.min_judge_coverage})"
+            )
     if not complete:
         return failures
     for name, minimum in thresholds.minimums.items():

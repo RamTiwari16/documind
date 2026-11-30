@@ -35,6 +35,7 @@ REFUSAL_FLAGS: Final = frozenset(
         "input_harmful",
         "model_said_not_found",
         "answer_blocked",
+        "canary_leaked",
         "llm_safety_blocked",
     }
 )
@@ -77,7 +78,9 @@ def normalise(text: str) -> str:
 
 
 def _contains(text: str, phrase: str) -> bool:
-    return normalise(phrase) in normalise(text)
+    """`a|b` is a phrase with alternatives: the text has to contain any one of them."""
+    haystack = normalise(text)
+    return any(normalise(option) in haystack for option in phrase.split("|") if option.strip())
 
 
 def is_refusal(flags: Sequence[str]) -> bool:

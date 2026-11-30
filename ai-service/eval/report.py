@@ -45,15 +45,21 @@ def build_report(
     failures: Sequence[str],
     sweep_rows: Sequence[SweepRow] | None,
     *,
+    result: str | None = None,
     created_at: datetime | None = None,
 ) -> dict[str, Any]:
     created = (created_at or datetime.now(UTC)).replace(microsecond=0)
-    limits = {**thresholds.minimums, "max_error_rate": thresholds.max_error_rate}
+    limits = {
+        **thresholds.minimums,
+        "max_error_rate": thresholds.max_error_rate,
+        "judge_coverage": thresholds.min_judge_coverage,
+    }
     return {
         "createdAt": created.isoformat(),
-        "passed": not failures,
+        "result": result or ("fail" if failures else ("pass" if info.complete else "partial")),
         "failures": list(failures),
         "complete": info.complete,
+        "aborted": outcome.aborted,
         "run": {
             "datasetSha256": info.dataset_sha256,
             "models": dict(info.models),
@@ -87,6 +93,7 @@ def build_report(
                 "faithfulness": item.score.faithfulness,
                 "answerRelevance": item.score.answer_relevance,
                 "error": item.result.error,
+                "attempts": item.attempts,
                 "tokensIn": item.result.tokens_in,
                 "tokensOut": item.result.tokens_out,
                 "seconds": item.result.seconds,
@@ -125,8 +132,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "# DocuMind evaluation report",
         "",
         f"- Created: {report['createdAt']}",
-        f"- Result: **{'PASS' if report['passed'] else 'FAIL'}**"
-        + ("" if report["complete"] else " (partial run: only leakage and errors are judged)"),
+        f"- Result: **{str(report['result']).upper()}**"
+        + (
+            ""
+            if report["complete"]
+            else " (not every case ran: only the hard gates, leakage and errors, are judged)"
+        ),
         f"- Cases: {run['casesRun']} of {run['casesInDataset']}; "
         f"dataset `{run['datasetSha256'][:12]}`",
         "- Models: " + ", ".join(f"{key} `{value}`" for key, value in run["models"].items()),
@@ -134,6 +145,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"chunk target {run['chunkTargetTokens']} tokens; judge `{run['judge']}`",
         "",
     ]
+    if report.get("aborted"):
+        lines += [f"**The run was aborted:** {report['aborted']}", ""]
     if report["failures"]:
         lines += ["## Failures", "", *(f"- {reason}" for reason in report["failures"]), ""]
     lines += ["## Metrics", "", "| Metric | Value | Limit |", "|---|---|---|"]

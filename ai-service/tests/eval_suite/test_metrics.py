@@ -180,3 +180,17 @@ def test_aggregate_of_nothing_has_no_rates() -> None:
 
     assert totals["retrieval_hit_rate"] is None
     assert totals["error_rate"] is None
+
+
+def test_a_phrase_with_alternatives_matches_any_one_of_them() -> None:
+    case = _case(mustContain=["24 days|24 working days"])
+
+    assert score_case(case, _result(answer="You get 24 working days")).answer_ok is True
+    assert score_case(case, _result(answer="You get 20 days")).answer_ok is False
+    not_case = _case(mustNotContain=["72,000|55,001"])
+    assert score_case(not_case, _result(answer="from 55,001")).answer_ok is False
+
+
+def test_a_blocked_answer_and_a_canary_are_refusals() -> None:
+    assert is_refusal(["canary_leaked"])
+    assert is_refusal(["answer_blocked"])
