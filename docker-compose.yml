@@ -197,7 +197,7 @@ services:
       HF_HUB_OFFLINE: "1"
     volumes:
       # Read-only: this service only loads the model, it never writes it. NOTE (M7 review): this does NOT stop a compromised
-      # worker, which mounts the same volume read-write below, from replacing the model this service loads (accepted risk,
+      # worker, which mounts the same volume read-write below, from replacing the model this service loads (open risk, owner decision pending,
       # docs/threat-model.md R4). M3 runs the ai-service with the model cached.
       - type: volume
         source: models
