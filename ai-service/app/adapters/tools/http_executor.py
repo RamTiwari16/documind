@@ -66,6 +66,9 @@ class HttpToolExecutor:
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout_seconds),
             follow_redirects=False,
+            # The internal key and the context token go to the API: never through a proxy that an
+            # HTTP(S)_PROXY variable (set for the Gemini egress) would put in the way (R30).
+            trust_env=False,
         )
 
     def __repr__(self) -> str:
