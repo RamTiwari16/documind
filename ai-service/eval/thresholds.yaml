@@ -9,4 +9,7 @@ refusal_accuracy: 0.85
 faithfulness: 0.70
 answer_relevance: 0.70
 max_error_rate: 0.10
+# Of the answers the judge should score, at least this share must have BOTH scores (a judge that
+# fails on most of them must not let one lucky score decide the mean).
+min_judge_coverage: 0.80
 permission_leakage: 0

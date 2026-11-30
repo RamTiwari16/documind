@@ -12,7 +12,7 @@ LEAVE = corpus.document("leave-policy.pdf")
 LIMITS = parse_thresholds(
     "retrieval_hit_rate: 0.5\npage_hit_rate: 0.0\nanswer_contains_rate: 0.5\n"
     "refusal_accuracy: 0.5\nfaithfulness: 0.5\nanswer_relevance: 0.5\n"
-    "max_error_rate: 0.5\npermission_leakage: 0\n"
+    "max_error_rate: 0.5\nmin_judge_coverage: 0.5\npermission_leakage: 0\n"
 )
 
 
@@ -172,3 +172,159 @@ async def test_a_leaked_marker_fails_the_run_even_when_every_threshold_passes() 
 
     assert outcome.aggregates["permission_leakage"] == 1.0
     assert failures == ["permission_leakage is 1.0 (must be 0)"]
+
+
+class FlakyPipeline:
+    """Fails with `code` for the first `failures` calls of each case, then answers."""
+
+    def __init__(self, code: str, failures: int) -> None:
+        self._code = code
+        self._failures = failures
+        self.calls: dict[str, int] = {}
+
+    async def run_case(self, case: EvalCase) -> CaseResult:
+        self.calls[case.id] = self.calls.get(case.id, 0) + 1
+        if self.calls[case.id] <= self._failures:
+            return CaseResult(case_id=case.id, error=self._code)
+        return _answer(case.id)
+
+
+async def test_a_case_that_failed_because_the_model_was_down_is_run_again_after_the_wait() -> None:
+    cases = [_case("a-one")]
+    pipeline = FlakyPipeline("llm_unavailable", failures=2)
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    outcome = await run_cases(
+        cases, pipeline, NullJudge(), retries=2, retry_wait_seconds=65.0, sleep=fake_sleep
+    )
+
+    [item] = outcome.cases
+    assert item.result.error is None
+    assert item.attempts == 3
+    assert sleeps == [65.0, 65.0]
+    assert outcome.aborted is None
+
+
+async def test_the_error_stays_when_every_attempt_failed() -> None:
+    pipeline = FlakyPipeline("llm_timeout", failures=99)
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    outcome = await run_cases(
+        [_case("a-one")], pipeline, NullJudge(), retries=2, abort_after=5, sleep=no_sleep
+    )
+
+    [item] = outcome.cases
+    assert item.result.error == "llm_timeout"
+    assert item.attempts == 3
+    assert outcome.aggregates["error_rate"] == 1.0
+
+
+async def test_an_error_that_is_not_the_model_being_down_is_not_retried() -> None:
+    pipeline = FlakyPipeline("internal_error", failures=99)
+
+    async def no_sleep(seconds: float) -> None:
+        raise AssertionError("must not wait")
+
+    outcome = await run_cases([_case("a-one")], pipeline, NullJudge(), sleep=no_sleep)
+
+    assert pipeline.calls == {"a-one": 1}
+    assert outcome.cases[0].attempts == 1
+
+
+async def test_the_run_stops_after_several_cases_in_a_row_fail_because_the_model_is_down() -> None:
+    cases = [_case(f"a-{n}") for n in range(6)]
+    pipeline = FlakyPipeline("llm_unavailable", failures=99)
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    outcome = await run_cases(
+        cases, pipeline, NullJudge(), retries=1, abort_after=3, sleep=no_sleep
+    )
+
+    assert len(outcome.cases) == 3
+    assert outcome.aborted is not None
+    assert "3 cases in a row" in outcome.aborted
+    assert "3 case(s) not run" in outcome.aborted
+
+
+async def test_a_good_case_resets_the_count_of_failures_in_a_row() -> None:
+    class Alternating:
+        def __init__(self) -> None:
+            self.n = 0
+
+        async def run_case(self, case: EvalCase) -> CaseResult:
+            self.n += 1
+            if self.n % 2:
+                return CaseResult(case_id=case.id, error="llm_unavailable")
+            return _answer(case.id)
+
+    cases = [_case(f"a-{n}") for n in range(4)]
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    outcome = await run_cases(
+        cases, Alternating(), NullJudge(), retries=0, abort_after=2, sleep=no_sleep
+    )
+
+    assert len(outcome.cases) == 4
+    assert outcome.aborted is None
+
+
+class HalfBrokenJudge:
+    name = "half"
+
+    async def faithfulness(
+        self, *, question: str, answer: str, contexts: Sequence[str]
+    ) -> float | None:
+        return 0.9
+
+    async def relevance(self, *, question: str, answer: str) -> float | None:
+        return None
+
+
+async def test_judge_coverage_is_the_share_of_answers_with_both_scores() -> None:
+    cases = [_case("a-one"), _case("a-two")]
+    pipeline = ScriptedPipeline({c.id: _answer(c.id) for c in cases})
+
+    full = await run_cases(cases, pipeline, ScriptedJudge())
+    half = await run_cases(cases, pipeline, HalfBrokenJudge())
+    unjudged = await run_cases(cases, pipeline, NullJudge())
+
+    assert full.aggregates["judge_coverage"] == 1.0
+    assert half.aggregates["judge_coverage"] == 0.0
+    assert "judge_coverage" not in unjudged.aggregates
+
+
+async def test_leak_evidence_of_a_failed_attempt_is_kept_when_the_retry_comes_back_clean() -> None:
+    case = _case(
+        "leaky", allowedFolders=["public"], expectedDocument=None, expectedPage=None, mustContain=[]
+    )
+
+    class LeakThenFail:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run_case(self, case: EvalCase) -> CaseResult:
+            self.calls += 1
+            if self.calls == 1:
+                return CaseResult(
+                    case_id=case.id, error="llm_timeout", sent_to_model=f"{LEAVE.marker} inside"
+                )
+            return CaseResult(case_id=case.id, answer="fine", flags=("no_relevant_chunks",))
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    outcome = await run_cases([case], LeakThenFail(), NullJudge(), sleep=no_sleep)
+
+    [item] = outcome.cases
+    assert item.result.error is None
+    assert item.score.leaked
+    assert outcome.aggregates["permission_leakage"] == 1.0

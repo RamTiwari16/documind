@@ -16,11 +16,13 @@ import os
 import secrets
 import sys
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from eval import dataset, judge, report, sweep, thresholds
-from eval.runner import ScoredCase, run_cases
+from eval.runner import RunOutcome, ScoredCase, run_cases
 
 REPORTS_DIR = Path(__file__).resolve().parent / "reports"
 DEFAULT_PACE_SECONDS = 3.0
@@ -64,9 +66,36 @@ def format_sweep(rows: Sequence[sweep.SweepRow]) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True, slots=True)
+class Assessment:
+    failures: list[str]
+    result: str  # "pass", "fail" or "partial" (only the hard gates were judged, and they held)
+
+    @property
+    def exit_code(self) -> int:
+        return 1 if self.failures else 0
+
+
+def assess(
+    outcome: RunOutcome, *, cases_in_dataset: int, limits: thresholds.Thresholds
+) -> Assessment:
+    """The verdict of a run. A run that stopped early or covered part of the dataset can never be a
+    plain pass: it is `partial` when the hard gates held, and `fail` when anything did not."""
+    complete = len(outcome.cases) == cases_in_dataset
+    failures = thresholds.verdict(
+        limits, outcome.aggregates, judged=outcome.judged, complete=complete
+    )
+    if outcome.aborted:
+        failures.insert(0, f"run aborted: {outcome.aborted}")
+    if failures:
+        return Assessment(failures, "fail")
+    return Assessment(failures, "pass" if complete else "partial")
+
+
 def _print_progress(index: int, total: int, item: ScoredCase) -> None:
     flags = "leak!" if item.score.leaked else ("error" if item.score.errored else "ok")
-    print(f"[{index}/{total}] {item.case.id}: {flags} ({item.result.seconds}s)", flush=True)
+    tries = f", {item.attempts} attempts" if item.attempts > 1 else ""
+    print(f"[{index}/{total}] {item.case.id}: {flags} ({item.result.seconds}s{tries})", flush=True)
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -95,7 +124,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     closers: list[Callable[[], Awaitable[None]]] = []
     llm = build_llm(settings, closers)
-    chat_config = replace(build_chat_config(settings))
+    chat_config = build_chat_config(settings)
     try:
         pipeline = await EvalPipeline.build(
             embedder=LocalE5Embedder(settings.embedding_model),
@@ -143,10 +172,7 @@ async def _run(args: argparse.Namespace) -> int:
         for close in closers:
             await close()
 
-    complete = len(chosen) == len(cases)
-    failures = thresholds.verdict(
-        limits, outcome.aggregates, judged=outcome.judged, complete=complete
-    )
+    verdict = assess(outcome, cases_in_dataset=len(cases), limits=limits)
     info = report.RunInfo(
         dataset_sha256=hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
         models={
@@ -160,15 +186,17 @@ async def _run(args: argparse.Namespace) -> int:
         chunk_target_tokens=CHUNK_TARGET_TOKENS,
         judge=judge_port.name,
         cases_in_dataset=len(cases),
-        cases_run=len(chosen),
+        cases_run=len(outcome.cases),
     )
-    data = report.build_report(info, outcome, limits, failures, sweep_rows)
+    data = report.build_report(
+        info, outcome, limits, verdict.failures, sweep_rows, result=verdict.result
+    )
     json_path, markdown_path = report.write_report(args.reports_dir, data)
     print(f"report: {json_path.name} and {markdown_path.name} in {args.reports_dir}")
-    for reason in failures:
+    for reason in verdict.failures:
         print(f"FAIL: {reason}")
-    print("PASS" if not failures else "FAIL")
-    return 1 if failures else 0
+    print(verdict.result.upper() + (" (hard gates only)" if verdict.result == "partial" else ""))
+    return verdict.exit_code
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -179,6 +207,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(_run(args))
     except (ConfigurationError, dataset.DatasetError, thresholds.ThresholdsError) as exc:
         print(f"cannot run: {exc}", file=sys.stderr)
+        return 2
+    except ValidationError as exc:  # Settings: name the fields, never a value
+        fields = ", ".join(str(error["loc"][0]) for error in exc.errors() if error["loc"])
+        print(f"cannot run: invalid settings ({fields})", file=sys.stderr)
         return 2
 
 

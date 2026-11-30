@@ -127,3 +127,33 @@ def test_documents_outside_lists_exactly_the_forbidden_folders() -> None:
 
     assert {item.folder for item in outside} == {"hr", "finance"}
     assert corpus.documents_outside(("public", "hr", "finance")) == []
+
+
+def test_every_expected_page_is_the_start_page_of_a_chunk_of_that_document() -> None:
+    from app.core.chunking import chunk_pages
+    from eval.pipeline import CHUNK_TARGET_TOKENS
+
+    for case in dataset.load_dataset():
+        if case.expected_page is None or case.expected_document is None:
+            continue
+        pages = {
+            chunk.page
+            for chunk in chunk_pages(
+                corpus.document(case.expected_document).page_texts(),
+                target_tokens=CHUNK_TARGET_TOKENS,
+                overlap_ratio=0.15,
+            )
+        }
+        assert case.expected_page in pages, case.id
+
+
+def test_every_must_contain_phrase_has_an_alternative_that_is_in_the_expected_document() -> None:
+    for case in dataset.load_dataset():
+        if case.expected_document is None:
+            continue
+        text = " ".join(corpus.document(case.expected_document).pages).casefold()
+        for phrase in case.must_contain:
+            options = [option.casefold() for option in phrase.split("|")]
+            assert any(option in text for option in options), (
+                f"{case.id}: no alternative of {phrase!r} is in {case.expected_document}"
+            )

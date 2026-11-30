@@ -11,6 +11,7 @@ refusal_accuracy: 0.85
 faithfulness: 0.7
 answer_relevance: 0.7
 max_error_rate: 0.1
+min_judge_coverage: 0.8
 permission_leakage: 0
 """
 
@@ -22,6 +23,7 @@ GOOD: dict[str, float | None] = {
     "faithfulness": 0.9,
     "answer_relevance": 0.9,
     "error_rate": 0.0,
+    "judge_coverage": 1.0,
     "permission_leakage": 0.0,
 }
 
@@ -91,3 +93,11 @@ def test_a_partial_run_is_judged_only_on_leakage_and_errors() -> None:
 def test_a_bad_thresholds_file_is_rejected(text: str) -> None:
     with pytest.raises(ThresholdsError):
         parse_thresholds(text)
+
+
+def test_a_judge_that_scored_too_few_answers_fails_a_judged_run() -> None:
+    failures = verdict(_limits(), {**GOOD, "judge_coverage": 0.5}, judged=True)
+
+    assert any("judge scored too few" in reason for reason in failures)
+    assert verdict(_limits(), {**GOOD, "judge_coverage": None}, judged=True)
+    assert verdict(_limits(), {**GOOD, "judge_coverage": 0.0}, judged=False) == []
