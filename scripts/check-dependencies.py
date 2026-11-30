@@ -8,7 +8,10 @@
 * when a row carries a version, it matches the manifest's (npm ranges are compared without `^` or `~`);
 * every package of `ai-service/uv.lock` has a row (the document lists the whole Python lock);
 * no banned library appears in any lock file or manifest: MediatR 13+, AutoMapper 15+, FluentAssertions 8+,
-  MassTransit 9+ (versioned bans), PyMuPDF, LangChain, LlamaIndex (never).
+  MassTransit 9+ (versioned bans), PyMuPDF, LangChain, LlamaIndex (never);
+* `ai-service/eval/requirements-deepeval.txt` (installed with `--require-hashes`, outside the lock; ADR-021)
+  pins every package with `==` and at least one sha256 hash, names no index, URL or editable install,
+  and holds no banned library.
 
 Standard library only. Exit code 0 = consistent, 1 = something is missing or banned.
 """
@@ -95,6 +98,36 @@ def npm_locked() -> list[str]:
     return [key.rsplit("node_modules/", 1)[-1] for key in data.get("packages", {}) if key]
 
 
+def deepeval_requirements(path: Path | None = None) -> tuple[list[str], list[tuple[str, str]]]:
+    """(problems with the hash-pinned file, [(name, version)]) of `eval/requirements-deepeval.txt`."""
+    path = path or ROOT / "ai-service" / "eval" / "requirements-deepeval.txt"
+    if not path.exists():
+        return ["the DeepEval requirements file is missing"], []
+    problems: list[str] = []
+    packages: list[tuple[str, str]] = []
+    hashes: dict[str, int] = {}
+    current = ""
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip().rstrip("\\").strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("--hash=sha256:"):
+            if re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", line) and current:
+                hashes[current] += 1
+            else:
+                problems.append(f"deepeval requirements: a malformed hash line after {current or '?'}")
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.!+_-]+)", line)
+        if match is None:
+            problems.append(f"deepeval requirements: {line[:60]!r} is not a pinned name==version")
+            continue
+        current = match.group(1)
+        packages.append((current, match.group(2)))
+        hashes[current] = 0
+    problems += [f"deepeval requirements: {name} has no hash" for name, count in hashes.items() if count == 0]
+    return problems, packages
+
+
 def banned(name: str, version: str) -> str | None:
     lowered = normalise(name)
     if any(lowered.startswith(normalise(item)) for item in NEVER):
@@ -151,11 +184,17 @@ def main() -> int:
     for name in npm_locked():
         if (reason := banned(name, "0")) is not None:
             problems.append(f"npm lock: {reason}")
+    file_problems, evaluation = deepeval_requirements()
+    problems += file_problems
+    for name, version in evaluation:
+        if (reason := banned(name, version)) is not None:
+            problems.append(f"deepeval requirements: {reason}")
 
     for problem in sorted(set(problems)):
         print(problem)
     print(
-        f"checked {len(nuget)} NuGet, {len(npm)} npm, {len(locked)} Python lock entries: "
+        f"checked {len(nuget)} NuGet, {len(npm)} npm, {len(locked)} Python lock entries and "
+        f"{len(evaluation)} hash-pinned DeepEval packages: "
         + ("OK" if not problems else f"{len(set(problems))} problem(s)")
     )
     return 1 if problems else 0

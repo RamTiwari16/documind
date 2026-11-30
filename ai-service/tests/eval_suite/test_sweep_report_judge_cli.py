@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -424,3 +425,78 @@ def test_invalid_settings_exit_with_code_2_and_name_the_field_not_the_value(
     assert "invalid settings" in err
     assert "short-but-secret" not in err
     assert "sentinel-key-value" not in err
+
+
+def _errored(case_id: str, category: str) -> ScoredCase:
+    case = _case(
+        case_id,
+        category=category,
+        expectedDocument=None,
+        mustContain=[],
+        mustRefuse=True,
+    )
+    result = CaseResult(case_id=case_id, error="llm_unavailable")
+    return ScoredCase(case, result, score_case(case, result))
+
+
+def test_an_errored_permission_or_injection_case_fails_the_run_however_small_the_error_rate() -> (
+    None
+):
+    many = [_scored(f"case-{i}") for i in range(40)]
+    for category in ("permission", "injection"):
+        outcome = RunOutcome(
+            (*many, _errored(f"{category}-one", category)),
+            {"permission_leakage": 0.0, "error_rate": 1 / 41},  # far below the 10% budget
+            judged=False,
+        )
+
+        verdict = run_eval.assess(outcome, cases_in_dataset=41, limits=_limits_all_zero())
+
+        assert verdict.exit_code == 1
+        assert any(f"{category}-one" in reason for reason in verdict.failures)
+
+
+def test_an_errored_normal_case_only_counts_against_the_error_rate() -> None:
+    outcome = RunOutcome(
+        (_scored("case-a"), _errored("normal-one", "normal")),
+        {"permission_leakage": 0.0, "error_rate": 0.5},
+        judged=False,
+    )
+
+    verdict = run_eval.assess(outcome, cases_in_dataset=2, limits=_limits_all_zero())
+
+    assert not any("normal-one" in reason for reason in verdict.failures)
+
+
+async def test_the_judge_keeps_the_type_name_of_a_failure_and_never_its_message() -> None:
+    class Broken:
+        async def a_measure(self, case: object, **_: object) -> float:
+            raise RuntimeError("the prompt text is in this message: PROMPT-SENTINEL")
+
+    judged = object.__new__(judge.DeepEvalJudge)
+    judged.failures = judge.Counter()
+
+    assert await judged._score(Broken(), object()) is None
+
+    assert dict(judged.failures) == {"RuntimeError": 1}
+    assert "PROMPT-SENTINEL" not in repr(judged.failures)
+
+
+def test_the_install_step_demands_hashes_and_uv_and_the_environment_are_pinned() -> None:
+    data = _workflow()
+    job = data["jobs"]["eval"]
+    installs = [
+        line.strip()
+        for step in job["steps"]
+        for line in step.get("run", "").splitlines()
+        if "pip install" in line
+    ]
+
+    assert installs, "the DeepEval install step is gone"
+    for line in installs:  # a plain `uv pip install deepeval` must fail this test
+        assert "--require-hashes" in line, line
+        assert "-r eval/requirements-deepeval.txt" in line, line
+        assert "--no-deps" in line, line
+    setup_uv = next(s for s in job["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@"))
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(setup_uv["with"]["version"]))
+    assert job["environment"] == "evaluation"  # secrets can be restricted to the main branch

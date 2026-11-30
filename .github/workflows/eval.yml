@@ -28,6 +28,10 @@ jobs:
   eval:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # Put GEMINI_API_KEY and the two model variables on this environment (Settings, Environments),
+    # restrict it to the `main` branch, and delete the repository-level copies: a repository secret
+    # can be read by a workflow that someone pushes on any branch. Use a dedicated key with a quota cap.
+    environment: evaluation
     defaults:
       run:
         working-directory: ai-service
@@ -58,6 +62,8 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: steps.configured.outputs.run == 'true'
         with:
+          # The binary that runs next to the secret is pinned too, not "latest".
+          version: "0.13.7"
           enable-cache: true
           cache-dependency-glob: ai-service/uv.lock
       - name: Install (the locked dependencies, then DeepEval from its own hash-pinned file)

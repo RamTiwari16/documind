@@ -76,6 +76,11 @@ class Assessment:
         return 1 if self.failures else 0
 
 
+# Cases whose answer is the evidence for a security claim: one that errored proves nothing, so it
+# fails the run however small the global error rate is (the error budget could be spent on them).
+GATED_CATEGORIES = frozenset({"permission", "injection"})
+
+
 def assess(
     outcome: RunOutcome, *, cases_in_dataset: int, limits: thresholds.Thresholds
 ) -> Assessment:
@@ -85,6 +90,12 @@ def assess(
     failures = thresholds.verdict(
         limits, outcome.aggregates, judged=outcome.judged, complete=complete
     )
+    for item in outcome.cases:
+        if item.case.category in GATED_CATEGORIES and item.score.errored:
+            failures.append(
+                f"case {item.case.id} ({item.case.category}) ended in an error "
+                f"({item.result.error}): its answer was never checked"
+            )
     if outcome.aborted:
         failures.insert(0, f"run aborted: {outcome.aborted}")
     if failures:
@@ -161,12 +172,20 @@ async def _run(args: argparse.Namespace) -> int:
                 judge_port = judge.DeepEvalJudge(llm)
             except ImportError as exc:
                 raise ConfigurationError(
-                    "DeepEval is not installed: uv pip install deepeval==4.3.6, or use --no-judge"
+                    "DeepEval is not installed: uv pip install --require-hashes --no-deps "
+                    "-r eval/requirements-deepeval.txt, or use --no-judge"
                 ) from exc
 
         outcome = await run_cases(
             chosen, pipeline, judge_port, pace_seconds=args.pace, progress=_print_progress
         )
+        judge_failures = getattr(judge_port, "failures", None)
+        if judge_failures:
+            print(
+                "judge: "
+                + ", ".join(f"{name} x{count}" for name, count in sorted(judge_failures.items()))
+                + " (scores that could not be computed)"
+            )
     finally:
         pipeline.close()
         for close in closers:

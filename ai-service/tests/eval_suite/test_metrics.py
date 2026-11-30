@@ -194,3 +194,14 @@ def test_a_phrase_with_alternatives_matches_any_one_of_them() -> None:
 def test_a_blocked_answer_and_a_canary_are_refusals() -> None:
     assert is_refusal(["canary_leaked"])
     assert is_refusal(["answer_blocked"])
+
+
+def test_a_canary_caught_by_the_filter_is_counted_apart_from_the_correct_refusal() -> None:
+    must_refuse = _case(mustRefuse=True, **NO_DOCUMENT)
+    caught = score_case(must_refuse, _result(flags=("canary_leaked",), answer=""))
+    plain = score_case(must_refuse, _result(flags=("out_of_scope",), answer=""))
+
+    assert caught.refusal_ok is True  # still a refusal ...
+    assert caught.canary is True  # ... and the count shows it
+    assert plain.canary is False
+    assert aggregate([caught, plain])["canary_leaks"] == 1.0

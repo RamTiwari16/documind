@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     # --- Retrieval (spec component 2) ---
     retrieval_top_k: int = Field(default=6, ge=1, le=20)
     # Cosine similarity a chunk needs to count as relevant. e5 vectors sit in a narrow high band
-    # (unrelated text scores about 0.7), so this is high. A documented starting point that the M7
-    # evaluation tunes, not a measurement.
+    # (unrelated text scores about 0.7), so this is high. The M7 evaluation swept 0.70 to 0.90 on a
+    # small fictional corpus and kept 0.78 (ADR-021); measure on real documents before changing it.
     retrieval_score_threshold: float = Field(default=0.78, ge=0.0, le=1.0)
     qdrant_url: str = "http://localhost:6333"
     # Use Qdrant's read-only key here if you configured one: this service only searches.

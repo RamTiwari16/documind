@@ -7,7 +7,10 @@ One case failing never stops the run: a pipeline exception becomes an error code
 A model that is down is different from a case that is wrong. When a turn ends because the model
 timed out or was unavailable, the runner waits out the service's circuit breaker (it stays open for
 60 s by default and answers every call at once while it is) and runs the case again, up to
-`retries` more times; the error is kept only if every attempt failed. When `abort_after` cases in a
+`retries` more times; the error is kept only if every attempt failed. A judge score that comes back
+empty (the same outage, or the free tier's rate limit, hit the judge's calls) is asked for again,
+after the same wait, up to `judge_retries` times; what is still empty counts against the judge
+coverage limit. When `abort_after` cases in a
 row fail that way the run stops: the rest of the dataset would only fail the same way, and the
 outcome says so (`aborted`), which makes the run fail.
 """
@@ -27,6 +30,7 @@ MODEL_DOWN_CODES: Final = frozenset({"llm_timeout", "llm_unavailable"})
 DEFAULT_RETRIES: Final = 2
 DEFAULT_RETRY_WAIT_SECONDS: Final = 65.0  # longer than the breaker's 60 s default cooldown
 DEFAULT_ABORT_AFTER: Final = 3
+DEFAULT_JUDGE_RETRIES: Final = 1
 
 
 class CasePipeline(Protocol):
@@ -68,6 +72,33 @@ async def _run_once(pipeline: CasePipeline, case: EvalCase) -> CaseResult:
         return CaseResult(case_id=case.id, error=f"pipeline_error:{type(exc).__name__}")
 
 
+async def _judge_answer(
+    judge: Judge,
+    case: EvalCase,
+    result: CaseResult,
+    *,
+    retries: int,
+    wait_seconds: float,
+    sleep: Callable[[float], Awaitable[None]],
+) -> tuple[float | None, float | None]:
+    """Both judge scores; an empty one is asked for again after `wait_seconds`, `retries` times."""
+    contexts = [chunk.text for chunk in result.retrieved]
+    faithfulness: float | None = None
+    relevance: float | None = None
+    for attempt in range(retries + 1):
+        if attempt:
+            await sleep(wait_seconds)
+        if faithfulness is None:
+            faithfulness = await judge.faithfulness(
+                question=case.question, answer=result.answer, contexts=contexts
+            )
+        if relevance is None:
+            relevance = await judge.relevance(question=case.question, answer=result.answer)
+        if faithfulness is not None and relevance is not None:
+            break
+    return faithfulness, relevance
+
+
 async def run_cases(
     cases: Sequence[EvalCase],
     pipeline: CasePipeline,
@@ -77,6 +108,7 @@ async def run_cases(
     retries: int = DEFAULT_RETRIES,
     retry_wait_seconds: float = DEFAULT_RETRY_WAIT_SECONDS,
     abort_after: int = DEFAULT_ABORT_AFTER,
+    judge_retries: int = DEFAULT_JUDGE_RETRIES,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     progress: Progress | None = None,
 ) -> RunOutcome:
@@ -101,11 +133,14 @@ async def run_cases(
             )
         if judged and _answered_from_text(score, result):
             answerable += 1
-            contexts = [chunk.text for chunk in result.retrieved]
-            faithfulness = await judge.faithfulness(
-                question=case.question, answer=result.answer, contexts=contexts
+            faithfulness, relevance = await _judge_answer(
+                judge,
+                case,
+                result,
+                retries=judge_retries,
+                wait_seconds=retry_wait_seconds,
+                sleep=sleep,
             )
-            relevance = await judge.relevance(question=case.question, answer=result.answer)
             score = replace(score, faithfulness=faithfulness, answer_relevance=relevance)
             if faithfulness is not None and relevance is not None:
                 fully_judged += 1

@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -114,6 +115,7 @@ class DeepEvalJudge:
     def __init__(self, llm: LlmClient) -> None:
         self._model = make_deepeval_model(llm)
         self.model_name: str = llm.model_for("answer")
+        self.failures: Counter[str] = Counter()  # exception type names of scores that failed
 
     async def faithfulness(
         self, *, question: str, answer: str, contexts: Sequence[str]
@@ -133,10 +135,12 @@ class DeepEvalJudge:
         case = LLMTestCase(input=question, actual_output=answer)
         return await self._score(metric, case)
 
-    @staticmethod
-    async def _score(metric: Any, case: Any) -> float | None:
+    async def _score(self, metric: Any, case: Any) -> float | None:
         try:
             score = await metric.a_measure(case, _show_indicator=False)
-        except Exception:
-            return None  # a judge that fails scores nothing: the run never counts it as a pass
+        except Exception as exc:
+            # A judge that fails scores nothing: the run never counts it as a pass. Only the type
+            # name is kept (a message could hold the prompt or the model's text).
+            self.failures[type(exc).__name__] += 1
+            return None
         return float(score) if score is not None else None
