@@ -500,3 +500,26 @@ def test_the_install_step_demands_hashes_and_uv_and_the_environment_are_pinned()
     setup_uv = next(s for s in job["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@"))
     assert re.fullmatch(r"\d+\.\d+\.\d+", str(setup_uv["with"]["version"]))
     assert job["environment"] == "evaluation"  # secrets can be restricted to the main branch
+
+
+def test_the_markdown_lists_the_flags_of_each_case() -> None:
+    case = _case("flagged-case")
+    result = CaseResult(
+        case_id=case.id, answer="I could not find this.", flags=("model_said_not_found", "x_flag")
+    )
+    outcome = RunOutcome(
+        (ScoredCase(case, result, score_case(case, result)),),
+        {"retrieval_hit_rate": None, "error_rate": 0.0},
+        judged=False,
+    )
+
+    text = report.render_markdown(report.build_report(_info(), outcome, _limits(), [], None))
+
+    assert "| Error | Flags |" in text
+    assert "model_said_not_found, x_flag" in text
+
+
+def test_the_judge_failure_line_names_exception_types_and_counts_only() -> None:
+    line = run_eval.format_judge_failures({"TimeoutError": 3, "ValidationError": 1})
+
+    assert line == "judge: TimeoutError x3, ValidationError x1 (scores that could not be computed)"

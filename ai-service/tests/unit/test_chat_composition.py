@@ -108,7 +108,14 @@ class StubQdrant:
 
     instances: ClassVar[list["StubQdrant"]] = []
 
-    def __init__(self, *, url: str, api_key: str | None, trust_env: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        url: str,
+        api_key: str | None,
+        trust_env: bool = True,
+        check_compatibility: bool = True,
+    ) -> None:
         self.url = url
         self.api_key = api_key
         self.trust_env = trust_env

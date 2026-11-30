@@ -1,9 +1,10 @@
 """`uv run python -m eval.run_eval`: the real evaluation (real embedder, real Gemini).
 
 Needs `ai-service/.env` (or the environment) with GEMINI_API_KEY, LLM_MODEL_MAIN and
-LLM_MODEL_SMALL, the `embeddings` extra (`uv sync --extra embeddings`), and for the judge DeepEval
-(`uv pip install deepeval==4.3.6`, see ADR-021). Exit code 0 = every threshold met and no leakage,
-1 = a threshold missed or a leak, 2 = the run could not start (configuration).
+LLM_MODEL_SMALL, the `embeddings` extra (`uv sync --frozen --extra embeddings`), and for the judge
+DeepEval (`uv pip install --require-hashes --no-deps -r eval/requirements-deepeval.txt`, see
+ADR-021). Exit code 0 = every threshold met and no leakage, 1 = a threshold missed or a leak,
+2 = the run could not start (configuration).
 
 Never prints a key. The report goes to `eval/reports/`.
 """
@@ -15,7 +16,7 @@ import logging
 import os
 import secrets
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,12 @@ def select_cases(
 ) -> list[dataset.EvalCase]:
     chosen = [case for case in cases if category is None or case.category == category]
     return chosen[:limit] if limit is not None else chosen
+
+
+def format_judge_failures(failures: Mapping[str, int]) -> str:
+    """One console line: the exception type names of judge scores that failed, never a message."""
+    listed = ", ".join(f"{name} x{count}" for name, count in sorted(failures.items()))
+    return f"judge: {listed} (scores that could not be computed)"
 
 
 def format_sweep(rows: Sequence[sweep.SweepRow]) -> str:
@@ -181,11 +188,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         judge_failures = getattr(judge_port, "failures", None)
         if judge_failures:
-            print(
-                "judge: "
-                + ", ".join(f"{name} x{count}" for name, count in sorted(judge_failures.items()))
-                + " (scores that could not be computed)"
-            )
+            print(format_judge_failures(judge_failures))
     finally:
         pipeline.close()
         for close in closers:

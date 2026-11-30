@@ -124,3 +124,18 @@ def test_a_requirements_file_with_a_package_without_a_hash_or_a_banned_name_is_c
     assert any("not a pinned name==version" in problem for problem in problems)
     assert deps.banned("pymupdf", "1.0") is not None
     assert [name for name, _ in packages] == ["good", "bare", "pymupdf"]
+
+
+def test_main_fails_when_the_deepeval_file_has_a_banned_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "requirements.txt"
+    file.write_text(
+        os.linesep.join(["langchain==0.3.0 \\", "    --hash=sha256:" + "c" * 64]) + os.linesep,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(deps, "DEEPEVAL_FILE", file)
+
+    assert deps.main() == 1
+
+    assert "deepeval requirements: langchain is banned" in capsys.readouterr().out
