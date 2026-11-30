@@ -38,6 +38,9 @@ __pycache__/
 coverage.xml
 htmlcov/
 ai-service/eval/reports/*
+ai-service/.deepeval/
+# ASP.NET data-protection key ring (plain XML), if DataProtection:KeysPath points inside the checkout (ADR-022)
+key-*.xml
 !ai-service/eval/reports/.gitkeep
 
 # Node / Angular

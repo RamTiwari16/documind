@@ -62,6 +62,7 @@ public static class ApiComposition
         services.AddExceptionHandler<ClientAbortedExceptionHandler>();
         services.AddExceptionHandler<ConflictExceptionHandler>();
 
+        services.AddKeyRingPersistence(configuration);
         services.AddBearerAuthentication();
         services.AddToolContextAuthentication();
         services.AddAuthorizationPolicies();

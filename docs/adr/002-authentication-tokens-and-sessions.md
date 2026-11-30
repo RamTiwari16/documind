@@ -161,11 +161,11 @@ if an Admin demotes a user, that user would keep their old role for up to 15 min
 
    **Accepted trade-off and break-glass.** The lock-out is per account, so anyone who knows an email can keep password sign-in
    locked for it with five requests per fifteen minutes (the per-address login limit does NOT prevent this: it allows ten per
-   minute). Existing sessions are unaffected, and an Admin unlock / password reset is planned with the M4 admin pages
-   (`PROGRESS.md`). *Break-glass until then:* an operator clears a lock with one statement,
+   minute). Existing sessions are unaffected, and an Admin unlock / password reset was planned with the M4 admin pages and is still not built
+   (`PROGRESS.md`, threat model R1). *Break-glass until then:* an operator clears a lock with one statement,
    `UPDATE AspNetUsers SET LockoutEnd = NULL, AccessFailedCount = 0 WHERE NormalizedEmail = '<EMAIL IN UPPER CASE>'`.
    The table has a filtered unique index, so run it with `SET QUOTED_IDENTIFIER ON` (`sqlcmd -I`); without it SQL Server
-   refuses the update.
+   refuses the update. This unlocks only: there is no break-glass for a stolen password, because nothing can change one.
 6. **Cookie endpoints** (`refresh`, `logout`) refuse a browser request whose `Origin` is neither the API's own origin nor
    in `Cors:AllowedOrigins`, as a second layer next to SameSite=Strict.
 7. Login and refresh are rate limited per client address (429 + `Retry-After`), in addition to the per-account lock-out.

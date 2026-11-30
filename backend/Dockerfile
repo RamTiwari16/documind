@@ -18,7 +18,8 @@ WORKDIR /app
 COPY --from=build /app/publish .
 
 # Shared upload volume (spec 4.5): create it owned by the non-root user so a fresh named volume is writable.
-RUN mkdir -p /data/files && chown $APP_UID /data/files
+# /data/keys is the data-protection key ring (ADR-022): compose mounts a named volume over it; owner-only because the keys are plain XML.
+RUN mkdir -p /data/files /data/keys && chown $APP_UID /data/files /data/keys && chmod 700 /data/keys
 
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080

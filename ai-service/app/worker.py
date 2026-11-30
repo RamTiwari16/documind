@@ -25,7 +25,7 @@ from app.adapters.messaging.base import EventPublisher
 from app.adapters.messaging.consumer import settle
 from app.adapters.messaging.publisher import AioPikaPublisher
 from app.adapters.messaging.topology import declare_topology
-from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
+from app.adapters.vectorstore.qdrant_store import QdrantVectorStore, create_qdrant_client
 from app.config import WorkerSettings
 from app.core.topology import INGESTION_QUEUE, MAX_DELIVERY_ATTEMPTS
 from app.logging_config import configure_logging
@@ -101,9 +101,9 @@ async def run(
     # Loads the model now: a missing library or model fails start-up, not the first message.
     await asyncio.to_thread(lambda: embedder.dimension)
 
-    qdrant = AsyncQdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
+    qdrant = create_qdrant_client(
+        settings.qdrant_url,
+        settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
     )
     connection = await connect(
         host=settings.rabbitmq_host,

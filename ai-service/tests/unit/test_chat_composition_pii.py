@@ -42,7 +42,14 @@ class StubDetector:
 class StubQdrant:
     instances: ClassVar[list["StubQdrant"]] = []
 
-    def __init__(self, *, url: str, api_key: str | None) -> None:
+    def __init__(
+        self,
+        *,
+        url: str,
+        api_key: str | None,
+        trust_env: bool = True,
+        check_compatibility: bool = True,
+    ) -> None:
         self.closed = False
         StubQdrant.instances.append(self)
 
@@ -61,7 +68,7 @@ class RecordingOrchestrator:
 def stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
     StubDetector.instances = []
     StubQdrant.instances = []
-    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+    monkeypatch.setattr("app.adapters.vectorstore.qdrant_store.AsyncQdrantClient", StubQdrant)
     monkeypatch.setattr("app.chat_composition.PresidioDetector", StubDetector)
     monkeypatch.setattr("app.chat_composition.ChatOrchestrator", RecordingOrchestrator)
 

@@ -78,6 +78,7 @@ public static class DependencyInjection
         AddTools(services, configuration);
 
         services.AddScoped<DemoDataSeeder>();
+        services.AddSingleton<DatabaseReadiness>();
         services.AddSingleton<DatabaseInitializer>();
         services.AddHostedService<DatabaseInitializerHostedService>();
 

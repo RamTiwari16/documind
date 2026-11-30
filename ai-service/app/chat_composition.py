@@ -10,8 +10,6 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from qdrant_client import AsyncQdrantClient
-
 from app.adapters.embeddings.base import EmbeddingModel
 from app.adapters.embeddings.fake import FakeEmbedder
 from app.adapters.embeddings.local_e5 import LocalE5Embedder
@@ -22,7 +20,7 @@ from app.adapters.llm.resilient import ResilientLlmClient
 from app.adapters.pii.presidio_detector import PresidioDetector
 from app.adapters.tools.base import ToolExecutor
 from app.adapters.tools.http_executor import HttpToolExecutor
-from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
+from app.adapters.vectorstore.qdrant_store import QdrantVectorStore, create_qdrant_client
 from app.config import STREAM_IDLE_LIMIT_SECONDS, Settings
 from app.core.context_budget import BudgetLimits
 from app.logging_config import configure_logging
@@ -181,9 +179,9 @@ async def build_chat_runtime(settings: Settings) -> ChatRuntime:
     closers: list[Callable[[], Awaitable[None]]] = []
     embedder = build_embedder(settings)
 
-    qdrant = AsyncQdrantClient(
-        url=settings.qdrant_url,
-        api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
+    qdrant = create_qdrant_client(
+        settings.qdrant_url,
+        settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
     )
     closers.append(qdrant.close)
     orchestrator = ChatOrchestrator(
