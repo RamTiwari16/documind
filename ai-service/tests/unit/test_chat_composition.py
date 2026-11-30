@@ -108,9 +108,10 @@ class StubQdrant:
 
     instances: ClassVar[list["StubQdrant"]] = []
 
-    def __init__(self, *, url: str, api_key: str | None) -> None:
+    def __init__(self, *, url: str, api_key: str | None, trust_env: bool = True) -> None:
         self.url = url
         self.api_key = api_key
+        self.trust_env = trust_env
         self.closed = False
         StubQdrant.instances.append(self)
 
@@ -122,7 +123,7 @@ async def test_the_runtime_is_built_without_a_model_download_and_closes_what_it_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     StubQdrant.instances = []
-    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+    monkeypatch.setattr("app.adapters.vectorstore.qdrant_store.AsyncQdrantClient", StubQdrant)
 
     runtime = await build_chat_runtime(
         make_settings(
@@ -136,6 +137,7 @@ async def test_the_runtime_is_built_without_a_model_download_and_closes_what_it_
     assert isinstance(runtime, ChatRuntime)
     [qdrant] = StubQdrant.instances
     assert (qdrant.url, qdrant.api_key) == ("http://qdrant.test:6333", "read-only-key")
+    assert qdrant.trust_env is False  # the key never goes through a proxy from the environment
     assert len(runtime.closers) == 2  # Qdrant and Ollama
     await runtime.aclose()
     assert qdrant.closed is True
@@ -219,7 +221,7 @@ async def test_the_runtime_starts_the_warm_up_in_the_background_and_cancels_it_o
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     StubQdrant.instances = []
-    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+    monkeypatch.setattr("app.adapters.vectorstore.qdrant_store.AsyncQdrantClient", StubQdrant)
 
     runtime = await build_chat_runtime(make_settings(embedding_backend="fake"))
 
@@ -233,7 +235,7 @@ async def test_settings_that_can_stay_silent_longer_than_the_api_waits_are_warne
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     StubQdrant.instances = []
-    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+    monkeypatch.setattr("app.adapters.vectorstore.qdrant_store.AsyncQdrantClient", StubQdrant)
 
     runtime = await build_chat_runtime(
         make_settings(embedding_backend="fake", ollama_model="llama")
@@ -247,7 +249,7 @@ async def test_the_default_gemini_settings_do_not_trigger_that_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     StubQdrant.instances = []
-    monkeypatch.setattr("app.chat_composition.AsyncQdrantClient", StubQdrant)
+    monkeypatch.setattr("app.adapters.vectorstore.qdrant_store.AsyncQdrantClient", StubQdrant)
 
     runtime = await build_chat_runtime(
         make_settings(

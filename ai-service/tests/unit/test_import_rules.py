@@ -170,10 +170,11 @@ def test_jinja_is_imported_by_the_prompt_builder_only() -> None:
     assert _files_importing("jinja2") == {"core/prompt_builder.py"}
 
 
-def test_qdrant_is_imported_by_the_store_and_the_two_composition_roots_only() -> None:
+def test_qdrant_is_imported_by_the_store_and_the_worker_only() -> None:
+    # The worker names the client's type; both composition roots build it through
+    # `create_qdrant_client` in the store module, so the proxy rule lives in one place.
     assert _files_importing("qdrant_client") == {
         "adapters/vectorstore/qdrant_store.py",
-        "chat_composition.py",
         "worker.py",
     }
 
