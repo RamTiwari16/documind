@@ -71,6 +71,7 @@ public class AuditRetentionTests(AuditRetentionApiFactory factory) : IClassFixtu
     private static AuditRetentionJob Job(IServiceProvider services, int days, bool backgroundJobs = true) => new(
         services.GetRequiredService<IServiceScopeFactory>(),
         Options.Create(new AuditOptions { RetentionDays = days, BackgroundJobs = backgroundJobs, PurgeInterval = TimeSpan.FromMinutes(5) }),
+        services.GetRequiredService<DocuMind.Infrastructure.Persistence.DatabaseReadiness>(),
         NullLogger<AuditRetentionJob>.Instance);
 
     [SqlServerTheory]

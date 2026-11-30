@@ -1,4 +1,5 @@
 using DocuMind.Application.Documents;
+using DocuMind.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -11,12 +12,19 @@ namespace DocuMind.Infrastructure.Documents;
 /// (the broker is down, the database blips) is logged and the next tick tries again: the messages are in the database.
 /// </summary>
 public sealed partial class OutboxDispatcherJob(
-    IServiceScopeFactory scopes, IOptions<DocumentOptions> options, ILogger<OutboxDispatcherJob> logger) : BackgroundService
+    IServiceScopeFactory scopes, IOptions<DocumentOptions> options, DatabaseReadiness readiness, ILogger<OutboxDispatcherJob> logger)
+    : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var settings = options.Value;
         if (!settings.BackgroundJobs)
+        {
+            return;
+        }
+
+        // Not before the start-up migrations are done: the outbox table may not exist yet.
+        if (!await readiness.WaitUntilReadyAsync(stoppingToken))
         {
             return;
         }
@@ -73,11 +81,17 @@ public sealed partial class OutboxDispatcherJob(
 
 /// <summary>Fails the documents that nobody is going to answer for (see <see cref="StuckDocumentSweeper"/>), once a minute.</summary>
 public sealed partial class StuckDocumentSweeperJob(
-    IServiceScopeFactory scopes, IOptions<DocumentOptions> options, ILogger<StuckDocumentSweeperJob> logger) : BackgroundService
+    IServiceScopeFactory scopes, IOptions<DocumentOptions> options, DatabaseReadiness readiness, ILogger<StuckDocumentSweeperJob> logger)
+    : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.BackgroundJobs)
+        {
+            return;
+        }
+
+        if (!await readiness.WaitUntilReadyAsync(stoppingToken))
         {
             return;
         }

@@ -54,6 +54,7 @@ class OllamaClient:
             timeout=httpx.Timeout(
                 timeout_seconds, connect=CONNECT_TIMEOUT_SECONDS
             ),  # the read timeout is the gap between two lines, not the whole answer
+            trust_env=False,  # a local container: never via a proxy from the environment (R30)
         )
 
     def model_for(self, task: LlmTask) -> str:

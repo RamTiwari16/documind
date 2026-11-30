@@ -369,3 +369,14 @@ async def test_a_transport_error_is_logged_without_the_token_or_the_key(
     text = " ".join(f"{record.getMessage()} {record.exc_text or ''}" for record in caplog.records)
     assert CONTEXT_TOKEN not in text
     assert API_KEY not in text
+
+
+def test_the_executors_own_client_ignores_proxy_variables_so_the_key_never_goes_through_a_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+
+    executor = HttpToolExecutor(base_url=BASE, internal_api_key=API_KEY)
+
+    assert executor._client.trust_env is False

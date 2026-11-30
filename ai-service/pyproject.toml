@@ -41,6 +41,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=7.1.0",
+    "pyyaml>=6.0.3",
     "reportlab>=5.1.0",
     "respx>=0.23.1",
     "ruff>=0.17.3",
@@ -61,13 +62,23 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S", "C4", "PT", "RUF",
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["app"]
+files = ["app", "eval"]
 
 # Presidio is treated as untyped (its type information is not relied on), and the detector subclasses
 # two of its classes, which strict mode forbids for a base of unknown type.
 [[tool.mypy.overrides]]
 module = ["presidio_analyzer", "presidio_analyzer.*"]
 ignore_missing_imports = true
+
+# Evaluation-only libraries without type information (the eval suite, ADR-021).
+[[tool.mypy.overrides]]
+module = ["yaml", "reportlab", "reportlab.*", "deepeval", "deepeval.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["eval.judge"]
+disallow_subclassing_any = false
+disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
 module = ["app.adapters.pii.presidio_detector"]
@@ -78,7 +89,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra --strict-markers -m 'not integration'"
+# `-p no:deepeval`: when DeepEval is installed (the eval suite, ADR-021) its pytest plugin loads and copies the
+# `.env` file (with the Gemini key) into the process environment, which makes the settings tests fail.
+addopts = "-ra --strict-markers -p no:deepeval -m 'not integration'"
 filterwarnings = [
     # qdrant-client's local (in-memory) mode used by the unit tests ignores payload indexes and says so.
     "ignore:Payload indexes have no effect in the local Qdrant:UserWarning",

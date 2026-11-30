@@ -160,6 +160,12 @@ def main(path: str) -> int:
     check("only the api can write the uploads", not files_mount("api").get("read_only") and bool(files_mount("api") or any(
         str(v).endswith(":/data/files") for v in services["api"].get("volumes", []))))
 
+    # The data-protection key ring is a secret-ish asset (ADR-022): persisted for the api on a named volume, and no other service sees it.
+    check("the api keeps its data-protection key ring on its own named volume",
+          volume_sources("api", "/data/keys") == {"api-keys"}
+          and str(environment(services["api"]).get("DataProtection__KeysPath", "")) == "/data/keys"
+          and not any(source == "api-keys" for name in services if name != "api" for source, _ in mounts(name)))
+
     # Secrets must stay out of places they do not belong.
     for name in ("api", "frontend"):
         env = environment(services[name])

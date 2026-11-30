@@ -148,6 +148,8 @@ services:
       Database__MigrateOnStartup: "true"
       # Uploads land on the shared volume the worker reads (read-only there). The broker carries the outbox and the status events.
       Storage__RootPath: /data/files
+      # The ASP.NET data-protection key ring lives on a named volume, so it survives the container being recreated (ADR-022).
+      DataProtection__KeysPath: /data/keys
       RabbitMq__Enabled: "true"
       RabbitMq__HostName: rabbitmq
       RabbitMq__UserName: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in .env}
@@ -165,6 +167,7 @@ services:
       - "127.0.0.1:5080:8080"
     volumes:
       - files-data:/data/files
+      - api-keys:/data/keys
     networks: [edge, data, messaging, ai]
     depends_on:
       sqlserver-init:
@@ -193,8 +196,9 @@ services:
       # The worker downloads the embedding model into the (here read-only) volume: this service must only load it, never fetch.
       HF_HUB_OFFLINE: "1"
     volumes:
-      # Read-only: the worker downloads the embedding model into this volume, and a compromised worker must not be able to
-      # replace the model the ai-service (which holds the Gemini key) loads. M3 runs the ai-service with the model cached.
+      # Read-only: this service only loads the model, it never writes it. NOTE (M7 review): this does NOT stop a compromised
+      # worker, which mounts the same volume read-write below, from replacing the model this service loads (open risk, owner decision pending,
+      # docs/threat-model.md R4). M3 runs the ai-service with the model cached.
       - type: volume
         source: models
         target: /models
@@ -272,4 +276,5 @@ volumes:
   qdrant-data:
   ollama-data:
   files-data:
+  api-keys:
   models:

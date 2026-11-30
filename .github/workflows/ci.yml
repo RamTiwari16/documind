@@ -66,7 +66,14 @@ jobs:
           uvx pip-audit==2.10.1 -r requirements.audit.txt --no-deps --disable-pip
       - run: uv run ruff check
       - run: uv run ruff format --check
-      - run: uv run mypy app
+      - run: uv run mypy app eval
+      - name: Known-vulnerable packages of the evaluation set (DeepEval, outside uv.lock; ADR-021)
+        run: uvx pip-audit==2.10.1 -r eval/requirements-deepeval.txt --no-deps --disable-pip --require-hashes
+      - name: Release checks (documents link to files that exist; dependency list matches the manifests)
+        working-directory: .
+        run: |
+          python scripts/check-docs.py
+          python scripts/check-dependencies.py
       - run: uv run pytest --cov
 
   # ADR-007 on one real broker and one real Qdrant: the Python worker's integration tests first (they declare the queues with
@@ -358,4 +365,4 @@ jobs:
         if: always()
         run: docker compose down -v
 
-  # Spec 8: e2e (Playwright) runs in the `docker` job above; the nightly LLM evaluation job joins in M7.
+  # Spec 8: e2e (Playwright) runs in the `docker` job above; the nightly LLM evaluation is its own workflow, eval.yml (M7).
