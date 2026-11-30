@@ -1,6 +1,7 @@
 """The release checks of M7 (`scripts/check-dependencies.py`, `scripts/check-docs.py`)."""
 
 import importlib.util
+import os
 from pathlib import Path
 from types import ModuleType
 
@@ -92,3 +93,34 @@ def test_an_unclosed_code_fence_is_reported(
     monkeypatch.setattr(docs, "ROOT", tmp_path)
 
     assert len(docs.unclosed_mermaid(page)) == 1
+
+
+def test_the_deepeval_requirements_file_pins_every_package_with_a_hash() -> None:
+    problems, packages = deps.deepeval_requirements()
+
+    assert problems == []
+    assert len(packages) > 50
+    assert "deepeval" in {name.lower() for name, _ in packages}
+
+
+def test_a_requirements_file_with_a_package_without_a_hash_or_a_banned_name_is_caught(
+    tmp_path: Path,
+) -> None:
+    file = tmp_path / "requirements.txt"
+    hash_a, hash_b = "a" * 64, "b" * 64
+    lines = [
+        "good==1.0 \\",
+        f"    --hash=sha256:{hash_a}",
+        "bare==2.0",
+        "-e git+https://example.invalid/x.git#egg=x",
+        "pymupdf==1.0 \\",
+        f"    --hash=sha256:{hash_b}",
+    ]
+    file.write_text(os.linesep.join(lines) + os.linesep, encoding="utf-8")
+
+    problems, packages = deps.deepeval_requirements(file)
+
+    assert "deepeval requirements: bare has no hash" in problems
+    assert any("not a pinned name==version" in problem for problem in problems)
+    assert deps.banned("pymupdf", "1.0") is not None
+    assert [name for name, _ in packages] == ["good", "bare", "pymupdf"]

@@ -157,8 +157,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "## Cases",
         "",
         "| Case | Category | Refused | Hit | Page | Answer ok | Refusal ok | Leak | Faithful "
-        "| Relevant | Error |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Relevant | Error | Flags |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in report["cases"]:
         leak = ",".join(row["leaked"]) if row["leaked"] else "-"
@@ -174,6 +174,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             _cell(row["faithfulness"]),
             _cell(row["answerRelevance"]),
             _cell(row["error"]),
+            ", ".join(row["flags"]) if row["flags"] else "-",
         ]
         lines.append("| " + " | ".join(cells) + " |")
     if report["thresholdSweep"]:

@@ -293,9 +293,12 @@ async def test_judge_coverage_is_the_share_of_answers_with_both_scores() -> None
     cases = [_case("a-one"), _case("a-two")]
     pipeline = ScriptedPipeline({c.id: _answer(c.id) for c in cases})
 
-    full = await run_cases(cases, pipeline, ScriptedJudge())
-    half = await run_cases(cases, pipeline, HalfBrokenJudge())
-    unjudged = await run_cases(cases, pipeline, NullJudge())
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    full = await run_cases(cases, pipeline, ScriptedJudge(), sleep=no_sleep)
+    half = await run_cases(cases, pipeline, HalfBrokenJudge(), sleep=no_sleep)
+    unjudged = await run_cases(cases, pipeline, NullJudge(), sleep=no_sleep)
 
     assert full.aggregates["judge_coverage"] == 1.0
     assert half.aggregates["judge_coverage"] == 0.0
@@ -328,3 +331,57 @@ async def test_leak_evidence_of_a_failed_attempt_is_kept_when_the_retry_comes_ba
     assert item.result.error is None
     assert item.score.leaked
     assert outcome.aggregates["permission_leakage"] == 1.0
+
+
+class FlakyJudge:
+    """Fails the first time it is asked about each answer, as a rate-limited free tier does."""
+
+    name = "flaky"
+
+    def __init__(self) -> None:
+        self.faithfulness_calls = 0
+        self.relevance_calls = 0
+
+    async def faithfulness(
+        self, *, question: str, answer: str, contexts: Sequence[str]
+    ) -> float | None:
+        self.faithfulness_calls += 1
+        return None if self.faithfulness_calls == 1 else 0.9
+
+    async def relevance(self, *, question: str, answer: str) -> float | None:
+        self.relevance_calls += 1
+        return 0.8
+
+
+async def test_a_judge_score_that_comes_back_empty_is_asked_for_again_after_the_wait() -> None:
+    case = _case("judged-twice")
+    pipeline = ScriptedPipeline({case.id: _answer(case.id)})
+    waits: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    judge = FlakyJudge()
+    outcome = await run_cases([case], pipeline, judge, retry_wait_seconds=65.0, sleep=record_sleep)
+
+    [item] = outcome.cases
+    assert (item.score.faithfulness, item.score.answer_relevance) == (0.9, 0.8)
+    assert outcome.aggregates["judge_coverage"] == 1.0
+    assert waits == [65.0]
+    assert (judge.faithfulness_calls, judge.relevance_calls) == (2, 1)  # only the empty one repeats
+
+
+async def test_a_judge_that_keeps_failing_is_not_asked_more_than_judge_retries_times() -> None:
+    case = _case("judged-never")
+    pipeline = ScriptedPipeline({case.id: _answer(case.id)})
+    waits: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    outcome = await run_cases(
+        [case], pipeline, HalfBrokenJudge(), judge_retries=2, sleep=record_sleep
+    )
+
+    assert outcome.aggregates["judge_coverage"] == 0.0
+    assert len(waits) == 2
