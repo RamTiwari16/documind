@@ -212,3 +212,11 @@ async def test_the_client_can_be_closed() -> None:
     await ollama.aclose()
 
     assert http.is_closed
+
+
+def test_the_default_client_ignores_proxy_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+
+    ollama = OllamaClient(base_url=BASE, model="m")
+
+    assert ollama._client.trust_env is False
