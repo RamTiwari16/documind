@@ -27,6 +27,14 @@ from qdrant_client.models import (
 from app.adapters.vectorstore.base import ChunkPoint, SearchHit, StoredChunk
 from app.core.errors import PermanentIngestionError
 
+
+def create_qdrant_client(url: str, api_key: str | None) -> AsyncQdrantClient:
+    """The one place the Qdrant client is built. `trust_env=False`: the Qdrant key goes to the
+    store on the internal network, never through a proxy that an HTTP(S)_PROXY variable (set for
+    the Gemini egress) would put in the way. The client honours those variables by default."""
+    return AsyncQdrantClient(url=url, api_key=api_key, trust_env=False)
+
+
 INDEXED_FIELDS: dict[str, PayloadSchemaType] = {
     "folderId": PayloadSchemaType.KEYWORD,
     "documentId": PayloadSchemaType.KEYWORD,

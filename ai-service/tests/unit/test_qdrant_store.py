@@ -2,11 +2,13 @@
 
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import Distance
 
+from app.adapters.vectorstore import qdrant_store
 from app.adapters.vectorstore.base import ChunkPoint
 from app.adapters.vectorstore.qdrant_store import QdrantVectorStore
 from app.core.errors import PermanentIngestionError
@@ -200,3 +202,28 @@ async def test_a_collection_that_disappears_is_created_again_after_a_failed_writ
     await store.ensure_collection(DIMENSION)
 
     assert await client.collection_exists(COLLECTION)
+
+
+def test_the_qdrant_client_is_built_without_proxy_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    class Recorder:
+        def __init__(self, **kwargs: object) -> None:
+            seen.update(kwargs)
+
+    monkeypatch.setattr(qdrant_store, "AsyncQdrantClient", Recorder)
+
+    qdrant_store.create_qdrant_client("http://qdrant:6333", "a-key")
+
+    assert seen == {"url": "http://qdrant:6333", "api_key": "a-key", "trust_env": False}
+
+
+def test_no_other_module_builds_a_qdrant_client_directly() -> None:
+    app = Path(__file__).resolve().parents[2] / "app"
+    offenders = [
+        str(path.relative_to(app))
+        for path in app.rglob("*.py")
+        if path.name != "qdrant_store.py" and "AsyncQdrantClient(" in path.read_text("utf-8")
+    ]
+
+    assert offenders == []
