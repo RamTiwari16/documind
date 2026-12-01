@@ -8,7 +8,12 @@ import json
 
 import pytest
 
-from app.adapters.llm.base import LlmSafetyBlockedError, LlmTimeoutError, LlmUnavailableError
+from app.adapters.llm.base import (
+    LlmCircuitOpenError,
+    LlmSafetyBlockedError,
+    LlmTimeoutError,
+    LlmUnavailableError,
+)
 from app.adapters.llm.fake import FakeLlmClient, fail, reply
 from app.core.chat_models import HistoryMessage
 from app.core.prompt_builder import PromptBuilder
@@ -220,3 +225,34 @@ async def test_a_normal_rewrite_is_not_flagged() -> None:
     )
 
     assert outcome.flag is None
+
+
+async def test_a_rewrite_refused_by_an_open_breaker_says_so_and_keeps_the_original_question() -> (
+    None
+):
+    llm = FakeLlmClient([fail(LlmCircuitOpenError("circuit open"))])
+
+    outcome = await rewrite_question(
+        llm=llm, prompts=PromptBuilder(), history=HISTORY, question=ORIGINAL
+    )
+
+    assert outcome.question == ORIGINAL
+    assert outcome.rewritten is False
+    assert outcome.circuit_open is True  # the caller may ask again once the breaker has closed
+
+
+@pytest.mark.parametrize(
+    "error", [LlmTimeoutError(), LlmUnavailableError(), LlmSafetyBlockedError()]
+)
+async def test_any_other_failure_is_not_reported_as_an_open_breaker(error: Exception) -> None:
+    llm = FakeLlmClient([fail(error), fail(error)])  # type: ignore[arg-type]
+
+    outcome = await rewrite_question(
+        llm=llm,
+        prompts=PromptBuilder(),
+        history=HISTORY,
+        question=ORIGINAL,
+        retry_delay_seconds=0.0,
+    )
+
+    assert outcome.circuit_open is False  # a retry would only repeat a real outage

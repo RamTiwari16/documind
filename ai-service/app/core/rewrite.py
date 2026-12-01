@@ -19,7 +19,13 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ValidationError
 
-from app.adapters.llm.base import LlmClient, LlmError, LlmMessage, LlmRequest
+from app.adapters.llm.base import (
+    LlmCircuitOpenError,
+    LlmClient,
+    LlmError,
+    LlmMessage,
+    LlmRequest,
+)
 from app.core import guardrails
 from app.core.chat_models import HistoryMessage
 from app.core.injection import scan as scan_for_injection
@@ -54,6 +60,9 @@ class RewriteOutcome:
     tokens_in: int | None = None
     tokens_out: int | None = None
     flag: str | None = None  # why a rewrite was not used (a guardrail flag), if it was not
+    # The call was refused at once because the model's circuit breaker was open (no call, no wait).
+    # The caller may ask again later: a classifier running beside it may have closed the breaker.
+    circuit_open: bool = False
 
 
 def is_runaway(rewritten: str, original: str) -> bool:
@@ -130,7 +139,9 @@ async def rewrite_question(
         logger.warning(
             "follow-up rewrite failed (%s): using the original question", type(error).__name__
         )
-        return RewriteOutcome(question, rewritten=False)
+        return RewriteOutcome(
+            question, rewritten=False, circuit_open=isinstance(error, LlmCircuitOpenError)
+        )
     # A reply cut at the output limit is not the whole question, whatever it parses to.
     rewritten = question if completion.truncated else parse_rewrite(completion.text, question)
     flag = rejection_flag(rewritten, question)
