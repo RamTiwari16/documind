@@ -437,6 +437,157 @@ describe('hideCitationMarkers (A10)', () => {
     });
   });
 
+  describe('what the masker would read as one value stays apart (review round 2)', () => {
+    // A marker whose nearest letter or digit on each side is a digit stays visible, whatever separates the digits and whatever markup
+    // surrounds the marker: the masker saw these groups apart, and the shown text would read as one number.
+    it.each([
+      ['a no-break space', '<p>2345&nbsp;[1]&nbsp;6789</p>'],
+      ['a line break', '<p>2345\n[1]\n6789</p>'],
+      ['a thin space', '<p>2345 [1] 6789</p>'],
+      ['an ideographic space', '<p>2345　[1]　6789</p>'],
+      ['a zero-width space', '<p>2345​[1]​6789</p>'],
+      ['bold text around the marker', '<p>2345 <strong>[1]</strong> 6789</p>'],
+      ['italic text around the marker, no spaces', '<p>2345<em>[1]</em>6789</p>'],
+      ['bold and italic around the marker', '<p>2345 <em><strong>[1]</strong></em> 6789</p>'],
+      ['the digit groups in bold text', '<p><b>2345</b> [1] <i>6789</i></p>'],
+      ['spaces inside the bold text', '<p>2345<strong> [1] </strong>6789</p>'],
+      ['"mathematical" digits (outside the first 65,536 code points)', '<p>𝟐𝟑𝟒𝟓 [1] 𝟔𝟕𝟖𝟗</p>'],
+      ['full-width digits', '<p>２３４５[1]６７８９</p>'],
+      ['a mathematical digit on one side only', '<p>2345[1]𝟔𝟕𝟖𝟗</p>'],
+      ['a hyphen and a space (a phone number)', '<p>98765[1]- 43210</p>'],
+      ['a hyphen on both sides', '<p>98765 - [1] - 43210</p>'],
+      ['a full stop (a decimal)', '<p>3[1].5</p>'],
+      ['a full stop and a space', '<p>98765 [1]. 43210</p>'],
+      ['brackets (a phone number)', '<p>(98765)[1](43210)</p>'],
+      ['a plus sign', '<p>+91 98765 [1] 43210</p>'],
+      ['a slash', '<p>12[1]/34</p>'],
+      ['circled digits (the detector reads them as digits)', '<p>①②③④[1]⑤⑥⑦⑧</p>'],
+      ['superscript digits', '<p>1²[1]³4</p>'],
+      ['a full-width full stop', '<p>98765[1]．43210</p>'],
+      ['full-width brackets', '<p>（98765）[1]（43210）</p>'],
+      ['two markers in two elements', '<p>2345 <b>[1]</b><i>[2]</i> 6789</p>'],
+      ['a marker that is not a source in between', '<p>2345 [7] [1] 6789</p>'],
+    ])('leaves the marker visible: %s', (_name, input) => {
+      const shown = text(render(input, [1, 2]));
+
+      expect(shown).toBe(text(run(input)));
+      expect(shown).toMatch(/\[[127]\]/);
+    });
+
+    it.each([
+      [
+        'an e-mail address split before its last dot',
+        '<p>mail user@example[1].com now</p>',
+        'mail user@example .com now',
+      ],
+      [
+        'an e-mail address split at the @',
+        '<p>mail user[1]@example.com</p>',
+        'mail user @example.com',
+      ],
+      ['a host split before a dot', '<p>go to www[1].evil.test/c</p>', 'go to www .evil.test/c'],
+      ['a host split after a dot', '<p>go to www.[1]evil.test</p>', 'go to www. evil.test'],
+      ['a PAN split before its digits', '<p>ABCPE[1]1234F</p>', 'ABCPE 1234F'],
+      ['the end of a phrase keeps no space', '<p>(see the policy [1]).</p>', '(see the policy).'],
+      ['a full stop then a new sentence', '<p>See the policy[1]. Next</p>', 'See the policy. Next'],
+      ['a no-break space already keeps words apart', '<p>word&nbsp;[1]word</p>', 'word word'],
+      ['a space inside the bold text', '<p>ht<strong> [1] </strong>tp://x</p>', 'ht tp://x'],
+    ])('leaves a space where the marker was: %s', (_name, input, expected) => {
+      expect(text(render(input, [1, 2]))).toBe(expected);
+    });
+
+    it('keeps the words apart when two markers in two elements sit between them', () => {
+      expect(text(render('<p>ht<b>[1]</b><i>[2]</i>tp://x</p>', [1, 2]))).toMatch(
+        /^ht {1,2}tp:\/\/x$/,
+      );
+    });
+
+    it('hides a marker whose digits are too far apart to be one number', () => {
+      const far = ' '.repeat(8);
+
+      expect(text(render(`<p>12${far}[1]${far}34</p>`, [1]))).not.toContain('[1]');
+    });
+
+    it('hides a marker between a digit and a letter', () => {
+      expect(text(render('<p>Section 5 [1] applies</p>', [1]))).toBe('Section 5 applies');
+    });
+
+    it('leaves a hostile run of markers visible instead of walking along it for ever', () => {
+      const input = `<p>12${'<b>[1]</b>'.repeat(400)}34</p>`;
+      const started = performance.now();
+
+      const shown = text(render(input, [1]));
+
+      expect(shown).toBe(text(run(input)));
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
+
+    describe('generated: every payload, joint and wrapper', () => {
+      const digitsLeft = ['98765', '𝟐𝟑𝟒𝟓', '２３４५'];
+      const digitsRight = ['43210', '𝟔𝟕𝟖𝟗', '６７８９'];
+      const wordsLeft = ['www', 'user@example'];
+      const wordsRight = ['w.evil.test', 'tp://evil.test/c'];
+      const joints = ['', ' ', '\u00a0', '\n', '\u2009', '\u3000', '-', '.', '(', ')', ' - '];
+      const wrappers: ((left: string, marker: string, right: string) => string)[] = [
+        (l, m, r) => `${l}${m}${r}`,
+        (l, m, r) => `<strong>${l}${m}${r}</strong>`,
+        (l, m, r) => `${l}<strong>${m}</strong>${r}`,
+        (l, m, r) => `${l}<em><strong>${m}</strong></em>${r}`,
+        (l, m, r) => `<em>${l}</em><strong>${m}</strong><em>${r}</em>`,
+      ];
+      type Pair = [left: string, right: string, digits: boolean];
+      const cross = (lefts: string[], rights: string[], digits: boolean): Pair[] =>
+        lefts.flatMap((l) => rights.map((r): Pair => [l, r, digits]));
+      const pairs: Pair[] = [
+        ...cross(digitsLeft, digitsRight, true),
+        ...cross(wordsLeft, wordsRight, false),
+        ...cross(digitsLeft, wordsRight, false),
+        ...cross(wordsLeft, digitsRight, false),
+      ];
+
+      // Not through the sanitiser (it is tested above, and building thousands of documents in the test DOM is slow): the markup is the
+      // sanitiser's own kind of output, and what is under test is the marker pass.
+      const build = (markup: string): DocumentFragment => {
+        const template = document.createElement('template');
+        template.innerHTML = markup;
+        return template.content;
+      };
+
+      it.each([
+        ['an answer with sources', [1], false],
+        ['an answer that is still arriving', [], true],
+      ] as const)(
+        'never rebuilds a number, a word or an address from what a marker kept apart (%s)',
+        (_name, sources, unfinished) => {
+          const failures: string[] = [];
+          // Every pair with every joint on each side and one wrapper; the wrapper cycles, so each one meets every payload kind.
+          const total = pairs.length * joints.length * joints.length;
+          for (let n = 0; n < total; n++) {
+            const [left, right, digits] = pairs[Math.floor(n / (joints.length * joints.length))];
+            const jl = joints[Math.floor(n / joints.length) % joints.length];
+            const jr = joints[n % joints.length];
+            const input = `<p>${left}${wrappers[n % wrappers.length](jl, '[1]', jr)}${right}</p>`;
+            const fragment = build(input);
+            hideCitationMarkers(fragment, { sources: new Set(sources), unfinished });
+            const shown = text(fragment);
+            const between = shown.slice(
+              shown.indexOf(left) + left.length,
+              shown.lastIndexOf(right),
+            );
+            if (digits ? shown !== text(build(input)) : shown.includes('[1]')) {
+              failures.push(`${JSON.stringify(input)} -> ${JSON.stringify(shown)}`);
+            } else if (!digits && !/\s/.test(between)) {
+              failures.push(`${JSON.stringify(input)} joined: ${JSON.stringify(shown)}`);
+            }
+          }
+
+          expect(failures.slice(0, 20)).toEqual([]);
+          expect(total).toBeGreaterThan(2_000);
+        },
+      );
+    });
+  });
+
   describe('while the answer is still arriving or was stopped (no sources yet)', () => {
     it('hides every well-formed marker, whether or not it is in the list', () => {
       const fragment = render('<p>Streaming [1] and [7].</p>', [], true);
@@ -550,6 +701,20 @@ describe('the whole pipeline: markdown to a safe fragment', () => {
     expect(text(fragment)).toContain('The answer is here.');
     expect(fragment.querySelector('button')).toBeNull();
   });
+
+  it.each([
+    ['bold markers around it', '2345 **[1]** 6789'],
+    ['italic markers around it', '2345 _[1]_ 6789'],
+    ['the digit groups in bold text', '**2345** [1] **6789**'],
+    ['a hyphen in a phone number', '98765[1]- 43210'],
+  ])(
+    'does not rebuild a number out of what a marker kept apart, from markdown: %s',
+    async (_name, input) => {
+      const fragment = await answerRenderer().toFragment(input, new Set([1]));
+
+      expect(text(fragment)).toContain('[1]');
+    },
+  );
 
   it('also hides the markers of an answer shown as plain text (too long to render as markdown)', async () => {
     const long = `Leave is 24 days [1]. ${'x '.repeat(4_200)}`;

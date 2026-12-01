@@ -107,6 +107,21 @@ function showDestination(link: HTMLAnchorElement, href: string): void {
 const MARKER = /\[(\d{1,3})\]/g;
 /** What closes a phrase: a marker in front of one of these needs no space between it and the word before it. */
 const CLOSING = /[.,;:!?)\]}%]/;
+/**
+ * What can sit between two groups of digits of one number as the PII detector reads it: white space of any kind, invisible characters, dashes,
+ * a full stop, brackets, a plus and a slash. Tested on the NFKC form of one character, as the detector folds look-alikes (a no-break space,
+ * a full-width bracket) before it reads the text.
+ */
+const GAP = /^[\s\p{Pd}\p{Cf}.()+/\u2212]$/u;
+/** A decimal digit of any script, also the "mathematical" ones outside the first 65,536 code points (tested on the NFKC form, like the detector). */
+const DIGIT = /^\p{Nd}+$/u;
+/**
+ * The most separator characters on both sides of a marker together for two groups of digits to still count as one number. A number written
+ * with separators needs two or three (`(020) 1234-5678`); six is well beyond that, and a longer gap is no number.
+ */
+const MAX_GAP = 6;
+/** The most characters one look around a marker walks over (a marker costs a step per character), so a hostile run of markers cannot make the pass slow. */
+const SCAN_LIMIT = 256;
 
 /** Which `[n]` markers the reader must not see. */
 export interface MarkerVisibility {
@@ -122,23 +137,28 @@ export interface MarkerVisibility {
   readonly unfinished: boolean;
 }
 
-/** The characters just outside a text node, in document order (`undefined` at the very start or end of the answer). */
-interface Around {
-  readonly before: string | undefined;
-  readonly after: string | undefined;
-}
+/** The nearest of these around a text is the "block" it belongs to: text in another block is not next to it (a list item and a table cell). */
+const BLOCKS = 'p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre, tr';
 
 /**
  * Takes the `[n]` citation markers out of the shown text. The reader sees the sources as a short list under the answer (numbered 1, 2, 3 in
  * the order they are first used), not as numbers inside every sentence. Done on the DOM, text node by text node, never by replacing text in
  * the markdown (ADR-011): an `[n]` inside a link, code or a code block is left alone, and nothing the model wrote is added to the page.
  *
- * The server checked the text WITH its markers in it (and its output filter and PII masker treat a marker as a separator), so taking a
- * marker out must not change what the words around it say (ADR-023):
+ * The server checked the text WITH its markers in it (its output filter and PII masker read a marker as a separator), so taking a marker
+ * out must not change what the words around it say (ADR-023). Two rules, both read from the **whole block** of the answer (across inline
+ * elements such as bold text, whatever the markup around the marker), never from one text node:
  *
- * - where the marker sat between two words that would be joined (`ht[1]tp://x`), a single space is left in its place;
- * - a marker between two digits (`2345 [1] 6789`, `1[1]000`) is **not** hidden: removing it would turn two checked groups into one number
- *   the masker never saw.
+ * - **Digits.** A marker whose nearest letter or digit on each side is a digit (a decimal digit of any script, folded like the detector
+ *   folds it), with only separators between them (white space of any kind, dashes, `.`, brackets, `+`, `/`, other markers), is **not
+ *   hidden**: removing it would turn two groups of digits the masker saw apart into one number it never saw (`2345 [1] 6789`, `3[1].5`,
+ *   `98765[1]- 43210`).
+ * - **Words.** Where the marker sat between two words that would be joined (`ht[1]tp://x`, `user@example[1].com`), a single space is left in
+ *   its place. No space is left only before the end of a phrase: white space, the end of the block, or punctuation that is itself followed by
+ *   one of those (`word [1].` becomes `word.`, `www[1].evil.test` does not become a host).
+ *
+ * This is a bounded heuristic, not a proof: it cannot know every pattern the masker or a reader would read as one value. When a look
+ * around a marker gives up (a hostile run of markers longer than `SCAN_LIMIT`), the marker stays visible.
  */
 export function hideCitationMarkers(
   fragment: DocumentFragment,
@@ -157,6 +177,8 @@ export function hideCitationMarkers(
 
   const editable = all.map((text) => text.parentElement?.closest('a, code, pre') == null);
   const blocks = all.map((text) => text.parentElement?.closest(BLOCKS) ?? null);
+  const found = all.map((text) => Array.from(text.data.matchAll(MARKER)));
+  const flat = flatten(all, blocks, found);
 
   // The answer's last words, not a newline the markdown parser leaves after the last block: that is where a half-written marker is.
   let last = -1;
@@ -171,49 +193,171 @@ export function hideCitationMarkers(
       continue;
     }
 
-    const text = all[i];
-    const around: Around = {
-      before: edgeChar(all, blocks, i, -1),
-      after: edgeChar(all, blocks, i, 1),
-    };
-    let cleaned = removeMarkers(text.data, hidden, around);
+    // `flat` holds the text as it was before this pass, so what one node decides never depends on what an earlier node already changed.
+    let cleaned =
+      found[i].length === 0 ? all[i].data : removeMarkers(flat, i, all[i].data, found[i], hidden);
     if (visibility.unfinished && i === last) {
       cleaned = dropPartialMarker(cleaned);
     }
 
-    if (cleaned !== text.data) {
-      // Emptied, not removed: the neighbours of the next node are read from this list.
-      text.data = cleaned;
+    if (cleaned !== all[i].data) {
+      // Emptied, not removed: the neighbours of the next node are read from `flat`.
+      all[i].data = cleaned;
     }
   }
 }
 
-/** The nearest of these around a text is the "block" it belongs to: text in another block is not next to it (a list item and a table cell). */
-const BLOCKS = 'p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre, tr';
+/** The text of the whole answer as it was, in one string, so a look at what is next to a marker does not stop at the edge of a text node. */
+interface Flat {
+  /** Every text node's text, one after the other. */
+  readonly text: string;
+  /** 1 where a character belongs to a `[n]` marker (hidden or not, in code or not): a look around a marker steps over those. */
+  readonly marker: Uint8Array;
+  /** Where text node `k` starts in `text`. */
+  readonly offset: readonly number[];
+  /** The block of text node `k` is `text[lo[k] .. hi[k])`: text in another block is not next to it. */
+  readonly lo: readonly number[];
+  readonly hi: readonly number[];
+}
 
-/** The character next to node `i` on one side (`-1` before, `1` after), from the nearest node that has text, in the same block. */
-function edgeChar(
+function flatten(
   all: readonly Text[],
   blocks: readonly (Element | null)[],
-  i: number,
-  step: -1 | 1,
-): string | undefined {
-  for (let k = i + step; k >= 0 && k < all.length; k += step) {
-    const data = all[k].data;
-    if (data.length > 0) {
-      if (blocks[k] !== blocks[i]) {
-        return undefined;
-      }
+  found: readonly (readonly RegExpExecArray[])[],
+): Flat {
+  const offset: number[] = [];
+  let text = '';
+  for (const node of all) {
+    offset.push(text.length);
+    text += node.data;
+  }
 
-      return step < 0 ? data[data.length - 1] : data[0];
+  const marker = new Uint8Array(text.length);
+  found.forEach((matches, k) => {
+    for (const m of matches) {
+      marker.fill(1, offset[k] + m.index, offset[k] + m.index + m[0].length);
+    }
+  });
+
+  const lo: number[] = [];
+  const hi: number[] = [];
+  for (let k = 0; k < all.length; k++) {
+    lo.push(k > 0 && blocks[k] === blocks[k - 1] ? lo[k - 1] : offset[k]);
+  }
+
+  for (let k = all.length - 1; k >= 0; k--) {
+    hi[k] =
+      k < all.length - 1 && blocks[k] === blocks[k + 1]
+        ? hi[k + 1]
+        : offset[k] + all[k].data.length;
+  }
+
+  return { text, marker, offset, lo, hi };
+}
+
+/** What a look next to a marker found: a character, the edge of the block, or nothing it could decide before it gave up. */
+interface Probe {
+  readonly char: string | undefined;
+  readonly outcome: 'found' | 'edge' | 'far';
+  /** How many separator characters the look walked over (only when it was asked to skip them). */
+  readonly gap: number;
+}
+
+/** The code point that ends just before `end`. */
+function codePointBefore(text: string, end: number): string {
+  const low = text.charCodeAt(end - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && end >= 2) {
+    const high = text.charCodeAt(end - 2);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      return text.slice(end - 2, end);
     }
   }
 
-  return undefined;
+  return text.charAt(end - 1);
+}
+
+/**
+ * The nearest character that is not part of a marker, from `at` on in direction `step`, inside `[lo, hi)`. With `skipGap` the separators
+ * a number can be written with (GAP) are stepped over too and counted. A character is a whole code point (an astral digit is one).
+ */
+function probe(
+  flat: Flat,
+  at: number,
+  step: -1 | 1,
+  lo: number,
+  hi: number,
+  skipGap: boolean,
+): Probe {
+  let gap = 0;
+  let i = at;
+  for (let steps = 0; steps < SCAN_LIMIT; steps++) {
+    if (i < lo || i >= hi) {
+      return { char: undefined, outcome: 'edge', gap };
+    }
+
+    if (flat.marker[i] === 1) {
+      i += step;
+      continue;
+    }
+
+    const char =
+      step < 0
+        ? codePointBefore(flat.text, i + 1)
+        : String.fromCodePoint(flat.text.codePointAt(i)!);
+    i += step * char.length;
+    if (skipGap && GAP.test(char.normalize('NFKC'))) {
+      gap++;
+      if (gap > MAX_GAP) {
+        return { char, outcome: 'found', gap }; // no number has a gap this long; stops the walk early (a bound on work)
+      }
+
+      continue;
+    }
+
+    return { char, outcome: 'found', gap };
+  }
+
+  return { char: undefined, outcome: 'far', gap };
+}
+
+const isSpace = (probed: Probe): boolean => probed.char !== undefined && /\s/.test(probed.char);
+/** A digit, or a look that gave up (it must not be trusted to be something else). */
+const isDigitLike = (probed: Probe): boolean =>
+  probed.outcome === 'far' ||
+  (probed.char !== undefined && DIGIT.test(probed.char.normalize('NFKC')));
+
+/**
+ * True when what follows `from` is the end of a phrase: closing punctuation (any number of marks, markers stepped over), and then white space or
+ * the end of the block. `www[1].evil.test` is not one (a letter follows the full stop), `word [1].` and `word [1]).` are.
+ */
+function endsPhrase(flat: Flat, from: number, hi: number): boolean {
+  let i = from;
+  for (let steps = 0; steps < SCAN_LIMIT; steps++) {
+    if (i >= hi) {
+      return true;
+    }
+
+    if (flat.marker[i] === 1) {
+      i++;
+      continue;
+    }
+
+    const char = String.fromCodePoint(flat.text.codePointAt(i)!);
+    if (/\s/.test(char)) {
+      return true;
+    }
+
+    if (!CLOSING.test(char)) {
+      return false;
+    }
+
+    i += char.length;
+  }
+
+  return false;
 }
 
 const isBlank = (c: string | undefined): boolean => c === ' ' || c === '\t';
-const isDigit = (c: string | undefined): boolean => c !== undefined && /\p{Nd}/u.test(c);
 
 /** What may sit between two markers of one run: spaces, tabs and at most one comma or semicolon. */
 function isRunGap(gap: string): boolean {
@@ -235,15 +379,19 @@ function isRunGap(gap: string): boolean {
 }
 
 /**
- * One pass over the text (linear: the runs are found from the markers, never by a pattern that scans whitespace). A run is `[3]`, `[3][5]`,
- * `[3], [5]` or `[3] [5]`; the spaces before it go with it.
+ * One pass over the text of node `k` (linear: the runs are found from the markers, never by a pattern that scans whitespace). A run is `[3]`,
+ * `[3][5]`, `[3], [5]` or `[3] [5]`; the spaces before it go with it. What is next to a run is read from `flat` (see `hideCitationMarkers`).
  */
-function removeMarkers(data: string, hidden: (n: number) => boolean, around: Around): string {
-  const found = Array.from(data.matchAll(MARKER));
-  if (found.length === 0) {
-    return data;
-  }
-
+function removeMarkers(
+  flat: Flat,
+  k: number,
+  data: string,
+  found: readonly RegExpExecArray[],
+  hidden: (n: number) => boolean,
+): string {
+  const base = flat.offset[k];
+  const lo = flat.lo[k];
+  const hi = flat.hi[k];
   let out = '';
   let copied = 0; // data[0 .. copied) is already in `out`
   let i = 0;
@@ -265,34 +413,38 @@ function removeMarkers(data: string, hidden: (n: number) => boolean, around: Aro
       continue; // nothing in this run is hidden: it is left as it is
     }
 
+    // Digits on both sides, with only separators between: hiding the run would join two numbers the masker saw apart.
+    const before = probe(flat, base + first - 1, -1, lo, hi, true);
+    if (isDigitLike(before)) {
+      const after = probe(flat, base + end, 1, lo, hi, true);
+      if (isDigitLike(after) && before.gap + after.gap <= MAX_GAP) {
+        continue;
+      }
+    }
+
     let start = first;
     while (start > copied && isBlank(data[start - 1])) {
       start--;
     }
 
-    const left = start > 0 ? data[start - 1] : around.before;
     let next = end;
     while (next < data.length && isBlank(data[next])) {
       next++;
     }
 
-    const right = end < data.length ? data[end] : around.after;
-    const afterSpaces = next < data.length ? data[next] : around.after;
-    if (isDigit(left) && isDigit(afterSpaces)) {
-      continue; // between two digits: hiding it would join two numbers the masker saw apart
-    }
-
+    const left = probe(flat, base + start - 1, -1, lo, hi, false);
+    const right = probe(flat, base + end, 1, lo, hi, false);
     let replacement = '';
     let resume = end;
     if (stays.length > 0) {
-      replacement = `${start > 0 || around.before !== undefined ? ' ' : ''}${stays.join(' ')}`;
-    } else if (left === undefined) {
-      resume = next; // the start of the answer: no space is left in front of what follows
+      replacement = `${left.outcome === 'edge' ? '' : ' '}${stays.join(' ')}`;
+    } else if (left.outcome === 'edge') {
+      resume = next; // the start of the block: no space is left in front of what follows
     } else if (
-      !/\s/.test(left) &&
-      right !== undefined &&
-      !/\s/.test(right) &&
-      !CLOSING.test(right)
+      !isSpace(left) &&
+      right.outcome !== 'edge' &&
+      !isSpace(right) &&
+      !(CLOSING.test(right.char ?? '') && endsPhrase(flat, base + end, hi))
     ) {
       replacement = ' '; // two words that the marker kept apart stay apart
     }
