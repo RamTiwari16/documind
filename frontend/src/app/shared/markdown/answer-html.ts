@@ -105,14 +105,21 @@ function showDestination(link: HTMLAnchorElement, href: string): void {
 }
 
 const MARKER = /\[(\d{1,3})\]/g;
-/** What closes a phrase: a marker in front of one of these needs no space between it and the word before it. */
-const CLOSING = /[.,;:!?)\]}%]/;
+/**
+ * What closes a phrase: a marker in front of one of these needs no space between it and the word before it. Not `]`: taking `[2]` out of
+ * `[9[2]]` would leave `[9]`, a marker the server had already taken out, written by the model. Tested on the NFKC form of one character
+ * (a full-width comma is a comma, an ellipsis is three full stops).
+ */
+const CLOSING = /^[.,;:!?)}%\u0964\u0965\u00bb\u2019\u201d\u3001\u3002\u300d\u300f\u3011]+$/u;
+const isClosing = (char: string): boolean => CLOSING.test(char.normalize('NFKC'));
 /**
  * What can sit between two groups of digits of one number as the PII detector reads it: white space of any kind, invisible characters, dashes,
- * a full stop, brackets, a plus and a slash. Tested on the NFKC form of one character, as the detector folds look-alikes (a no-break space,
- * a full-width bracket) before it reads the text.
+ * a full stop, brackets (`]` too), a plus, a slash, the minus sign, the swung dash, the tilde operator and the prolonged sound mark. Tested on
+ * the NFKC form of one character, as the detector folds look-alikes (a no-break space, a full-width bracket) before it reads the text. The
+ * list is checked against the detector itself (`pii-separators.json`, see ADR-023). A colon between digits is read too, but a marker taken
+ * out from beside one leaves a space, which the detector does not read across, so it is not a separator here.
  */
-const GAP = /^[\s\p{Pd}\p{Cf}.()+/\u2212]$/u;
+const GAP = /^[\s\u0085\p{Pd}\p{Cf}.()\]+/\u2212\u2053\u223c\u30fc]$/u;
 /** A decimal digit of any script, also the "mathematical" ones outside the first 65,536 code points (tested on the NFKC form, like the detector). */
 const DIGIT = /^\p{Nd}+$/u;
 /**
@@ -155,7 +162,8 @@ const BLOCKS = 'p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre, tr';
  *   `98765[1]- 43210`).
  * - **Words.** Where the marker sat between two words that would be joined (`ht[1]tp://x`, `user@example[1].com`), a single space is left in
  *   its place. No space is left only before the end of a phrase: white space, the end of the block, or punctuation that is itself followed by
- *   one of those (`word [1].` becomes `word.`, `www[1].evil.test` does not become a host).
+ *   one of those (`word [1].` becomes `word.`, `www[1].evil.test` does not become a host). A space or tab in another text node does not count
+ *   as that white space: its own marker may take it out (`X [1]<em>[3]</em> [2]Y`), so a space is left.
  *
  * This is a bounded heuristic, not a proof: it cannot know every pattern the masker or a reader would read as one value. When a look
  * around a marker gives up (a hostile run of markers longer than `SCAN_LIMIT`), the marker stays visible.
@@ -261,6 +269,8 @@ interface Probe {
   readonly outcome: 'found' | 'edge' | 'far';
   /** How many separator characters the look walked over (only when it was asked to skip them). */
   readonly gap: number;
+  /** Where the character starts in `Flat.text` (-1 when the look found none). */
+  readonly index: number;
 }
 
 /** The code point that ends just before `end`. */
@@ -292,7 +302,7 @@ function probe(
   let i = at;
   for (let steps = 0; steps < SCAN_LIMIT; steps++) {
     if (i < lo || i >= hi) {
-      return { char: undefined, outcome: 'edge', gap };
+      return { char: undefined, outcome: 'edge', gap, index: -1 };
     }
 
     if (flat.marker[i] === 1) {
@@ -304,23 +314,40 @@ function probe(
       step < 0
         ? codePointBefore(flat.text, i + 1)
         : String.fromCodePoint(flat.text.codePointAt(i)!);
+    const index = step < 0 ? i + 1 - char.length : i;
     i += step * char.length;
     if (skipGap && GAP.test(char.normalize('NFKC'))) {
       gap++;
       if (gap > MAX_GAP) {
-        return { char, outcome: 'found', gap }; // no number has a gap this long; stops the walk early (a bound on work)
+        return { char, outcome: 'found', gap, index }; // no number has a gap this long; stops the walk early (a bound on work)
       }
 
       continue;
     }
 
-    return { char, outcome: 'found', gap };
+    return { char, outcome: 'found', gap, index };
   }
 
-  return { char: undefined, outcome: 'far', gap };
+  return { char: undefined, outcome: 'far', gap, index: -1 };
 }
 
-const isSpace = (probed: Probe): boolean => probed.char !== undefined && /\s/.test(probed.char);
+/**
+ * Whether the character at `index` will still separate what is on either side of the marker when the pass is done. A space or a tab in
+ * ANOTHER text node may be one that node's own marker takes out with it (the blanks before a hidden marker go with it, and two markers each
+ * relying on the blank beside the other would leave nothing: `X [1]<em>[3]</em> [2]Y`), so it does not count. A blank in the node being
+ * edited is not taken by any other marker of it. Other white space (a no-break space, a line break) is never taken out.
+ */
+const survives = (char: string, index: number, own: Own): boolean =>
+  /\s/.test(char) && (!isBlank(char) || (index >= own.from && index < own.to));
+
+/** The part of `Flat.text` that is the text node being edited. */
+interface Own {
+  readonly from: number;
+  readonly to: number;
+}
+
+const isSpace = (probed: Probe, own: Own): boolean =>
+  probed.char !== undefined && survives(probed.char, probed.index, own);
 /** A digit, or a look that gave up (it must not be trusted to be something else). */
 const isDigitLike = (probed: Probe): boolean =>
   probed.outcome === 'far' ||
@@ -330,7 +357,7 @@ const isDigitLike = (probed: Probe): boolean =>
  * True when what follows `from` is the end of a phrase: closing punctuation (any number of marks, markers stepped over), and then white space or
  * the end of the block. `www[1].evil.test` is not one (a letter follows the full stop), `word [1].` and `word [1]).` are.
  */
-function endsPhrase(flat: Flat, from: number, hi: number): boolean {
+function endsPhrase(flat: Flat, from: number, hi: number, own: Own): boolean {
   let i = from;
   for (let steps = 0; steps < SCAN_LIMIT; steps++) {
     if (i >= hi) {
@@ -344,10 +371,10 @@ function endsPhrase(flat: Flat, from: number, hi: number): boolean {
 
     const char = String.fromCodePoint(flat.text.codePointAt(i)!);
     if (/\s/.test(char)) {
-      return true;
+      return survives(char, i, own); // a blank another node may take out is no end
     }
 
-    if (!CLOSING.test(char)) {
+    if (!isClosing(char)) {
       return false;
     }
 
@@ -392,6 +419,7 @@ function removeMarkers(
   const base = flat.offset[k];
   const lo = flat.lo[k];
   const hi = flat.hi[k];
+  const own: Own = { from: base, to: base + data.length };
   let out = '';
   let copied = 0; // data[0 .. copied) is already in `out`
   let i = 0;
@@ -441,10 +469,10 @@ function removeMarkers(
     } else if (left.outcome === 'edge') {
       resume = next; // the start of the block: no space is left in front of what follows
     } else if (
-      !isSpace(left) &&
+      !isSpace(left, own) &&
       right.outcome !== 'edge' &&
-      !isSpace(right) &&
-      !(CLOSING.test(right.char ?? '') && endsPhrase(flat, base + end, hi))
+      !isSpace(right, own) &&
+      !(isClosing(right.char ?? '') && endsPhrase(flat, base + end, hi, own))
     ) {
       replacement = ' '; // two words that the marker kept apart stay apart
     }
