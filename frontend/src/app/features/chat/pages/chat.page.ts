@@ -430,7 +430,7 @@ import { MessageListComponent } from '../ui/message-list.component';
                 <div class="tip">
                   <span class="num dm-caption" aria-hidden="true">02</span>
                   <b>Every answer cites its source</b>
-                  Press a [1] in an answer to see which file and page it came from.
+                  The file and page it came from are listed under the answer.
                 </div>
                 <div class="tip">
                   <span class="num dm-caption" aria-hidden="true">03</span>

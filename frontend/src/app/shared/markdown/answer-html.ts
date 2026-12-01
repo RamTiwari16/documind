@@ -105,70 +105,80 @@ function showDestination(link: HTMLAnchorElement, href: string): void {
 }
 
 const MARKER = /\[(\d{1,3})\]/g;
+/** A run of markers (`[3]`, `[3][5]`, `[3], [5]`) with the spaces before it, so removing it leaves no gap before a full stop. */
+const MARKER_RUN = /[ \t]*\[\d{1,3}\](?:[ \t]*[,;]?[ \t]*\[\d{1,3}\])*/g;
+/** The start of a marker that is still arriving (`[`, `[1`, `[12`) at the very end of a streaming answer. */
+const PARTIAL_MARKER = /[ \t]*\[\d{0,3}$/;
+
+/** Which `[n]` markers the reader must not see. */
+export interface MarkerVisibility {
+  /**
+   * The numbers of the sources the server sent for a finished answer. Only those markers are hidden (A10): a `[7]` the server did not
+   * send stays as the plain text it is.
+   */
+  readonly sources: ReadonlySet<number>;
+  /**
+   * An answer that is still arriving (or was stopped) has no source list yet, so every well-formed marker is hidden, and so is the start
+   * of one at the end of the text. Otherwise `[5]` would show for the whole answer and vanish at the end.
+   */
+  readonly unfinished: boolean;
+}
 
 /**
- * Turns `[n]` into a citation button, **only** where `n` is a source the server really sent (A10). Done on the DOM, text node by text node,
- * never by replacing text in the markdown (ADR-011): an `[n]` inside a link, code or a code block is left alone, an unknown `[n]` stays
- * plain text, and the button holds nothing the model wrote except the number it was matched on.
+ * Takes the `[n]` citation markers out of the shown text. The reader sees the sources as a short list under the answer (numbered 1, 2, 3 in
+ * the order they are first used), not as numbers inside every sentence. Done on the DOM, text node by text node, never by replacing text in
+ * the markdown (ADR-011): an `[n]` inside a link, code or a code block is left alone, and nothing the model wrote is added to the page.
+ * Hiding a marker is display only: the server has already checked every marker against the sources it retrieved.
  */
-export function applyCitations(fragment: DocumentFragment, available: ReadonlySet<number>): void {
-  if (available.size === 0) {
+export function hideCitationMarkers(
+  fragment: DocumentFragment,
+  visibility: MarkerVisibility,
+): void {
+  if (!visibility.unfinished && visibility.sources.size === 0) {
     return;
   }
 
+  const hidden = (n: number): boolean => visibility.unfinished || visibility.sources.has(n);
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    texts.push(node as Text);
+    const text = node as Text;
+    if (text.parentElement?.closest('a, code, pre') == null) {
+      texts.push(text);
+    }
+  }
+
+  // The answer's last words, not a newline the markdown parser leaves after the last block: that is where a half-written marker is.
+  let last: Text | undefined;
+  for (let i = texts.length - 1; i >= 0 && last === undefined; i--) {
+    if (texts[i].data.trim() !== '') {
+      last = texts[i];
+    }
   }
 
   for (const text of texts) {
-    if (text.parentElement?.closest('a, code, pre') != null) {
+    let cleaned = removeMarkers(text.data, hidden);
+    if (visibility.unfinished && text === last) {
+      cleaned = cleaned.replace(PARTIAL_MARKER, '');
+    }
+
+    if (cleaned === text.data) {
       continue;
     }
 
-    const replacement = split(text.data, available);
-    if (replacement !== null) {
-      text.replaceWith(...replacement);
+    if (cleaned === '') {
+      text.remove();
+    } else {
+      text.data = cleaned;
     }
   }
 }
 
-function split(data: string, available: ReadonlySet<number>): Node[] | null {
-  const parts: Node[] = [];
-  let last = 0;
-
-  for (const match of data.matchAll(MARKER)) {
-    const n = Number(match[1]);
-    if (!available.has(n)) {
-      continue;
-    }
-
-    if (match.index > last) {
-      parts.push(document.createTextNode(data.slice(last, match.index)));
-    }
-
-    parts.push(citationButton(n));
-    last = match.index + match[0].length;
-  }
-
-  if (parts.length === 0) {
-    return null;
-  }
-
-  if (last < data.length) {
-    parts.push(document.createTextNode(data.slice(last)));
-  }
-
-  return parts;
-}
-
-function citationButton(n: number): HTMLButtonElement {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'cite';
-  button.dataset['n'] = String(n);
-  button.setAttribute('aria-label', `Source ${n}`);
-  button.textContent = `[${n}]`;
-  return button;
+function removeMarkers(data: string, hidden: (n: number) => boolean): string {
+  return data.replace(MARKER_RUN, (run) => {
+    const shown = Array.from(run.matchAll(MARKER), (match) => match[0]).filter(
+      (marker) => !hidden(Number(marker.slice(1, -1))),
+    );
+    return shown.length === 0 ? '' : ` ${shown.join(' ')}`;
+  });
 }

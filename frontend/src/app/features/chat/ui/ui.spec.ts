@@ -155,7 +155,12 @@ describe('MessageListComponent', () => {
     expect(pwned()).toBeUndefined();
   });
 
-  it('makes [n] a button only for sources the server sent, and lists those sources as text', async () => {
+  const sourceLines = (root: HTMLElement): string[] =>
+    Array.from(root.querySelectorAll('.sources li')).map(
+      (li) => li.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    );
+
+  it('hides the [n] markers of the sources the server sent, keeps one it did not send, and lists the sources as text', async () => {
     const { root } = await renderMessages([
       message({
         role: 'assistant',
@@ -167,47 +172,70 @@ describe('MessageListComponent', () => {
       }),
     ]);
 
-    await vi.waitFor(() => expect(root.querySelectorAll('button.cite')).toHaveLength(2));
-    expect(root.querySelector('.assistant')?.textContent).toContain('a made-up claim [7]');
-    const sources = Array.from(root.querySelectorAll('.sources li')).map((li) =>
-      li.textContent?.replace(/\s+/g, ' ').trim(),
+    await vi.waitFor(() =>
+      expect(root.querySelector('.assistant')?.textContent).toContain('Leave is 24 days,'),
     );
-    expect(sources).toEqual(['[1] Leave policy.pdf, page 3', `[2] ${HOSTILE}.pdf, page 9`]);
+    const answer = root.querySelector('app-markdown')?.textContent ?? '';
+    expect(answer).toContain('carry-over 5, and a made-up claim [7].');
+    expect(answer).not.toContain('[1]');
+    expect(answer).not.toContain('[2]');
+    expect(root.querySelector('button.cite')).toBeNull();
+    expect(sourceLines(root)).toEqual(['1 Leave policy.pdf, page 3', `2 ${HOSTILE}.pdf, page 9`]);
     expect(root.querySelector('.sources img')).toBeNull();
     expect(pwned()).toBeUndefined();
   });
 
-  it('highlights the source of the citation that was clicked', async () => {
-    const { root, fixture } = await renderMessages([
+  it('numbers the sources 1, 2, 3 in the order the answer uses them, not by the numbers the model wrote', async () => {
+    const { root } = await renderMessages([
       message({
         role: 'assistant',
-        text: 'First [1] and second [2].',
+        text: 'Notice period is 10 days [5]. Maternity leave is 180 days [3]. Notice again [5].',
         citations: [
-          { n: 1, documentId: 'd1', fileName: 'a.pdf', page: 1 },
-          { n: 2, documentId: 'd2', fileName: 'b.pdf', page: 2 },
+          { n: 3, documentId: 'hr', fileName: 'HR Policy Manual.pdf', page: 82 },
+          { n: 5, documentId: 'hr', fileName: 'HR Policy Manual.pdf', page: 78 },
+          { n: 9, documentId: 'tax', fileName: 'Tax guide.pdf', page: 2 },
         ],
       }),
     ]);
-    await vi.waitFor(() => expect(root.querySelectorAll('button.cite')).toHaveLength(2));
 
-    (root.querySelectorAll('button.cite')[1] as HTMLButtonElement).click();
-    await fixture.whenStable();
-
-    const items = Array.from(root.querySelectorAll('.sources li'));
-    expect(items.map((li) => li.classList.contains('highlight'))).toEqual([false, true]);
-    expect(items[1].getAttribute('aria-current')).toBe('true');
+    await vi.waitFor(() => expect(sourceLines(root)).toHaveLength(2));
+    expect(sourceLines(root)).toEqual([
+      '1 HR Policy Manual.pdf, pages 78, 82',
+      '2 Tax guide.pdf, page 2',
+    ]);
+    expect(root.querySelector('app-markdown')?.textContent).not.toMatch(/\[\d+\]/);
   });
 
-  it('makes no buttons while the answer is streaming (the sources arrive at the end)', async () => {
+  it('shows no sources block when the server sent none', async () => {
+    const { root } = await renderMessages([
+      message({ role: 'assistant', text: 'I could not find that in your documents.' }),
+    ]);
+
+    await vi.waitFor(() => expect(root.querySelector('.assistant')?.textContent).toContain('find'));
+    expect(root.querySelector('.sources-block')).toBeNull();
+    expect(root.querySelector('[aria-label="Sources"]')).toBeNull();
+  });
+
+  it('hides every marker while the answer is streaming, including the start of the next one (the sources arrive at the end)', async () => {
     const { root } = await renderMessages(
-      [message({ role: 'assistant', text: 'So far [1]', state: 'streaming' })],
+      [message({ role: 'assistant', text: 'So far [1] and then [', state: 'streaming' })],
       true,
     );
 
     await vi.waitFor(() =>
-      expect(root.querySelector('.assistant')?.textContent).toContain('So far [1]'),
+      expect(root.querySelector('app-markdown')?.textContent?.trim()).toBe('So far and then'),
     );
-    expect(root.querySelector('button.cite')).toBeNull();
+    expect(root.querySelector('.sources-block')).toBeNull();
+  });
+
+  it('hides the markers of a stopped partial answer too', async () => {
+    const { root } = await renderMessages([
+      message({ role: 'assistant', text: 'Half an answer [2]', state: 'stopped' }),
+    ]);
+
+    await vi.waitFor(() =>
+      expect(root.querySelector('app-markdown')?.textContent?.trim()).toBe('Half an answer'),
+    );
   });
 
   it('says it is thinking before the first word, and that a stopped answer was not saved', async () => {
@@ -381,7 +409,9 @@ describe('MessageListComponent while an answer streams (review)', () => {
       },
       { key: 'a2', role: 'assistant', text: '', citations: [], state: 'streaming' },
     ]);
-    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
+    await vi.waitFor(() =>
+      expect(root.querySelector('app-markdown')?.textContent?.trim()).toBe('First answer'),
+    );
     const renderer = fixture.debugElement.injector.get(AnswerRenderer);
     const toFragment = vi.spyOn(renderer, 'toFragment');
 

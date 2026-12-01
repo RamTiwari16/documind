@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { MarkdownService, provideMarkdown } from 'ngx-markdown';
-import { applyCitations, sanitizeAnswerHtml } from './answer-html';
+import { hideCitationMarkers, sanitizeAnswerHtml } from './answer-html';
 import { AnswerRenderer } from './answer-renderer';
 
 /** What a rendered answer may contain: nothing else may ever appear in it (A9). */
@@ -295,24 +295,18 @@ describe('sanitizeAnswerHtml: what is kept', () => {
   });
 });
 
-describe('applyCitations (A10)', () => {
-  const render = (input: string, available: number[]): DocumentFragment => {
+describe('hideCitationMarkers (A10)', () => {
+  const render = (input: string, sources: number[], unfinished = false): DocumentFragment => {
     const fragment = run(input);
-    applyCitations(fragment, new Set(available));
+    hideCitationMarkers(fragment, { sources: new Set(sources), unfinished });
     return fragment;
   };
-  const buttons = (fragment: DocumentFragment) =>
-    Array.from(fragment.querySelectorAll<HTMLButtonElement>('button'));
 
-  it('turns a [n] the server sent into a button, and keeps the text around it', () => {
+  it('takes a [n] the server sent out of the text, and the space before it', () => {
     const fragment = render('<p>Leave is 24 days [1] and carries over [2].</p>', [1, 2]);
 
-    expect(buttons(fragment).map((b) => b.dataset['n'])).toEqual(['1', '2']);
-    expect(text(fragment)).toBe('Leave is 24 days [1] and carries over [2].');
-    expect(html(fragment)).toBe(
-      '<p>Leave is 24 days <button type="button" class="cite" data-n="1" aria-label="Source 1">[1]</button> and carries over ' +
-        '<button type="button" class="cite" data-n="2" aria-label="Source 2">[2]</button>.</p>',
-    );
+    expect(html(fragment)).toBe('<p>Leave is 24 days and carries over.</p>');
+    expect(fragment.querySelector('button')).toBeNull();
     assertSafe(fragment, 'citations');
   });
 
@@ -322,15 +316,13 @@ describe('applyCitations (A10)', () => {
       [1],
     );
 
-    expect(buttons(fragment).map((b) => b.dataset['n'])).toEqual(['1']);
-    expect(text(fragment)).toContain('unknown [7], big [999]');
+    expect(text(fragment)).toBe('Known, unknown [7], big [999], and not a number [x] [ 1 ] [1.5].');
   });
 
-  it('makes no buttons at all while there are no sources yet (during streaming)', () => {
-    const fragment = render('<p>Streaming [1] [2]</p>', []);
+  it('changes nothing when the answer is finished and no sources were sent', () => {
+    const fragment = render('<p>Plain [1] [2]</p>', []);
 
-    expect(buttons(fragment)).toHaveLength(0);
-    expect(text(fragment)).toBe('Streaming [1] [2]');
+    expect(text(fragment)).toBe('Plain [1] [2]');
   });
 
   it('does not touch a [n] inside a link, inline code or a code block', () => {
@@ -339,10 +331,10 @@ describe('applyCitations (A10)', () => {
       [1],
     );
 
-    expect(buttons(fragment)).toHaveLength(1);
     expect(fragment.querySelector('a')?.textContent).toBe('see [1]');
     expect(fragment.querySelector('code')?.textContent).toBe('x[1]');
     expect(fragment.querySelector('pre')?.textContent).toBe('arr[1]');
+    expect(fragment.querySelector('p:last-child')?.textContent).toBe('real');
   });
 
   it('works inside lists, tables, headings, quotes and bold text', () => {
@@ -351,33 +343,81 @@ describe('applyCitations (A10)', () => {
       [1],
     );
 
-    expect(buttons(fragment)).toHaveLength(5);
+    expect(text(fragment)).not.toContain('[1]');
+    expect(fragment.querySelector('li')?.textContent).toBe('a');
+    expect(fragment.querySelector('td')?.textContent).toBe('b');
+    expect(fragment.querySelector('h3')?.textContent).toBe('c');
+    expect(fragment.querySelector('strong')?.textContent).toBe('e');
   });
 
-  it('handles adjacent markers, a marker at the start and one at the end', () => {
-    const fragment = render('<p>[1][2] middle [1]</p>', [1, 2]);
+  it.each([
+    ['adjacent markers', '<p>One [1][2] two.</p>', 'One two.'],
+    ['markers separated by a comma', '<p>One [1], [2] two.</p>', 'One two.'],
+    ['markers separated by a semicolon', '<p>One [1]; [2]. Two</p>', 'One. Two'],
+    ['markers separated by a space', '<p>One [1] [2].</p>', 'One.'],
+    ['a marker before a comma', '<p>One [1], then two.</p>', 'One, then two.'],
+    ['a marker at the start', '<p>[1] First</p>', ' First'],
+    ['a marker at the end', '<p>Last one [2]</p>', 'Last one'],
+    ['a marker after bold text', '<p><b>Bold</b> [1].</p>', 'Bold.'],
+  ])('leaves no gap behind: %s', (_name, input, expected) => {
+    const fragment = render(input, [1, 2]);
 
-    expect(buttons(fragment).map((b) => b.dataset['n'])).toEqual(['1', '2', '1']);
-    expect(text(fragment)).toBe('[1][2] middle [1]');
+    expect(text(fragment)).toBe(expected);
   });
 
-  it('puts nothing the model wrote into a button: its label and attributes come from the number alone', () => {
-    const fragment = render('<p>x [1] <b title="[1]">y</b></p>', [1]);
-    const [button] = buttons(fragment);
+  it('keeps a marker that is not a source when it sits in a run with ones that are', () => {
+    const fragment = render('<p>Fact [1] [7] more.</p>', [1]);
 
-    expect(
-      Array.from(button.attributes)
-        .map((a) => a.name)
-        .sort(),
-    ).toEqual(['aria-label', 'class', 'data-n', 'type']);
-    expect(button.textContent).toBe('[1]');
+    expect(text(fragment)).toBe('Fact [7] more.');
   });
 
-  it('does not make a button of a marker that only appears after the sanitiser removed an element between its parts', () => {
-    // "[" + removed element + "1]" must not become "[1]" and then a button: the text nodes are separate.
+  it('removes a text node that held nothing but a marker', () => {
+    const fragment = render('<p><em>[1]</em></p>', [1]);
+
+    expect(html(fragment)).toBe('<p><em></em></p>');
+  });
+
+  it('does not hide a marker that only appears after the sanitiser removed an element between its parts', () => {
+    // "[" + removed element + "1]" must not become "[1]" and then be hidden: the text nodes are separate.
     const fragment = render('<p>[<img src=x>1]</p>', [1]);
 
-    expect(buttons(fragment)).toHaveLength(0);
+    expect(text(fragment)).toBe('[1]');
+  });
+
+  describe('while the answer is still arriving or was stopped (no sources yet)', () => {
+    it('hides every well-formed marker, whether or not it is in the list', () => {
+      const fragment = render('<p>Streaming [1] and [7].</p>', [], true);
+
+      expect(text(fragment)).toBe('Streaming and.');
+    });
+
+    it.each([
+      ['an open bracket', '<p>Leave is 24 days [</p>', 'Leave is 24 days'],
+      ['a bracket and a digit', '<p>Leave is 24 days [1</p>', 'Leave is 24 days'],
+      ['a bracket and three digits', '<p>Leave is 24 days [123</p>', 'Leave is 24 days'],
+    ])('hides the start of a marker at the very end: %s', (_name, input, expected) => {
+      const fragment = render(input, [], true);
+
+      expect(text(fragment)).toBe(expected);
+    });
+
+    it('keeps a bracket that is not at the very end', () => {
+      const fragment = render('<p>See [x] and [1 more words</p>', [], true);
+
+      expect(text(fragment)).toBe('See [x] and [1 more words');
+    });
+
+    it('does not shorten finished text that merely ends with a bracket', () => {
+      const fragment = render('<p>Ends with [</p>', [1], false);
+
+      expect(text(fragment)).toBe('Ends with [');
+    });
+
+    it('still leaves a [n] inside code alone', () => {
+      const fragment = render('<p>x</p><pre><code>arr[1]</code></pre>', [], true);
+
+      expect(fragment.querySelector('pre')?.textContent).toBe('arr[1]');
+    });
   });
 });
 
@@ -446,19 +486,27 @@ describe('the whole pipeline: markdown to a safe fragment', () => {
     expect(fragment.querySelector('table td')?.textContent).toBe('Casual');
     expect(fragment.querySelector('a')?.getAttribute('href')).toBe('https://example.test/policy');
     expect(fragment.querySelector('pre code')?.textContent).toContain('let x = 1;');
-    expect(
-      Array.from(fragment.querySelectorAll('button.cite')).map(
-        (b) => (b as HTMLElement).dataset['n'],
-      ),
-    ).toEqual(['1', '2']);
+    expect(fragment.querySelector('p')?.textContent).toBe('You get 24 days.');
+    expect(text(fragment)).not.toContain('[');
     assertSafe(fragment, input);
   });
 
-  it('keeps a [n] that markdown itself would swallow as a reference (no definition, so it stays text)', async () => {
+  it('takes a [n] out that markdown itself would swallow as a reference (no definition, so it stays text)', async () => {
     const fragment = await answerRenderer().toFragment('The answer [1] is here.', new Set([1]));
 
-    expect(fragment.querySelectorAll('button.cite')).toHaveLength(1);
-    expect(text(fragment)).toContain('The answer [1] is here.');
+    expect(text(fragment)).toContain('The answer is here.');
+    expect(fragment.querySelector('button')).toBeNull();
+  });
+
+  it('hides every marker of an answer that is still arriving, and the start of the next one', async () => {
+    const fragment = await answerRenderer().toFragment(
+      'You get 24 days [1] and [',
+      new Set(),
+      true,
+    );
+
+    expect(text(fragment)).toContain('You get 24 days and');
+    expect(text(fragment)).not.toContain('[');
   });
 
   it(

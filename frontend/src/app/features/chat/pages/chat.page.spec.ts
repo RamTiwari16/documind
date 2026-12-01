@@ -444,7 +444,10 @@ describe('ChatPage', () => {
       expect(root.querySelector('.assistant strong')?.textContent).toBe('24 days'),
     );
     expect(root.querySelector('.user')?.textContent).toContain('What is the leave policy?');
-    expect(root.querySelectorAll('button.cite')).toHaveLength(1);
+    expect(root.querySelector('.assistant')?.textContent).not.toContain('[1]');
+    expect(root.querySelector('.sources li')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '1 Leave.pdf, page 3',
+    );
     expect(root.querySelector('app-chat-list a.title')?.getAttribute('aria-current')).toBe('page');
   });
 
@@ -468,7 +471,8 @@ describe('ChatPage', () => {
     await vi.waitFor(() =>
       expect(root.querySelector('.assistant strong')?.textContent).toBe('24 days'),
     );
-    expect(root.querySelector('button.cite')).toBeNull(); // the sources come at the end
+    expect(root.querySelector('.assistant')?.textContent).not.toContain('[1]'); // hidden while it arrives
+    expect(root.querySelector('.sources')).toBeNull(); // the sources come at the end
     expect(root.querySelector('button[aria-label="Stop generating the answer"]')).not.toBeNull();
 
     stream.events.next({
@@ -486,10 +490,11 @@ describe('ChatPage', () => {
     http.expectOne(isChats).flush(paged([summary(CHAT, 'What is the leave policy?')]));
     await fixture.whenStable();
 
-    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
+    await vi.waitFor(() => expect(root.querySelector('.sources li')).not.toBeNull());
     expect(root.querySelector('.sources li')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      '[1] Leave policy.pdf, page 3',
+      '1 Leave policy.pdf, page 3',
     );
+    expect(root.querySelector('.assistant')?.textContent).not.toContain('[1]');
     expect(root.querySelector('button[type=submit]')).not.toBeNull(); // Send is back
   });
 
@@ -576,7 +581,7 @@ describe('ChatPage', () => {
     );
     await fixture.whenStable();
 
-    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
+    await vi.waitFor(() => expect(root.querySelector('.sources li')).not.toBeNull());
     expect(root.querySelector('img, script, a[href^=javascript]')).toBeNull();
     expect(root.querySelector('.sources li')?.textContent).toContain(`${HOSTILE}.pdf`);
     expect((window as unknown as Record<string, unknown>)['__pwned']).toBeUndefined();
