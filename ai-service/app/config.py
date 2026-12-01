@@ -197,12 +197,12 @@ class Settings(BaseSettings):
             for attempt in range(max(0, attempts - 1))
         )
         fallback = self.ollama_timeout_seconds if has_gemini and self.ollama_model else 0.0
-        # The classifier runs first and then the rewrite; both have the small-model time limit. With
-        # tools configured a first tool choice sits between them: when it ends in "no tool" (or
-        # fails)
-        # no `tool` event has been sent yet, so nothing resets the relay's timer. Once a tool event
-        # has been sent every later gap is shorter than this (the loop sends one at every step:
-        # `tests/unit/test_tool_gap_bound.py`).
+        # The classifier and the rewrite run side by side (ADR-023), but the worst case is still two
+        # calls in a row (the rewrite is asked for again after a breaker trial); each has the
+        # small-model time limit. With tools configured a first tool choice sits between them: when
+        # it ends in "no tool" (or fails) no `tool` event has been sent yet, so nothing resets the
+        # relay's timer. Once a tool event has been sent every later gap is shorter than this (the
+        # loop sends one at every step: `tests/unit/test_tool_gap_bound.py`).
         small_model_calls = (3 if self.tools_base_url else 2) * self.rewrite_timeout_seconds
         return (
             small_model_calls

@@ -291,6 +291,64 @@ tr:hover .dm-avatar {
   transform: scale(1.1) rotate(-6deg);
 }
 
+// ---- the list that opens under a native <select>. Browsers with customisable selects (Chrome and Edge 135 and later: `appearance:
+// base-select`) get it drawn in the console style: rounded, outlined, in the page's palette, the chosen row on `sunk`. The other
+// browsers keep their own list, and `option` still carries the palette's colours for them (a dark list must never get dark text).
+// Used by every native select in the app: the pills, `.dm-select`, and the ones inside a Material field (styles.scss).
+@mixin dm-select-popup {
+  option {
+    background: var(--dm-raised);
+    color: var(--dm-ink);
+  }
+
+  @supports (appearance: base-select) {
+    &,
+    &::picker(select) {
+      appearance: base-select;
+    }
+
+    &::picker(select) {
+      box-sizing: border-box;
+      margin-block: 0.3rem;
+      padding: 0.3rem;
+      border: 1px solid var(--dm-border);
+      border-radius: 0.85rem;
+      background: var(--dm-raised);
+      color: var(--dm-ink);
+      box-shadow: 0 14px 30px -12px rgb(0 0 0 / 0.5);
+    }
+
+    option {
+      padding: 0.5rem 0.75rem;
+      border-radius: 0.55rem;
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+
+      &:hover,
+      &:focus-visible {
+        background: var(--dm-sunk);
+      }
+
+      // The keyboard ring stays (it is the only mark of where you are, WCAG 2.4.7) but sits inside the rounded list, not over its edge.
+      &:focus-visible {
+        outline-offset: -2px;
+      }
+
+      &:checked {
+        background: var(--dm-sunk);
+        font-weight: 700;
+      }
+
+      &:disabled {
+        color: var(--dm-faint);
+        cursor: default;
+      }
+    }
+  }
+}
+
 // ---- a pill that is a real <select>: ink for the strongest level, sunk for the middle, plain for the lowest (`data-level`)
 .dm-pick {
   position: relative;
@@ -352,9 +410,15 @@ tr:hover .dm-avatar {
     background: var(--dm-sunk);
   }
 
-  option {
-    background: var(--dm-raised);
-    color: var(--dm-ink);
+  select {
+    @include dm-select-popup;
+  }
+
+  // The pill draws its own chevron (`::after` above): the customisable select's own icon would be a second one.
+  @supports (appearance: base-select) {
+    select::picker-icon {
+      display: none;
+    }
   }
 }
 
@@ -373,10 +437,30 @@ tr:hover .dm-avatar {
     border-color 0.2s ease,
     box-shadow 0.2s ease;
 
+  @include dm-select-popup;
+
   &:focus-visible {
     border-color: var(--dm-ink);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--dm-ink) 18%, transparent);
     outline: none;
+  }
+
+  @supports (appearance: base-select) {
+    // The select itself is a flex button in this mode: the text takes the room and the chevron sits at the end.
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    cursor: pointer;
+
+    &::picker-icon {
+      color: var(--dm-muted);
+      transition: rotate 0.2s var(--dm-ease);
+    }
+
+    &:open::picker-icon {
+      rotate: 180deg;
+    }
   }
 }
 

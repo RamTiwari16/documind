@@ -7,7 +7,6 @@ import {
   effect,
   inject,
   input,
-  output,
 } from '@angular/core';
 import { AnswerRenderer } from './answer-renderer';
 
@@ -19,7 +18,6 @@ import { AnswerRenderer } from './answer-renderer';
 @Component({
   selector: 'app-markdown',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '(click)': 'onClick($event)' },
   styles: `
     :host {
       display: block;
@@ -82,30 +80,15 @@ import { AnswerRenderer } from './answer-renderer';
       padding-inline-start: 0.75rem;
       border-inline-start: 3px solid var(--dm-rule);
     }
-    :host ::ng-deep button.cite {
-      font-family: var(--dm-mono);
-      font-size: 0.75em;
-      font-weight: 700;
-      color: var(--dm-ink);
-      background: var(--dm-sunk);
-      border: 0;
-      border-radius: 4px;
-      padding: 0.05rem 0.35rem;
-      margin: 0 0.1rem;
-      cursor: pointer;
-      transition: background-color 0.2s ease;
-    }
-    :host ::ng-deep button.cite:hover {
-      background: var(--dm-rule);
-    }
   `,
   template: '',
 })
 export class MarkdownViewComponent {
   readonly text = input.required<string>();
-  /** The numbers of the sources of this answer (`[n]` becomes a button only for these). */
+  /** The numbers of the sources of this answer: only these `[n]` markers are taken out of the shown text. */
   readonly citations = input<readonly number[]>([]);
-  readonly citationSelected = output<number>();
+  /** True while the answer is still arriving or was stopped (its sources are not known): every `[n]` marker is hidden then. */
+  readonly unfinished = input(false);
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly renderer = inject(AnswerRenderer);
@@ -122,6 +105,7 @@ export class MarkdownViewComponent {
     effect(() => {
       this.text();
       this.citationKey();
+      this.unfinished();
       this.schedule();
     });
 
@@ -131,14 +115,6 @@ export class MarkdownViewComponent {
         cancelAnimationFrame(this.frame);
       }
     });
-  }
-
-  protected onClick(event: MouseEvent): void {
-    const button = (event.target as Element | null)?.closest('button.cite');
-    const n = Number(button instanceof HTMLElement ? button.dataset['n'] : NaN);
-    if (this.citations().includes(n)) {
-      this.citationSelected.emit(n);
-    }
   }
 
   private schedule(): void {
@@ -152,7 +128,11 @@ export class MarkdownViewComponent {
 
   private async paint(): Promise<void> {
     const mine = ++this.latest;
-    const fragment = await this.renderer.toFragment(this.text(), new Set(this.citations()));
+    const fragment = await this.renderer.toFragment(
+      this.text(),
+      new Set(this.citations()),
+      this.unfinished(),
+    );
     if (mine === this.latest) {
       this.host.nativeElement.replaceChildren(fragment);
     }

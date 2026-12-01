@@ -239,11 +239,16 @@ Taken from [PROGRESS.md](PROGRESS.md); nothing below is a claim about the curren
   Application 830, Integration 753 (broker tests excluded in that run), Angular 971 plus 58 architecture tests, compose checker 53 of 53.
   The .NET integration tests ran on LocalDB, not on a TCP SQL Server.
 - **The Docker stack** first ran on 2026-11-18 (images built, 26 of 26 smoke checks through nginx, including a real PDF reaching Ready with the
-  real embedding model). The Playwright suite ran against Docker and nginx in M4b and M5 (55 passed, 1 skipped at M5, 2026-11-24).
-  **It has not run for M6 or M7**: Docker Desktop cannot start on the development machine (WSL2 is not enabled). The M6 tool path, nginx's
-  handling of `/internal`, and the new `e2e/tools.spec.ts` have never been run end to end.
+  real embedding model). The Playwright suite ran against Docker and nginx in M4b and M5 (55 passed, 1 skipped at M5, 2026-11-24); **it has not run since**, and
+  `e2e/tools.spec.ts` has never run. On **2026-12-01** Docker Desktop started and the stack was built and run again for the first time since M5: all containers came up
+  (after a start-up race on a restart, see PROGRESS.md), the app and the API answered, nginx does not forward `/internal` (a browser gets the Angular page, a POST gets 405;
+  the API's own port answers 401 without the key), the admin screens and two real chat turns were driven in a browser, and Qdrant, the local embedding model and Gemini all
+  took part in a real turn. The M6 tool path has still not been run end to end.
 - **The real Gemini model** ran the intent, rewrite, summary and tool-choice schemas and several full turns, but on the final M5 code only about half of the
-  real-model checks ran because the free-tier quota ran out; the Ollama fallback and the circuit breaker have never run against a failing real model.
+  real-model checks ran because the free-tier quota ran out. On 2026-12-01 it answered a first question and then, for a follow-up, returned `503 Service Unavailable`
+  to every call for about 17 seconds: the circuit breaker opened after five failures and the person saw the fixed "not available right now" message. That is the
+  breaker's first run against a failing real model. The Ollama fallback has never run (no local model is configured). The free tier's own latency is the main cause of
+  slow answers: the same call took from 1 second to 58 seconds ([ADR-023](docs/adr/023-answer-display-earlier-rewrite-and-dropdowns.md)).
 - **GitHub Actions has never run**: nothing has been pushed. The CI jobs, including the gitleaks scan and the Playwright step, are unproven.
 - **The evaluation** ran locally twice on 2026-11-30 against real Gemini (above). Not covered: Qdrant itself (the evaluation uses an in-memory store), the tools, and the
   nightly workflow in GitHub Actions.
