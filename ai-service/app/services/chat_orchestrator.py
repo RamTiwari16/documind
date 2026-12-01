@@ -113,6 +113,9 @@ logger = logging.getLogger(__name__)
 NO_MODEL: Final = "none"  # `meta.model` and `meta.templateVersion` when no LLM is involved
 DIRECT_VERSION: Final = "direct.v1"  # `meta.templateVersion` of a fixed reply
 
+# Handlers that never search: the early follow-up rewrite is of no use to them.
+_NO_SEARCH_HANDLERS: Final = frozenset({Handler.REFUSE, Handler.DIRECT, Handler.MEMORY})
+
 _MEMORY_VERDICT_FLAGS: Final[dict[MemoryVerdict, str]] = {
     MemoryVerdict.PII: guardrails.MEMORY_REJECTED_PII,
     MemoryVerdict.INJECTION: guardrails.MEMORY_REJECTED_INJECTION,
@@ -174,15 +177,25 @@ class _Turn:
         return DoneEvent(self.tokens_in, self.tokens_out, fallback_used, tuple(self.flags))
 
     def discard_rewrite(self) -> None:
-        """A rewrite nobody is going to use (the turn ended on another path, or the client left):
-        cancel it and make sure its outcome is never reported as an unretrieved exception."""
+        """A rewrite nobody is going to use (the turn went another way, ended, or the client left).
+
+        Still running: cancelled, and its tokens are not counted (the call is abandoned). Already
+        finished: its tokens are counted, because the call was made. Failed: only the type of the
+        error is logged, and the outcome is marked as retrieved so nothing warns about it later."""
         pending, self.rewrite = self.rewrite, None
         if pending is None:
             return
         if not pending.done():
             pending.cancel()
-        elif not pending.cancelled():
-            pending.exception()  # marks it retrieved: nothing waits for it, and nothing should warn
+            return
+        if pending.cancelled():
+            return
+        error = pending.exception()
+        if error is not None:
+            logger.warning("unused follow-up rewrite failed: %s", type(error).__name__)
+            return
+        used = pending.result()
+        self.spend(used.tokens_in, used.tokens_out)
 
 
 class ChatOrchestrator:
@@ -286,9 +299,12 @@ class ChatOrchestrator:
             if result is not None:
                 self._absorb(turn, result)
                 if result.action != "fall_back":
+                    turn.discard_rewrite()  # answered from the tools: no search will use it
                     async for event in self._after_tools(request, result, turn):
                         yield event
                     return
+        if handler in _NO_SEARCH_HANDLERS:
+            turn.discard_rewrite()
         if handler is Handler.REFUSE:
             turn.flag(guardrails.OUT_OF_SCOPE)
             async for event in self._fixed_reply(direct_reply(turn.intent, request.user), turn):
@@ -384,6 +400,11 @@ class ChatOrchestrator:
             rewrite = await self._rewrite_call(request, history)
         else:
             rewrite = await pending
+            if rewrite.circuit_open:
+                # Refused at once, with no call: after a cooldown the classifier beside it took the
+                # breaker's single trial call. If that call succeeded the breaker is closed now, so
+                # ask once more (still open: it is refused again at once, with no call and no wait).
+                rewrite = await self._rewrite_call(request, history)
         turn.spend(rewrite.tokens_in, rewrite.tokens_out)
         question = rewrite.question
         if rewrite.flag:

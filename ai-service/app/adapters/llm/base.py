@@ -116,6 +116,14 @@ class LlmUnavailableError(LlmError):
     retryable = True
 
 
+class LlmCircuitOpenError(LlmUnavailableError):
+    """The provider was skipped without a call because its circuit breaker is open. Not retryable:
+    a caller that retries after a pause would only wait for nothing. After the cooldown one call
+    gets a trial; a call that is refused at the same moment may well succeed a little later."""
+
+    retryable = False
+
+
 class LlmSafetyBlockedError(LlmError):
     """The provider refused the prompt or stopped the answer for safety reasons. Not retried."""
 

@@ -75,9 +75,7 @@ async def test_a_first_question_is_classified_then_answered_and_never_rewritten(
     assert shape(events) == ["meta", "token", "citations", "done"]
 
 
-async def test_a_follow_up_is_classified_on_the_original_words_then_rewritten_then_answered() -> (
-    None
-):
+async def test_a_follow_up_is_classified_on_the_original_words_and_searched_as_rewritten() -> None:
     store = await hr_and_finance_store()
     embedder = KeywordEmbedder()
     llm = FakeLlmClient(
@@ -93,17 +91,22 @@ async def test_a_follow_up_is_classified_on_the_original_words_then_rewritten_th
         smart(store, llm, embedder=embedder), make_request("What about page 5?", history=history)
     )
 
+    # The order of the REQUESTS holds for this instant fake. In production the rewrite starts with
+    # the classifier (ADR-023; `test_turn_parallel_rewrite.py` proves the overlap).
     assert [request.task for request in llm.requests] == ["intent", "rewrite", "answer"]
     classified = "\n".join(message.content for message in llm.requests[0].messages)
     assert "What about page 5?" in classified
-    assert "What is the leave policy on page 5?" not in classified  # the rewrite comes later
+    assert "What is the leave policy on page 5?" not in classified  # it never sees the rewrite
     assert embedder.query_calls == [["What is the leave policy on page 5?"]]
 
 
 @pytest.mark.parametrize("intent", [*DIRECT_INTENTS, "out_of_scope"])
-async def test_a_direct_or_refused_turn_with_history_makes_one_call_and_no_rewrite(
+async def test_with_an_instant_model_a_direct_or_refused_turn_calls_only_the_classifier(
     intent: str,
 ) -> None:
+    # Holds only for a model that answers at once: the rewrite task is cancelled before its first
+    # step. A real model takes time, so the rewrite IS started and then cancelled, one small-model
+    # call more than before (ADR-023). That contract is tested in `test_turn_parallel_rewrite.py`.
     store = await hr_and_finance_store()
     llm = FakeLlmClient([intent_reply(intent)])
     history = [("user", "Hello"), ("assistant", "Hi, how can I help?")]

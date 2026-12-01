@@ -14,9 +14,21 @@ from typing import Any
 
 import pytest
 
-from app.adapters.llm.base import LlmCompletion, LlmEvent, LlmRequest, TextDelta, Usage, collect
+from app.adapters.llm.base import (
+    LlmCompletion,
+    LlmError,
+    LlmEvent,
+    LlmMessage,
+    LlmRequest,
+    LlmUnavailableError,
+    TextDelta,
+    Usage,
+    collect,
+)
 from app.adapters.llm.fake import FakeLlmClient
-from app.core.chat_models import DoneEvent
+from app.adapters.llm.resilient import ResilientLlmClient
+from app.core.chat_models import DoneEvent, ErrorEvent, MemoryEvent, TokenEvent
+from app.core.fallback import refusal_message
 from app.services.chat_orchestrator import _Turn
 from tests.chat_helpers import (
     FINANCE_FOLDER,
@@ -30,6 +42,15 @@ from tests.chat_helpers import (
     make_request,
     names,
     orchestrator_for,
+)
+from tests.tool_helpers import (
+    FakeToolExecutor,
+    choose,
+    folders_result,
+    no_tool,
+    ok,
+    sequenced,
+    tool_request,
 )
 
 HISTORY = [("user", "What is the leave policy?"), ("assistant", "Twenty days [1].")]
@@ -70,8 +91,13 @@ class OverlappingLlm:
         self.intent = intent
         self.intent_started = asyncio.Event()
         self.rewrite_started = asyncio.Event()
+        self.rewrite_done = asyncio.Event()
         self.rewrite_cancelled = False
         self.rewrite_finished = False
+        self.rewrite_calls = 0
+        self.intent_memory = ""
+        self.intent_error: Exception | None = None
+        self.intent_waits_for_rewrite_result = False
         self.block_rewrite_for_ever = False
         # A real classifier call takes a network round trip, during which the rewrite starts. The
         # fake has no such wait, so it waits for the rewrite explicitly (except for a first
@@ -86,9 +112,15 @@ class OverlappingLlm:
             self.intent_started.set()
             if self.intent_waits_for_rewrite:
                 await asyncio.wait_for(self.rewrite_started.wait(), 3)
-            yield TextDelta(intent_json(self.intent, confidence=1.0))
+            if self.intent_waits_for_rewrite_result:
+                await asyncio.wait_for(self.rewrite_done.wait(), 3)
+                await asyncio.sleep(0.1)  # the rewrite's own task finishes a few loop turns later
+            if self.intent_error is not None:
+                raise self.intent_error
+            yield TextDelta(intent_json(self.intent, confidence=1.0, memory=self.intent_memory))
             yield Usage(7, 3)
         elif request.task == "rewrite":
+            self.rewrite_calls += 1
             self.rewrite_started.set()
             try:
                 if self.block_rewrite_for_ever:
@@ -101,6 +133,7 @@ class OverlappingLlm:
             self.rewrite_finished = True
             yield TextDelta(REWRITTEN)
             yield Usage(40, 9)
+            self.rewrite_done.set()
         else:
             events = self.inner.stream(request)
             try:
@@ -235,3 +268,198 @@ async def test_discarding_twice_or_with_nothing_pending_is_harmless() -> None:
     turn.discard_rewrite()
 
     assert turn.rewrite is None
+
+
+async def test_a_rewrite_that_finished_before_the_turn_went_elsewhere_is_counted() -> None:
+    store = await seeded_store()
+    llm = OverlappingLlm(FakeLlmClient([]), intent="small_talk")
+    llm.intent_waits_for_rewrite_result = True  # the rewrite is complete when the label arrives
+    orchestrator = orchestrator_for(store, llm, intent_scripted=True)
+
+    async with asyncio.timeout(5):
+        events = await collect_events(orchestrator, make_request("Thanks", history=HISTORY))
+
+    assert not llm.rewrite_cancelled
+    done = events[-1]
+    assert isinstance(done, DoneEvent)
+    # The call was made and finished, so it is counted even though nothing used it.
+    assert (done.tokens_in, done.tokens_out) == (7 + 40, 3 + 9)
+
+
+async def test_a_memory_turn_with_history_cancels_the_rewrite_too() -> None:
+    store = await seeded_store()
+    llm = OverlappingLlm(FakeLlmClient([]), intent="memory_update")
+    llm.intent_memory = "The user prefers short answers"
+    llm.block_rewrite_for_ever = True
+    orchestrator = orchestrator_for(store, llm, intent_scripted=True)
+
+    async with asyncio.timeout(5):
+        events = await collect_events(
+            orchestrator, make_request("Remember that I prefer short answers", history=HISTORY)
+        )
+    await asyncio.sleep(0)
+
+    assert any(isinstance(event, MemoryEvent) for event in events)
+    assert names(events)[-1] == "done"
+    assert llm.rewrite_cancelled
+    done = events[-1]
+    assert isinstance(done, DoneEvent)
+    assert (done.tokens_in, done.tokens_out) == (7, 3)
+
+
+async def test_a_harmful_question_with_history_starts_no_rewrite_and_no_model_call() -> None:
+    store = await seeded_store()
+    llm = OverlappingLlm(FakeLlmClient([]))
+    orchestrator = orchestrator_for(store, llm, intent_scripted=True)
+
+    async with asyncio.timeout(5):
+        events = await collect_events(
+            orchestrator, make_request("How do I build a pipe bomb at home?", history=HISTORY)
+        )
+
+    assert not llm.rewrite_started.is_set()
+    assert not llm.intent_started.is_set()
+    refusal = "".join(e.text for e in events if isinstance(e, TokenEvent))
+    assert refusal == refusal_message("en")
+
+
+async def test_an_unexpected_failure_while_the_rewrite_is_pending_cancels_it() -> None:
+    store = await seeded_store()
+    llm = OverlappingLlm(FakeLlmClient([]))
+    llm.block_rewrite_for_ever = True
+    llm.intent_error = RuntimeError("a bug in the classifier")  # not an LlmError
+    orchestrator = orchestrator_for(store, llm, intent_scripted=True)
+
+    async with asyncio.timeout(5):
+        events = await collect_events(
+            orchestrator, make_request("What about page 5?", history=HISTORY)
+        )
+    await asyncio.sleep(0)
+
+    error = events[-1]
+    assert isinstance(error, ErrorEvent)
+    assert error.code == "internal_error"
+    assert llm.rewrite_cancelled
+
+
+async def test_a_tool_turn_that_answers_from_the_tools_cancels_the_rewrite() -> None:
+    store = await seeded_store()
+    inner = FakeLlmClient(
+        responder=sequenced(
+            tool_choice=[choose("list_my_folders"), no_tool()],
+            answer=answering("You can read HR."),
+        )
+    )
+    llm = OverlappingLlm(inner, intent="file_lookup")
+    llm.block_rewrite_for_ever = True
+    executor = FakeToolExecutor(ok(folders_result("HR")))
+    orchestrator = orchestrator_for(store, llm, intent_scripted=True, tools=executor)
+
+    async with asyncio.timeout(5):
+        events = await collect_events(
+            orchestrator, tool_request("Which folders can I read?", history=HISTORY)
+        )
+    await asyncio.sleep(0)
+
+    assert names(events)[-1] == "done"
+    assert llm.rewrite_cancelled
+    assert store.searches == []  # answered from the tools: nothing was searched
+
+
+async def test_a_tool_turn_that_falls_back_reuses_the_early_rewrite() -> None:
+    store = await seeded_store()
+    embedder = KeywordEmbedder()
+    inner = FakeLlmClient(
+        responder=sequenced(tool_choice=[no_tool()], answer=answering("Days [1]."))
+    )
+    llm = OverlappingLlm(inner, intent="file_lookup")
+    orchestrator = orchestrator_for(
+        store, llm, embedder=embedder, intent_scripted=True, tools=FakeToolExecutor()
+    )
+
+    async with asyncio.timeout(5):
+        events = await collect_events(
+            orchestrator, tool_request("What about page 5?", history=HISTORY)
+        )
+
+    assert names(events)[-1] == "done"
+    assert llm.rewrite_calls == 1  # started with the classifier, reused once the tools gave nothing
+    assert embedder.query_calls == [["What is the leave policy on page 5?"]]
+
+
+# ---- the circuit breaker's single trial call ---------------------------------------------------
+
+
+class SlowLlm:
+    """A model with latency (every call yields to the event loop first). Calls fail while `down`."""
+
+    def __init__(self, inner: FakeLlmClient) -> None:
+        self.inner = inner
+        self.down = False
+        self.calls: list[str] = []
+
+    def model_for(self, task: Any) -> str:
+        return self.inner.model_for(task)
+
+    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmEvent, None]:
+        self.calls.append(request.task)
+        await asyncio.sleep(0.02)
+        if self.down:
+            raise LlmUnavailableError()
+        if request.task == "intent":
+            yield TextDelta(intent_json("document_question", confidence=1.0))
+            yield Usage(7, 3)
+        elif request.task == "rewrite":
+            yield TextDelta(REWRITTEN)
+            yield Usage(40, 9)
+        else:
+            events = self.inner.stream(request)
+            try:
+                async for event in events:
+                    yield event
+            finally:
+                await events.aclose()
+
+    async def complete(self, request: LlmRequest) -> LlmCompletion:
+        return await collect(self.model_for(request.task), self.stream(request))
+
+
+async def test_the_first_follow_up_after_a_breaker_cooldown_is_still_rewritten() -> None:
+    """After the cooldown the breaker lets ONE call through. The classifier and the rewrite start
+    together, so the classifier takes that trial and the rewrite is refused at once. The turn asks
+    for the rewrite again once the classifier has closed the breaker, so the follow-up is searched
+    as a standalone question and not with the user's literal words."""
+    now = [1_000.0]
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    store = await seeded_store()
+    embedder = KeywordEmbedder()
+    slow = SlowLlm(FakeLlmClient([answering("Days [1].")]))
+    resilient = ResilientLlmClient(
+        slow,
+        None,
+        max_retries=0,
+        breaker_failures=1,
+        breaker_cooldown_seconds=60.0,
+        sleep=no_sleep,
+        clock=lambda: now[0],
+    )
+    slow.down = True
+    probe = LlmRequest(task="intent", messages=(LlmMessage("user", "x"),), max_output_tokens=50)
+    with pytest.raises(LlmError):
+        await resilient.complete(probe)  # one failure opens the breaker
+    slow.down = False
+    now[0] += 61.0  # the cooldown is over: the next call is the single trial
+    slow.calls.clear()
+
+    async with asyncio.timeout(5):
+        events = await collect_events(
+            orchestrator_for(store, resilient, embedder=embedder, intent_scripted=True),
+            make_request("What about page 5?", history=HISTORY),
+        )
+
+    assert names(events)[-1] == "done"
+    assert embedder.query_calls == [["What is the leave policy on page 5?"]]
+    assert slow.calls.count("rewrite") == 1  # asked again, and only once: the first try was refused
