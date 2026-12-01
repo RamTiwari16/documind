@@ -10,8 +10,8 @@ The order of the work is the order of the spec, and it is what makes the permiss
    chooses among things the caller may already do. When there is history, the follow-up rewrite
    (step 4) is started at the same moment: it needs only the history and the question, so it no
    longer waits for the label (a document question waits for the longer of the two calls, not
-   for both). A turn that does not reach the document path cancels it, and its tokens are never
-   counted:
+   for both). A turn that does not reach the document path cancels it; a rewrite still running is
+   not counted, one that had already finished is (the call was made):
    * `memory_update` (with a trigger phrase in the question): the memory rules decide; a `memory`
      event and a fixed confirmation, or a fixed refusal. No search, no answer model.
    * `identity`, `app_help`, `small_talk`, `admin_query`: a fixed text, no model, no search.

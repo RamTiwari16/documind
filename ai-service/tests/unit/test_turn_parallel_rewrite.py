@@ -103,6 +103,9 @@ class OverlappingLlm:
         # fake has no such wait, so it waits for the rewrite explicitly (except for a first
         # question, where no rewrite is meant to start).
         self.intent_waits_for_rewrite = True
+        # Whether the rewrite had already been cancelled when the answer model was asked (None: it
+        # was not asked). A cancel at the end of the turn would also pass a check made afterwards.
+        self.rewrite_cancelled_at_answer: bool | None = None
 
     def model_for(self, task: Any) -> str:
         return self.inner.model_for(task)
@@ -135,6 +138,10 @@ class OverlappingLlm:
             yield Usage(40, 9)
             self.rewrite_done.set()
         else:
+            if request.task == "answer" and self.rewrite_cancelled_at_answer is None:
+                for _ in range(3):  # let a cancel that was asked for reach the rewrite's task
+                    await asyncio.sleep(0)
+                self.rewrite_cancelled_at_answer = self.rewrite_cancelled
             events = self.inner.stream(request)
             try:
                 async for event in events:
@@ -363,6 +370,9 @@ async def test_a_tool_turn_that_answers_from_the_tools_cancels_the_rewrite() -> 
 
     assert names(events)[-1] == "done"
     assert llm.rewrite_cancelled
+    # Cancelled when the route was known (before the answer model was asked), not only when the turn
+    # ended: a tool turn can take longer than the rewrite.
+    assert llm.rewrite_cancelled_at_answer is True
     assert store.searches == []  # answered from the tools: nothing was searched
 
 
