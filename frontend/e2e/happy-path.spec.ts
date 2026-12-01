@@ -111,7 +111,7 @@ test.describe('chat', () => {
 
   test.skip(REAL_LLM, 'a real model answers in the other test; a scripted answer would hide it');
 
-  test('shows the answer with its sources: a [n] marker is a button, and clicking it points at the source', async ({
+  test('shows the answer with its sources listed under it, without the [n] markers', async ({
     page,
   }) => {
     await scriptAnswer(
@@ -135,19 +135,12 @@ test.describe('chat', () => {
     await ask(page, 'How many days of paid leave do I get?');
 
     await expect(page.getByText('24 days')).toBeVisible();
-    const cite = page.getByRole('button', { name: 'Source 1' });
-    await expect(cite).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Source 7' })).toHaveCount(0); // not a source the server sent
-    await expect(page.getByText('a claim nobody sourced [7]')).toBeVisible(); // still readable text
     await expect(page.getByRole('list', { name: 'Sources' })).toContainText(
-      '[1] Leave policy.pdf, page 3',
+      'Leave policy.pdf, page 3',
     );
-
-    await cite.click();
-    await expect(page.getByRole('list', { name: 'Sources' }).getByRole('listitem')).toHaveAttribute(
-      'aria-current',
-      'true',
-    );
+    await expect(page.getByRole('button', { name: 'Source 1' })).toHaveCount(0); // no marker buttons any more
+    await expect(page.getByText('of paid leave,')).toBeVisible(); // the sourced marker is gone from the sentence
+    await expect(page.getByText('a claim nobody sourced [7]')).toBeVisible(); // not a source the server sent: still readable text
     await expect(page).toHaveURL(/\/chat\/[0-9a-f-]{36}$/); // the new chat got its own address, and the answer stayed
   });
 
