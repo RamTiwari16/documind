@@ -69,6 +69,14 @@ html {
   --mat-sys-error: var(--dm-error);
   --mat-sys-inverse-surface: var(--dm-ink);
   --mat-sys-inverse-on-surface: var(--dm-surface);
+
+  // A native <select> inside a Material field: Material colours its options with `--mat-sys-neutral10` (near black) whatever the theme is, so
+  // on the Night list (dark) the names were unreadable. They follow the palette now.
+  --mat-form-field-select-option-text-color: var(--dm-ink);
+  --mat-form-field-select-disabled-option-text-color: var(--dm-faint);
+
+  // The corner of the account and theme menu (a menu panel reads it); the select panel is rounded in the rule below.
+  --mat-menu-container-shape: 0.85rem;
 }
 
 // The console look (ADR-016): the Agent Console template's four palettes, one rule each. Sage is the default (no attribute means sage), and
@@ -145,6 +153,38 @@ body {
   font: var(--mat-sys-body-large);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+// Dropdown panels (the account and theme menu, a Material select): Material draws them in the overlay, outside the page's own rules.
+// Without an edge a panel melted into the card behind it on the Night palette; now it is a raised, outlined, rounded list on every palette.
+.mat-mdc-select-panel,
+.mat-mdc-menu-panel {
+  border: 1px solid var(--dm-border);
+  background: var(--dm-raised);
+  box-shadow: 0 14px 30px -12px rgb(0 0 0 / 0.5);
+}
+
+// Material rounds a select panel at the bottom only (and at the top when it opens upwards) with a rule of the same weight that is added to
+// the page later, so the class is repeated until this one wins. The menu panel takes its corner from a token (set above).
+.mat-mdc-select-panel.mat-mdc-select-panel.mat-mdc-select-panel {
+  padding: 0.3rem;
+  border-radius: 0.85rem;
+}
+
+.mat-mdc-option {
+  border-radius: 0.55rem;
+}
+
+// A native select inside a Material field gets the same list as the others (and its own chevron stays: Material draws one). The class is
+// written twice on purpose: Material sets `appearance: none` on the same selector, and its styles are added to the page after these.
+select.mat-mdc-form-field-input-control.mat-mdc-form-field-input-control {
+  @include console-pages.dm-select-popup;
+
+  @supports (appearance: base-select) {
+    &::picker-icon {
+      display: none;
+    }
+  }
 }
 
 h1 {
