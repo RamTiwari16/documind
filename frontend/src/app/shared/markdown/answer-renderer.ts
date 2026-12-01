@@ -33,8 +33,15 @@ export class AnswerRenderer {
     citations: ReadonlySet<number>,
     unfinished = false,
   ): Promise<DocumentFragment> {
+    // Shown as plain text (inert): the markers go from it too, or `[5]` would stay beside a list that is numbered 1, 2, 3.
+    const plain = (): DocumentFragment => {
+      const fragment = plainText(markdown);
+      hideCitationMarkers(fragment, { sources: citations, unfinished });
+      return fragment;
+    };
+
     if (markdown.length > MAX_RENDERED_CHARS || QUOTE_RUN.test(markdown)) {
-      return plainText(markdown);
+      return plain();
     }
 
     try {
@@ -44,13 +51,13 @@ export class AnswerRenderer {
       const html = await parsed;
       const fragment = sanitizeAnswerHtml(html);
       if (depthOf(fragment) > MAX_NESTING) {
-        return plainText(markdown);
+        return plain();
       }
 
       hideCitationMarkers(fragment, { sources: citations, unfinished });
       return fragment;
     } catch {
-      return plainText(markdown);
+      return plain();
     }
   }
 }
