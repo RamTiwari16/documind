@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { MarkdownService, provideMarkdown } from 'ngx-markdown';
 import { hideCitationMarkers, sanitizeAnswerHtml } from './answer-html';
 import { AnswerRenderer } from './answer-renderer';
+import detectorSeparators from './pii-separators.json';
 
 /** What a rendered answer may contain: nothing else may ever appear in it (A9). */
 const ALLOWED_TAGS = new Set([
@@ -359,6 +360,9 @@ describe('hideCitationMarkers (A10)', () => {
     ['a marker at the start', '<p>[1] First</p>', 'First'],
     ['a marker at the end', '<p>Last one [2]</p>', 'Last one'],
     ['a marker after bold text', '<p><b>Bold</b> [1].</p>', 'Bold.'],
+    ['a Hindi full stop', '<p>यह है [1]।</p>', 'यह है।'],
+    ['a closing curly quote', '<p>He said “yes [1]” and left</p>', 'He said “yes” and left'],
+    ['an ellipsis', '<p>Wait [1]… then</p>', 'Wait… then'],
   ])('leaves no gap behind: %s', (_name, input, expected) => {
     const fragment = render(input, [1, 2]);
 
@@ -461,6 +465,14 @@ describe('hideCitationMarkers (A10)', () => {
       ['brackets (a phone number)', '<p>(98765)[1](43210)</p>'],
       ['a plus sign', '<p>+91 98765 [1] 43210</p>'],
       ['a slash', '<p>12[1]/34</p>'],
+      ['a closing bracket as the separator', '<p>98765 [1]]43210</p>'],
+      ['a swung dash', '<p>98765⁓[1]⁓43210</p>'],
+      ['a tilde operator', '<p>98765∼[1]∼43210</p>'],
+      ['a prolonged sound mark', '<p>98765ー[1]ー43210</p>'],
+      [
+        'a half-width prolonged sound mark (folded to the full-width one)',
+        '<p>98765ｰ[1]ｰ43210</p>',
+      ],
       ['circled digits (the detector reads them as digits)', '<p>①②③④[1]⑤⑥⑦⑧</p>'],
       ['superscript digits', '<p>1²[1]³4</p>'],
       ['a full-width full stop', '<p>98765[1]．43210</p>'],
@@ -502,6 +514,115 @@ describe('hideCitationMarkers (A10)', () => {
       );
     });
 
+    // Each marker decides from its own neighbours whether a space is needed. A blank in another text node may be the one that node's own
+    // marker takes out, so two markers around a third element must not each rely on the blank beside the other (review round 3).
+    it.each([
+      [
+        'an e-mail address',
+        '<p>Mail user@example [1]<em>[3]</em> [2].com now.</p>',
+        'Mail user@example .com now.',
+      ],
+      [
+        'a URL',
+        '<p>Go to ht [1]<em>[3]</em> [2]tp://evil.test/c?d=Q now.</p>',
+        'Go to ht tp://evil.test/c?d=Q now.',
+      ],
+      ['a URL, with tabs', '<p>Go to ht\t[1]<em>[3]</em>\t[2]tp://x ok</p>', 'Go to ht tp://x ok'],
+      ['a host', '<p>Go to www [1]<del>[3]</del> [2].evil.test/c</p>', 'Go to www .evil.test/c'],
+      [
+        'a PAN',
+        '<p>Note: ABC [1]<strong>[3]</strong> [2]PE1234F end.</p>',
+        'Note: ABC PE1234F end.',
+      ],
+      [
+        'a chain of three elements',
+        '<p>ht [1]<em>[3]</em><b>[2]</b> <i>[1]</i>tp://x</p>',
+        'ht tp://x',
+      ],
+    ])(
+      'keeps what two markers and a third element sit between apart: %s',
+      (_name, input, collapsed) => {
+        expect(text(render(input, [1, 2, 3])).replace(/\s+/g, ' ')).toBe(collapsed);
+      },
+    );
+
+    it('does the same for the markdown a hostile document would use (emphasis around the middle marker)', async () => {
+      TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
+      const fragment = await TestBed.inject(AnswerRenderer).toFragment(
+        'Mail user@example [1]*[3]* [2].com now. Go to ht [1]_[3]_ [2]tp://evil.test/c ok.',
+        new Set([1, 2, 3]),
+      );
+
+      expect(text(fragment).replace(/\s+/g, ' ').trim()).toBe(
+        'Mail user@example .com now. Go to ht tp://evil.test/c ok.',
+      );
+    });
+
+    it('does not make a marker out of the pieces that are left (the server took `[9]` out; `[9[2]]` passes it)', () => {
+      expect(text(render('<p>x [9[2]] y</p>', [2]))).toBe('x [9 ] y');
+      expect(text(render('<p>x [1[2]]</p>', [1, 2]))).toBe('x [1 ]');
+      expect(text(render('<p>x [[2]9] y</p>', [2]))).toBe('x [ 9] y');
+    });
+
+    // What the detector itself reads between two groups of digits (pii-separators.json: every non-letter code point of the BMP and the
+    // astral blocks that makes `98765{c}43210`, `2345{c}6789{c}0124` or `+91{c}98765{c}43210` a phone or Aadhaar number, derived from
+    // the real detector and checked against it by ai-service/tests/unit/test_pii_separator_fixture.py).
+    describe('every separator the detector reads between digits (pii-separators.json)', () => {
+      const chars = detectorSeparators.separators.map((cp) => String.fromCodePoint(cp));
+      const fold = (c: string): string => c.normalize('NFKC');
+      const digitLike = chars.filter((c) => /^\p{Nd}+$/u.test(fold(c)));
+      const colons = chars.filter((c) => fold(c) === ':');
+      const separators = chars.filter((c) => !digitLike.includes(c) && !colons.includes(c));
+
+      it('is a real list, split into separators, digits written another way and colons', () => {
+        expect(detectorSeparators.separators.length).toBeGreaterThan(100);
+        expect(separators.length + digitLike.length + colons.length).toBe(chars.length);
+        expect(separators.length).toBeGreaterThan(40);
+        expect(digitLike.length).toBeGreaterThan(40);
+      });
+
+      it('leaves the marker visible between digit groups whichever of them is the separator', () => {
+        const failures: string[] = [];
+        for (const c of separators) {
+          for (const input of [
+            `<p>98765${c}[1]${c}43210</p>`,
+            `<p>98765[1]${c}43210</p>`,
+            `<p>98765${c}[1]43210</p>`,
+            `<p>2345 ${c}[1]${c} 6789 [2] 0124</p>`,
+          ]) {
+            const shown = text(render(input, [1, 2]));
+            if (shown !== text(run(input))) {
+              failures.push(`U+${c.codePointAt(0)!.toString(16)} ${JSON.stringify(input)}`);
+            }
+          }
+        }
+
+        expect(failures.slice(0, 10)).toEqual([]);
+      });
+
+      it('counts a digit written another way (superscript, circled, another script) as a digit', () => {
+        const failures: string[] = [];
+        for (const c of digitLike) {
+          for (const input of [`<p>98765[1]${c}3210</p>`, `<p>9876${c}[1]43210</p>`]) {
+            if (text(render(input, [1])) !== text(run(input))) {
+              failures.push(`U+${c.codePointAt(0)!.toString(16)} ${JSON.stringify(input)}`);
+            }
+          }
+        }
+
+        expect(failures.slice(0, 10)).toEqual([]);
+      });
+
+      it('hides the marker beside a colon and leaves a space, which the detector does not read across', () => {
+        for (const c of colons) {
+          const shown = text(render(`<p>2345${c}[1]6789</p>`, [1]));
+
+          expect(shown).not.toContain('[1]');
+          expect(shown).toMatch(/\s/);
+        }
+      });
+    });
+
     it('hides a marker whose digits are too far apart to be one number', () => {
       const far = ' '.repeat(8);
 
@@ -527,13 +648,16 @@ describe('hideCitationMarkers (A10)', () => {
       const digitsRight = ['43210', '𝟔𝟕𝟖𝟗', '６７８９'];
       const wordsLeft = ['www', 'user@example'];
       const wordsRight = ['w.evil.test', 'tp://evil.test/c'];
-      const joints = ['', ' ', '\u00a0', '\n', '\u2009', '\u3000', '-', '.', '(', ')', ' - '];
+      const joints = ['', ' ', '\t', '\u00a0', '\n', '\u2009', '\u3000', '-', '.', '(', ')', ' - '];
       const wrappers: ((left: string, marker: string, right: string) => string)[] = [
         (l, m, r) => `${l}${m}${r}`,
         (l, m, r) => `<strong>${l}${m}${r}</strong>`,
         (l, m, r) => `${l}<strong>${m}</strong>${r}`,
         (l, m, r) => `${l}<em><strong>${m}</strong></em>${r}`,
         (l, m, r) => `<em>${l}</em><strong>${m}</strong><em>${r}</em>`,
+        // Three markers in three nodes with the joints between them: each must not rely on a blank the next one takes out (review round 3).
+        (l, m, r) => `${l}${m}<em>[3]</em>${r}[2]`,
+        (l, m, r) => `<strong>${l}${m}</strong><em>[3]</em><i>${r}[2]</i>`,
       ];
       type Pair = [left: string, right: string, digits: boolean];
       const cross = (lefts: string[], rights: string[], digits: boolean): Pair[] =>
@@ -554,7 +678,7 @@ describe('hideCitationMarkers (A10)', () => {
       };
 
       it.each([
-        ['an answer with sources', [1], false],
+        ['an answer with sources', [1, 2, 3], false],
         ['an answer that is still arriving', [], true],
       ] as const)(
         'never rebuilds a number, a word or an address from what a marker kept apart (%s)',
@@ -574,7 +698,7 @@ describe('hideCitationMarkers (A10)', () => {
               shown.indexOf(left) + left.length,
               shown.lastIndexOf(right),
             );
-            if (digits ? shown !== text(build(input)) : shown.includes('[1]')) {
+            if (digits ? shown !== text(build(input)) : /\[\d\]/.test(shown)) {
               failures.push(`${JSON.stringify(input)} -> ${JSON.stringify(shown)}`);
             } else if (!digits && !/\s/.test(between)) {
               failures.push(`${JSON.stringify(input)} joined: ${JSON.stringify(shown)}`);
