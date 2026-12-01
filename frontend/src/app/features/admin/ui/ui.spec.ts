@@ -217,6 +217,31 @@ describe('UserCreateFormComponent', () => {
     ]);
   });
 
+  it('shows only the role name in the closed Role field (the long sentence is in the list), and sends the chosen role', async () => {
+    const { host, fixture, root, type, submit } = await renderCreate();
+    const closed = () =>
+      root.querySelector('.mat-mdc-select-value')?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(closed()).toBe('Viewer');
+
+    (root.querySelector('mat-select') as HTMLElement).click();
+    await fixture.whenStable();
+    const options = Array.from(document.querySelectorAll<HTMLElement>('mat-option'));
+    expect(options.map((o) => o.textContent?.trim())).toEqual([
+      'Viewer (reads documents, asks questions)',
+      'Manager (also uploads to folders with Write access)',
+      'Admin (everything, including users and permissions)',
+    ]);
+    options[1].click();
+    await fixture.whenStable();
+
+    expect(closed()).toBe('Manager');
+    await type('input[type=email]', 'm@example.test');
+    await type('input[formcontrolname=displayName]', 'M');
+    await type('input[type=password]', 'a-long-passphrase-1A');
+    await submit();
+    expect(host.sent[0].role).toBe('Manager');
+  });
+
   it('sends nothing and says what is wrong for an empty form, a short password and a bad email', async () => {
     const { host, root, type, submit } = await renderCreate();
 

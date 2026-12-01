@@ -329,8 +329,10 @@ test.describe('chat with a real model', () => {
     await page.getByRole('button', { name: 'Send the question' }).click();
 
     await expect(page.getByText('24')).toBeVisible({ timeout: 120_000 });
-    await expect(page.getByRole('button', { name: 'Source 1' })).toBeVisible();
+    // The sources are listed under the answer; the [n] markers are not shown (ADR-023) and are not buttons any more.
     await expect(page.getByRole('list', { name: 'Sources' })).toContainText(fileName);
+    await expect(page.getByRole('button', { name: 'Source 1' })).toHaveCount(0);
+    await expect(page.locator('.assistant app-markdown')).not.toContainText(/\[\d{1,3}\]/);
 
     await openFolder(page, 'Public Circulars');
     await page

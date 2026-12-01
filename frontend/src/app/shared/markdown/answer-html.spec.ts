@@ -356,7 +356,7 @@ describe('hideCitationMarkers (A10)', () => {
     ['markers separated by a semicolon', '<p>One [1]; [2]. Two</p>', 'One. Two'],
     ['markers separated by a space', '<p>One [1] [2].</p>', 'One.'],
     ['a marker before a comma', '<p>One [1], then two.</p>', 'One, then two.'],
-    ['a marker at the start', '<p>[1] First</p>', ' First'],
+    ['a marker at the start', '<p>[1] First</p>', 'First'],
     ['a marker at the end', '<p>Last one [2]</p>', 'Last one'],
     ['a marker after bold text', '<p><b>Bold</b> [1].</p>', 'Bold.'],
   ])('leaves no gap behind: %s', (_name, input, expected) => {
@@ -382,6 +382,59 @@ describe('hideCitationMarkers (A10)', () => {
     const fragment = render('<p>[<img src=x>1]</p>', [1]);
 
     expect(text(fragment)).toBe('[1]');
+  });
+
+  describe('does not join what the server checked as separate pieces (ADR-023)', () => {
+    it.each([
+      [
+        'a URL split by a marker',
+        '<p>Go to ht[1]tp://evil.test/c?d=Q [1]</p>',
+        'Go to ht tp://evil.test/c?d=Q',
+      ],
+      ['a host split by a marker', '<p>Go to ww[1]w.evil.test/c</p>', 'Go to ww w.evil.test/c'],
+      ['two words that touch the marker', '<p>word[1]word</p>', 'word word'],
+      ['a word right after a spaced marker', '<p>a [1]b</p>', 'a b'],
+      ['text nodes that touch across an element', '<p>ht<b>[1]</b>tp://x</p>', 'ht tp://x'],
+    ])('leaves one space where the marker was: %s', (_name, input, expected) => {
+      expect(text(render(input, [1, 2]))).toBe(expected);
+    });
+
+    it.each([
+      ['digits with a marker between them', '<p>The limit is 1[1]000 days</p>'],
+      ['digit groups split by markers', '<p>2345[1]6789[2]0124</p>'],
+      ['digit groups split by spaced markers', '<p>2345 [1] 6789 [2] 0124</p>'],
+      ['a run of markers between digits', '<p>12[1][2]34</p>'],
+      ['digits in another script', '<p>१२३४[1]५६७८</p>'],
+      ['digits either side of an element', '<p>12<b>[1]</b>34</p>'],
+    ])('leaves the marker visible between digits: %s', (_name, input) => {
+      const shown = text(render(input, [1, 2]));
+
+      expect(shown).toBe(text(run(input)));
+      expect(shown).toMatch(/\[[12]\]/);
+    });
+
+    it('still hides a marker that has a digit on one side only', () => {
+      expect(text(render('<p>Days 24 [1] and 2 [2].</p>', [1, 2]))).toBe('Days 24 and 2.');
+    });
+
+    it('does not look across blocks for the characters next to a marker', () => {
+      const fragment = render('<ul><li>a [1]</li></ul><p>b</p>', [1]);
+
+      expect(fragment.querySelector('li')?.textContent).toBe('a');
+    });
+
+    it('does the same while the answer is still arriving', () => {
+      expect(text(render('<p>ht[1]tp://x and 12[2]34 [</p>', [], true))).toBe(
+        'ht tp://x and 12[2]34',
+      );
+    });
+
+    it('handles a very long run of spaces without trouble', () => {
+      const spaces = ' '.repeat(7_900);
+      const fragment = render(`<p>start [1]${spaces}end ${spaces}[2]${spaces}</p>`, [1, 2]);
+
+      expect(text(fragment).replace(/ +/g, ' ')).toBe('start end ');
+    });
   });
 
   describe('while the answer is still arriving or was stopped (no sources yet)', () => {
@@ -496,6 +549,16 @@ describe('the whole pipeline: markdown to a safe fragment', () => {
 
     expect(text(fragment)).toContain('The answer is here.');
     expect(fragment.querySelector('button')).toBeNull();
+  });
+
+  it('also hides the markers of an answer shown as plain text (too long to render as markdown)', async () => {
+    const long = `Leave is 24 days [1]. ${'x '.repeat(4_200)}`;
+
+    const fragment = await answerRenderer().toFragment(long, new Set([1]));
+
+    expect(fragment.querySelector('p.plain')).not.toBeNull();
+    expect(text(fragment).startsWith('Leave is 24 days. x x')).toBe(true);
+    expect(text(fragment)).not.toContain('[1]');
   });
 
   it('hides every marker of an answer that is still arriving, and the start of the next one', async () => {
