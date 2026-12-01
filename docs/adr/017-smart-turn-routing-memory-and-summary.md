@@ -15,6 +15,8 @@ cannot do.
 
 1. **Intent is classified on the user's own words, before the rewrite.** The rewrite is then only the search query of the three document intents.
    A "remember that ..." must be judged on what the user typed, and the direct intents then cost one small-model call instead of two.
+   **Amended by [ADR-023](023-answer-display-earlier-rewrite-and-dropdowns.md):** with history, the rewrite now *starts* together with the classifier (it needs only the history and the question) and is
+   cancelled when the turn does not reach the document path, so a direct intent with history makes one extra, cancelled small-model call. A first question is unchanged.
 2. **The classifier can only choose among actions the caller is already allowed to take.** It never sees a document, cannot widen the folders and
    returns JSON validated against a schema: `{intent, confidence, memory, folder}`. Invalid JSON gets one retry, then the default
    `document_question` (flag `intent_defaulted`); a transient model error (5xx, 429) is retried once after about a second, only while more than half of the deadline is left, and any other model error (a timeout, a safety block, a rejected key) gets the default at once; confidence below `INTENT_MIN_CONFIDENCE` (0.5) also falls back

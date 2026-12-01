@@ -43,6 +43,7 @@ from dataclasses import dataclass
 
 from app.adapters.llm.base import (
     OPTIONAL_TASKS,
+    LlmCircuitOpenError,
     LlmClient,
     LlmCompletion,
     LlmError,
@@ -86,13 +87,6 @@ class _Provider:
     def name(self) -> str:
         """`GeminiClient` -> `gemini`: what the log says about the provider (never a prompt)."""
         return type(self.client).__name__.removesuffix("Client").lower()
-
-
-class _CircuitOpenError(LlmUnavailableError):
-    """The provider was skipped because its breaker is open. Not retryable: a caller that retries
-    after a pause would only wait for nothing."""
-
-    retryable = False
 
 
 class _Breaker:
@@ -236,7 +230,7 @@ class ResilientLlmClient:
             breaker = self._breaker_for(provider, request.task)
             for attempt in range(provider.attempts):
                 if not breaker.allow():
-                    errors.append(_CircuitOpenError("circuit open"))
+                    errors.append(LlmCircuitOpenError("circuit open"))
                     break  # skipped at once: no call and no sleep
                 started = False
                 try:
@@ -321,10 +315,10 @@ class ResilientLlmClient:
 def _summary(errors: list[LlmError]) -> LlmError:
     if not errors:
         return LlmUnavailableError("No LLM provider is configured.", retryable=False)
-    skipped = [error for error in errors if isinstance(error, _CircuitOpenError)]
+    skipped = [error for error in errors if isinstance(error, LlmCircuitOpenError)]
     if len(skipped) == len(errors):
         return skipped[0]  # every provider is skipped: an immediate, non-retryable error
-    errors = [error for error in errors if not isinstance(error, _CircuitOpenError)]
+    errors = [error for error in errors if not isinstance(error, LlmCircuitOpenError)]
     if all(isinstance(error, LlmTimeoutError) for error in errors):
         return LlmTimeoutError()
     if len(errors) == 1:

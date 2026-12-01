@@ -7,13 +7,18 @@ The order of the work is the order of the spec, and it is what makes the permiss
    (flagged, never masked, never logged).
 2. A harmful request gets the fixed refusal and no model is called.
 3. Classify the intent on the user's ORIGINAL words (small model, JSON schema). The label only
-   chooses among things the caller may already do:
+   chooses among things the caller may already do. When there is history, the follow-up rewrite
+   (step 4) is started at the same moment: it needs only the history and the question, so it no
+   longer waits for the label (a document question waits for the longer of the two calls, not
+   for both). A turn that does not reach the document path cancels it; a rewrite still running is
+   not counted, one that had already finished is (the call was made):
    * `memory_update` (with a trigger phrase in the question): the memory rules decide; a `memory`
      event and a fixed confirmation, or a fixed refusal. No search, no answer model.
    * `identity`, `app_help`, `small_talk`, `admin_query`: a fixed text, no model, no search.
    * `out_of_scope`: a fixed refusal.
    * `document_question`, `document_summary`, `file_lookup`: the document path below.
-4. Document path. Rewrite a follow-up into a standalone question, only when there is history.
+4. Document path. Use the rewrite of a follow-up (a standalone question), only when there is
+   history.
    Narrow by the folder hint (only ever a subset of `allowedFolderIds`). Embed the question and
    retrieve **inside the allowed folders only**; an empty list means no embedding, no store call
    and no chunks.
@@ -39,6 +44,7 @@ answer, a memory, a summary or chunk text. A PII detector that fails fails the t
 is never released unchecked.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
@@ -96,7 +102,7 @@ from app.core.output_filter import OutputFilter, Verdict
 from app.core.pii import PiiStreamMasker, mask
 from app.core.prompt_builder import PromptBuilder, QaMode, new_canary, prepare_summary
 from app.core.retrieval import RetrievalResult, RetrievedChunk, retrieve
-from app.core.rewrite import rewrite_question
+from app.core.rewrite import RewriteOutcome, needs_rewrite, rewrite_question
 from app.core.structured import TRANSIENT_RETRY_DELAY_SECONDS
 from app.core.summary import SUMMARY_TRIGGER_MESSAGES, needs_summary, refresh_summary
 from app.core.tokens import estimate_tokens
@@ -106,6 +112,9 @@ logger = logging.getLogger(__name__)
 
 NO_MODEL: Final = "none"  # `meta.model` and `meta.templateVersion` when no LLM is involved
 DIRECT_VERSION: Final = "direct.v1"  # `meta.templateVersion` of a fixed reply
+
+# Handlers that never search: the early follow-up rewrite is of no use to them.
+_NO_SEARCH_HANDLERS: Final = frozenset({Handler.REFUSE, Handler.DIRECT, Handler.MEMORY})
 
 _MEMORY_VERDICT_FLAGS: Final[dict[MemoryVerdict, str]] = {
     MemoryVerdict.PII: guardrails.MEMORY_REJECTED_PII,
@@ -149,6 +158,8 @@ class _Turn:
     meta_sent: bool = False
     answered: bool = False  # the model's answer was shown and judged good: `done` is still to come
     fallback_used: bool = False
+    # The follow-up rewrite, started with the intent classifier (see the module docstring).
+    rewrite: asyncio.Future[RewriteOutcome] | None = None
 
     def flag(self, name: str) -> None:
         if name not in self.flags:
@@ -164,6 +175,27 @@ class _Turn:
 
     def done(self, *, fallback_used: bool = False) -> DoneEvent:
         return DoneEvent(self.tokens_in, self.tokens_out, fallback_used, tuple(self.flags))
+
+    def discard_rewrite(self) -> None:
+        """A rewrite nobody is going to use (the turn went another way, ended, or the client left).
+
+        Still running: cancelled, and its tokens are not counted (the call is abandoned). Already
+        finished: its tokens are counted, because the call was made. Failed: only the type of the
+        error is logged, and the outcome is marked as retrieved so nothing warns about it later."""
+        pending, self.rewrite = self.rewrite, None
+        if pending is None:
+            return
+        if not pending.done():
+            pending.cancel()
+            return
+        if pending.cancelled():
+            return
+        error = pending.exception()
+        if error is not None:
+            logger.warning("unused follow-up rewrite failed: %s", type(error).__name__)
+            return
+        used = pending.result()
+        self.spend(used.tokens_in, used.tokens_out)
 
 
 class ChatOrchestrator:
@@ -218,6 +250,8 @@ class ChatOrchestrator:
             if not turn.meta_sent:
                 yield MetaEvent(NO_MODEL, NO_MODEL)
             yield self._error("internal_error", turn)
+        finally:
+            turn.discard_rewrite()  # whatever ended the turn: an error, a refusal, a client gone
 
     # ---- the turn -----------------------------------------------------------------------------
 
@@ -235,11 +269,15 @@ class ChatOrchestrator:
             yield turn.done()
             return
 
+        history = window(request.history.messages)
+        if needs_rewrite(history):
+            # In flight while the classifier runs: it needs only the history and the question.
+            turn.rewrite = asyncio.ensure_future(self._rewrite_call(request, history))
         outcome = await classify_intent(
             llm=self._llm,
             prompts=self._prompts,
             question=request.question,
-            history=window(request.history.messages),
+            history=history,
             min_confidence=self._config.intent_min_confidence,
             deadline_seconds=self._config.small_model_seconds,
             retry_delay_seconds=self._config.transient_retry_seconds,
@@ -261,9 +299,12 @@ class ChatOrchestrator:
             if result is not None:
                 self._absorb(turn, result)
                 if result.action != "fall_back":
+                    turn.discard_rewrite()  # answered from the tools: no search will use it
                     async for event in self._after_tools(request, result, turn):
                         yield event
                     return
+        if handler in _NO_SEARCH_HANDLERS:
+            turn.discard_rewrite()
         if handler is Handler.REFUSE:
             turn.flag(guardrails.OUT_OF_SCOPE)
             async for event in self._fixed_reply(direct_reply(turn.intent, request.user), turn):
@@ -334,13 +375,12 @@ class ChatOrchestrator:
 
     # ---- the document path --------------------------------------------------------------------
 
-    async def _documents(
-        self, request: ChatRequest, outcome: IntentOutcome, handler: Handler, turn: _Turn
-    ) -> AsyncGenerator[ChatEvent, None]:
-        hint = self._folder_hint(request, outcome, turn)
-
-        history = window(request.history.messages)
-        rewrite = await rewrite_question(
+    async def _rewrite_call(
+        self, request: ChatRequest, history: Sequence[HistoryMessage]
+    ) -> RewriteOutcome:
+        """The follow-up rewrite (never raises for a model failure: the user's own words are used).
+        With no history it makes no call at all."""
+        return await rewrite_question(
             llm=self._llm,
             prompts=self._prompts,
             history=history,
@@ -348,6 +388,23 @@ class ChatOrchestrator:
             deadline_seconds=self._config.small_model_seconds,
             retry_delay_seconds=self._config.transient_retry_seconds,
         )
+
+    async def _documents(
+        self, request: ChatRequest, outcome: IntentOutcome, handler: Handler, turn: _Turn
+    ) -> AsyncGenerator[ChatEvent, None]:
+        hint = self._folder_hint(request, outcome, turn)
+
+        history = window(request.history.messages)
+        pending, turn.rewrite = turn.rewrite, None
+        if pending is None:  # no history, so this makes no model call
+            rewrite = await self._rewrite_call(request, history)
+        else:
+            rewrite = await pending
+            if rewrite.circuit_open:
+                # Refused at once, with no call: after a cooldown the classifier beside it took the
+                # breaker's single trial call. If that call succeeded the breaker is closed now, so
+                # ask once more (still open: it is refused again at once, with no call and no wait).
+                rewrite = await self._rewrite_call(request, history)
         turn.spend(rewrite.tokens_in, rewrite.tokens_out)
         question = rewrite.question
         if rewrite.flag:

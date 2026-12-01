@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { MarkdownService } from 'ngx-markdown';
-import { applyCitations, sanitizeAnswerHtml } from './answer-html';
+import { hideCitationMarkers, sanitizeAnswerHtml } from './answer-html';
 
 /**
  * An answer longer than this is shown as plain text: the answer budget is about 1,000 tokens (a few thousand characters), so nothing real comes
@@ -24,10 +24,24 @@ const QUOTE_RUN = /(?:>\s*){24,}/;
 export class AnswerRenderer {
   private readonly markdown = inject(MarkdownService);
 
-  /** `citations` are the numbers of the sources the server sent for this answer; only those `[n]` become buttons. */
-  async toFragment(markdown: string, citations: ReadonlySet<number>): Promise<DocumentFragment> {
+  /**
+   * `citations` are the numbers of the sources the server sent for this answer: only those `[n]` markers are taken out of the text.
+   * `unfinished` is for an answer that is still arriving or was stopped (no sources yet): every marker is hidden then.
+   */
+  async toFragment(
+    markdown: string,
+    citations: ReadonlySet<number>,
+    unfinished = false,
+  ): Promise<DocumentFragment> {
+    // Shown as plain text (inert): the markers go from it too, or `[5]` would stay beside a list that is numbered 1, 2, 3.
+    const plain = (): DocumentFragment => {
+      const fragment = plainText(markdown);
+      hideCitationMarkers(fragment, { sources: citations, unfinished });
+      return fragment;
+    };
+
     if (markdown.length > MAX_RENDERED_CHARS || QUOTE_RUN.test(markdown)) {
-      return plainText(markdown);
+      return plain();
     }
 
     try {
@@ -37,13 +51,13 @@ export class AnswerRenderer {
       const html = await parsed;
       const fragment = sanitizeAnswerHtml(html);
       if (depthOf(fragment) > MAX_NESTING) {
-        return plainText(markdown);
+        return plain();
       }
 
-      applyCitations(fragment, citations);
+      hideCitationMarkers(fragment, { sources: citations, unfinished });
       return fragment;
     } catch {
-      return plainText(markdown);
+      return plain();
     }
   }
 }

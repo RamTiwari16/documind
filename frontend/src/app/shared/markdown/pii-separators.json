@@ -1,0 +1,14 @@
+{
+  "about": "Every character, other than a letter and an ASCII digit, that the PII detector (ai-service PresidioDetector) reads as part of a phone or Aadhaar number when it stands between groups of digits ('98765{c}43210', '2345{c}6789{c}0124', '+91{c}98765{c}43210'). Code points. The browser's rule for hiding a citation marker (frontend/src/app/shared/markdown/answer-html.ts, ADR-023) is tested against it; ai-service/tests/unit/test_pii_separator_fixture.py checks it against the detector and re-derives it (DOCUMIND_SWEEP_SEPARATORS=1) when presidio-analyzer or phonenumbers changes.",
+  "detector": "presidio-analyzer 2.2.366",
+  "separators": [
+    32, 41, 45, 46, 47, 58, 93, 133, 160, 173, 178, 1634, 1778, 1986, 2408, 2536, 2664, 2792, 2920,
+    3048, 3176, 3304, 3432, 3560, 3666, 3794, 3874, 4162, 4242, 5760, 6114, 6162, 6472, 6610, 6786,
+    6802, 6994, 7090, 7234, 7250, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202,
+    8203, 8208, 8209, 8210, 8211, 8212, 8213, 8228, 8232, 8233, 8239, 8275, 8287, 8288, 8315, 8318,
+    8322, 8331, 8334, 8722, 8764, 9313, 12288, 12540, 42530, 43218, 43266, 43474, 43506, 43602,
+    44018, 65043, 65073, 65074, 65078, 65096, 65106, 65109, 65112, 65114, 65123, 65289, 65293,
+    65294, 65295, 65298, 65306, 65341, 65392, 120784, 120794, 120804, 120814, 120824, 123202,
+    123634, 124146, 125266
+  ]
+}

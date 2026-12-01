@@ -267,7 +267,7 @@ sequenceDiagram
     else a tool intent (file_lookup, document_summary, admin_query) and the caller has a token and an offered tool
         Note over P,A: tool loop, see section 4
     else document_question, or a tool intent whose loop fell back
-        P->>L: rewrite follow-up into a standalone question (only when there is history, one quick attempt)
+        P->>L: use the follow-up rewrite, a standalone question (started together with the intent call, only when there is history, one quick attempt; ADR-023)
         P->>Q: embed the question, search with folderId in allowedFolderIds (a folder hint can only narrow)
         P->>P: each hit re-checked against allowedFolderIds and the score threshold
         alt no chunk reaches RETRIEVAL_SCORE_THRESHOLD
@@ -614,7 +614,7 @@ sequenceDiagram
 
 | # | Spec | Code | Where |
 |---|---|---|---|
-| 1 | 5.1 steps 6 and 7: rewrite the follow-up, then classify the intent | The intent is classified first, on the user's own words. The rewrite runs afterwards, only for the three document intents and only when there is history | `chat_orchestrator.py`, ADR-017 point 1 |
+| 1 | 5.1 steps 6 and 7: rewrite the follow-up, then classify the intent | The intent is classified on the user's own words. The follow-up rewrite starts at the same moment (only when there is history) and is used only by the three document intents; any other turn cancels it | `chat_orchestrator.py`, ADR-017 point 1, ADR-023 |
 | 2 | 5.1 step 3: input checks on injection patterns and PII | Injection patterns and PII in a question only set flags; they never refuse. Only the harmful-input list refuses | `core/guardrails.py`, ADR-011 point 6, ADR-018 point 6 |
 | 3 | Component 19 and 5.1: audit holds the question and the answer, PII masked | The audit row holds ids, counts, flags and timings, never text. Tool arguments are recorded as their shape. Awaiting the owner's confirmation | ADR-012, ADR-018 point 10, ADR-019 point 6 |
 | 4 | 5.2: function calling with a JSON schema | A JSON-schema call to the small model; no provider-native function calling | ADR-019 point 8 |

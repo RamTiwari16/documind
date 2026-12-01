@@ -4,7 +4,7 @@ import { MatButton } from '@angular/material/button';
 import { MatError, MatFormField, MatHint, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatOption } from '@angular/material/core';
-import { MatSelect } from '@angular/material/select';
+import { MatSelect, MatSelectTrigger } from '@angular/material/select';
 import type { CreateUserRequest, Role } from '../../../shared/api/models';
 
 /** The server's own limits (CreateUserCommandValidator): the form only saves a round trip, the server decides. */
@@ -22,6 +22,7 @@ export const MIN_PASSWORD_LENGTH = 12;
     MatHint,
     MatInput,
     MatSelect,
+    MatSelectTrigger,
     MatOption,
     MatButton,
   ],
@@ -79,6 +80,8 @@ export const MIN_PASSWORD_LENGTH = 12;
       <mat-form-field>
         <mat-label>Role</mat-label>
         <mat-select formControlName="role">
+          <!-- The closed field shows the role's name; the long sentence is only in the list (it did not fit and was cut off). -->
+          <mat-select-trigger>{{ form.controls.role.value }}</mat-select-trigger>
           <mat-option value="Viewer">Viewer (reads documents, asks questions)</mat-option>
           <mat-option value="Manager"
             >Manager (also uploads to folders with Write access)</mat-option

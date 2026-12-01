@@ -3,15 +3,14 @@ import { provideMarkdown } from 'ngx-markdown';
 import { AnswerRenderer } from './answer-renderer';
 import { MarkdownViewComponent } from './markdown-view.component';
 
-function render(text: string, citations: number[] = []) {
+function render(text: string, citations: number[] = [], unfinished = false) {
   TestBed.configureTestingModule({ providers: [provideMarkdown(), AnswerRenderer] });
   const fixture = TestBed.createComponent(MarkdownViewComponent);
   fixture.componentRef.setInput('text', text);
   fixture.componentRef.setInput('citations', citations);
-  const emitted: number[] = [];
-  fixture.componentInstance.citationSelected.subscribe((n) => emitted.push(n));
+  fixture.componentRef.setInput('unfinished', unfinished);
   fixture.detectChanges();
-  return { fixture, root: fixture.nativeElement as HTMLElement, emitted };
+  return { fixture, root: fixture.nativeElement as HTMLElement };
 }
 
 describe('MarkdownViewComponent', () => {
@@ -55,28 +54,27 @@ describe('MarkdownViewComponent', () => {
     expect(root.textContent?.trim()).toBe('text 50');
   });
 
-  it('makes a button of a [n] the server sent and tells its owner which one was clicked', async () => {
-    const { root, emitted } = render('Leave is 24 days [1] and [9].', [1]);
+  it('does not show a [n] the server sent, and shows one it did not send', async () => {
+    const { root } = render('Leave is 24 days [1] and [9].', [1]);
 
-    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
-    expect(root.querySelectorAll('button.cite')).toHaveLength(1);
-    (root.querySelector('button.cite') as HTMLButtonElement).click();
-
-    expect(emitted).toEqual([1]);
+    await vi.waitFor(() => expect(root.textContent).toContain('Leave is 24 days'));
+    expect(root.textContent?.trim()).toBe('Leave is 24 days and [9].');
+    expect(root.querySelector('button')).toBeNull();
   });
 
-  it('ignores a click that is not on a citation button, and a forged button the model could not make', async () => {
-    const { root, emitted } = render('Plain [1] text', []);
+  it('hides every marker while the answer is still arriving, and shows the finished text when it is done', async () => {
+    const { fixture, root } = render('Leave is 24 days [1] and [', [], true);
 
-    await vi.waitFor(() => expect(root.textContent).toContain('Plain'));
-    root.querySelector('p')?.click();
-    const forged = document.createElement('button');
-    forged.className = 'cite';
-    forged.dataset['n'] = '1';
-    root.append(forged);
-    forged.click();
+    await vi.waitFor(() => expect(root.textContent).toContain('Leave is 24 days'));
+    expect(root.textContent?.trim()).toBe('Leave is 24 days and');
 
-    expect(emitted).toEqual([]);
+    fixture.componentRef.setInput('text', 'Leave is 24 days [1] and carries over [2].');
+    fixture.componentRef.setInput('citations', [1, 2]);
+    fixture.componentRef.setInput('unfinished', false);
+    fixture.detectChanges();
+
+    await vi.waitFor(() => expect(root.textContent).toContain('carries over'));
+    expect(root.textContent?.trim()).toBe('Leave is 24 days and carries over.');
   });
 
   it('stops painting when it is destroyed', async () => {
@@ -90,7 +88,7 @@ describe('MarkdownViewComponent', () => {
 
   it('does not repaint when the citations are the same numbers in a new array (the parent builds a new array on every pass)', async () => {
     const { fixture, root } = render('Answer [1]', [1]);
-    await vi.waitFor(() => expect(root.querySelector('button.cite')).not.toBeNull());
+    await vi.waitFor(() => expect(root.textContent?.trim()).toBe('Answer'));
     const toFragment = vi.spyOn(TestBed.inject(AnswerRenderer), 'toFragment');
 
     for (let i = 0; i < 10; i++) {
