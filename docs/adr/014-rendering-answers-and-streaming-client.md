@@ -26,11 +26,12 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
    `\host` through). Anything else (`javascript:`, `data:`, `mailto:`, `//host`, `\host`, relative, empty, a control character first) loses the
    link and **keeps its text**. A link that stays gets `target="_blank"` and `rel="noopener noreferrer"`, whatever the model asked for. The rule is
    checked twice: DOMPurify's `ALLOWED_URI_REGEXP`, then our own pass (which does not depend on how DOMPurify treats whitespace).
-4. **Citations (`[n]`):** after sanitising, a walk over the **text nodes** (skipping those inside `a`, `code`, `pre`) splits a node on `[n]` and
-   inserts a `<button class="cite">` **only when `n` is a source the server sent** in the `citations` event. An unknown `[n]` stays plain text; a `[n]`
-   that only forms after an element was removed between its parts does not become a button. The button carries the number and nothing from the
-   model. While an answer streams no `[n]` is a button (the sources come at the end); the final render makes them clickable, and a click highlights
-   the source below the answer (the API has no document viewer to open).
+4. **Citations (`[n]`):** *superseded by [ADR-023](023-answer-display-earlier-rewrite-and-dropdowns.md).* After sanitising, a walk over the **text nodes** (skipping those inside `a`, `code`, `pre`)
+   **takes the `[n]` markers out of the shown text**, only for a source the server sent in the `citations` event (every well-formed marker while the answer
+   still streams or after Stop). Nothing the model wrote is added to the page, an unknown `[n]` stays plain text, and a `[n]` that only forms after an element
+   was removed between its parts is not one. Where taking a marker out would join what it kept apart, a space is left (`ht[1]tp://x`), and a marker between
+   two digits stays visible. The sources are listed once under the answer, numbered 1, 2, 3 in the order the text first uses them, one entry per file
+   with its pages. Until ADR-023 each marker was a `<button class="cite">` and a click highlighted the source below the answer; both are gone.
 5. **Everything else from the server is text:** file names, chat titles, user names, audit details are interpolated by Angular (escaped), never
    put through `innerHTML`. Source-scanning and component tests check this with a file called `<img src=x onerror=...>.pdf`.
 6. **Painting:** re-rendering the whole answer on every token is quadratic, so painting is coalesced to one per animation frame, and a result that
