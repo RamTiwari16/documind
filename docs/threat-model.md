@@ -472,7 +472,7 @@ Each row is an automated test (or a script) that exists in the repository. The n
 | E66 | `ai-service/tests/unit/test_output_filter.py` | `test_the_canary_split_into_single_characters_is_caught` | a split canary is caught |
 | E67 | `ai-service/tests/unit/test_output_filter.py` | `test_an_answer_without_any_citation_is_blocked` | an uncited answer is blocked |
 | E68 | `ai-service/tests/unit/test_output_filter.py` | `test_the_same_text_gives_the_same_result_however_it_is_cut_into_pieces` | the filter is independent of how the stream is cut |
-| E70 | `frontend/src/app/shared/markdown/answer-html.spec.ts` | `leaves a [n] the server did not send as plain text` | citation buttons only for server-sent sources |
+| E70 | `frontend/src/app/shared/markdown/answer-html.spec.ts` | `leaves a [n] the server did not send as plain text` | only a marker of a server-sent source is hidden; an unknown `[n]` stays visible text (ADR-023) |
 | E71 | `frontend/tools/security-rules.test.js` | `A17: the nginx Content-Security-Policy is exactly this` | the CSP is pinned by a test |
 | E72 | `frontend/e2e/happy-path.spec.ts` | `does not run what a model might write` | hostile model output in a real browser |
 | E73 | `frontend/e2e/auth-and-access.spec.ts` | `keeps the access token out of storage and cookies` | no token in storage; refresh cookie out of script reach |

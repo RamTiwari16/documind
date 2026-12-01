@@ -17,7 +17,7 @@ Whatever the model (or a hostile document) makes it write is untrusted input to 
 ### Rendering (`shared/markdown`)
 
 1. **Pipeline:** markdown, then HTML (ngx-markdown's `MarkdownService`, with Angular's own sanitiser as a first pass), then **DOMPurify with a
-   short allow-list**, then a pass of our own over the links, then citation buttons made from the DOM. The result is a `DocumentFragment` that is
+   short allow-list**, then a pass of our own over the links, then the `[n]` citation markers taken out of the shown text, on the DOM (they were buttons until [ADR-023](023-answer-display-earlier-rewrite-and-dropdowns.md); the sources are listed under the answer). The result is a `DocumentFragment` that is
    appended as it is. Nothing assigns `innerHTML`, and the HTML is never serialised and parsed again (that is how mutation XSS gets in).
 2. **Allow-list:** paragraphs, line breaks, rules, emphasis, `code`/`pre`, quotes, lists, headings 1 to 6, tables, links. **No** `img`, `svg`, `math`,
    `script`, `style`, `iframe`, `object`, `form`, `input`, `button`, `base`, `meta`, `link` from the model; the only attribute is `href` (no `title`:
