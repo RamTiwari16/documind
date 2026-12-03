@@ -82,7 +82,7 @@ services:
         condition: service_healthy
 
   rabbitmq:
-    image: rabbitmq:4.3.7-management
+    image: rabbitmq:4.4.0-management
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in .env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in .env}
