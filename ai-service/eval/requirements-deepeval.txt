@@ -1061,9 +1061,9 @@ pluggy==1.7.0 \
 portalocker==4.4.2 \
     --hash=sha256:7ac85bb2aa3c7873bf2ac72586fc6154afa4671ac786994a16617a6b7ccb3e5e \
     --hash=sha256:e661b91af34fc1806740f8e0e42990fe55cd85cbae55675ac48a400a9656a51b
-posthog==7.91.4 \
-    --hash=sha256:249e0abfa4f922ab21a5e5af57b642e3833ff3a88a32ab8d9d5ee25a57dc6b4b \
-    --hash=sha256:ec83a1b27cfd82d76ead4d38fda05baddfca81c42812c5bf373b9bd72ae66d2c
+posthog==8.4.2 \
+    --hash=sha256:171e4d23e8479784236c44c21ea17f54c5f28d6870cdbfb86e3d076f99ad8881 \
+    --hash=sha256:9d3b658d26a8a4ca9309b82cd93808df9f5f5f71d36b1a61cfa5427268e28de3
 prompt-toolkit==3.0.53 \
     --hash=sha256:01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2 \
     --hash=sha256:9ec8a0ad96d5c56148b3f914aa79c1564c3fde5d2e6b876e7bc327e353cf8fa6
