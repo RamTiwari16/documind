@@ -1,5 +1,5 @@
 # Build context: ./backend
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # Restore first, so this layer is cached until a csproj or package version changes.
