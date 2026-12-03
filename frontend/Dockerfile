@@ -1,5 +1,5 @@
 # Build context: ./frontend
-FROM node:24-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 
 # Install first, so this layer is cached until package.json or the lockfile change.
