@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { MarkdownService, provideMarkdown } from 'ngx-markdown';
-import { hideCitationMarkers, sanitizeAnswerHtml } from './answer-html';
+import { hideCitationMarkers, requireFragment, sanitizeAnswerHtml } from './answer-html';
 import { AnswerRenderer } from './answer-renderer';
 import detectorSeparators from './pii-separators.json';
 
@@ -182,6 +182,14 @@ describe('sanitizeAnswerHtml: what is removed', () => {
 
     expect(text(fragment)).toBe('<script>alert(1)</script>');
     expect(fragment.querySelector('script')).toBeNull();
+  });
+
+  it('refuses a sanitiser result that is not a document fragment (null, or the raw string), so the renderer falls back to plain text', () => {
+    expect(() => requireFragment(null)).toThrow(TypeError);
+    expect(() => requireFragment('<img src=x onerror=alert(1)>')).toThrow(TypeError);
+
+    const fragment = document.createDocumentFragment();
+    expect(requireFragment(fragment)).toBe(fragment);
   });
 });
 
@@ -573,6 +581,8 @@ describe('hideCitationMarkers (A10)', () => {
       const digitLike = chars.filter((c) => /^\p{Nd}+$/u.test(fold(c)));
       const colons = chars.filter((c) => fold(c) === ':');
       const separators = chars.filter((c) => !digitLike.includes(c) && !colons.includes(c));
+      // The two sweeps render several hundred answers: about 2 s here, more on a busy or slow CI runner (it went past the 5 s default under load).
+      const SWEEP_TIMEOUT_MS = 30_000;
 
       it('is a real list, split into separators, digits written another way and colons', () => {
         expect(detectorSeparators.separators.length).toBeGreaterThan(100);
@@ -581,37 +591,45 @@ describe('hideCitationMarkers (A10)', () => {
         expect(digitLike.length).toBeGreaterThan(40);
       });
 
-      it('leaves the marker visible between digit groups whichever of them is the separator', () => {
-        const failures: string[] = [];
-        for (const c of separators) {
-          for (const input of [
-            `<p>98765${c}[1]${c}43210</p>`,
-            `<p>98765[1]${c}43210</p>`,
-            `<p>98765${c}[1]43210</p>`,
-            `<p>2345 ${c}[1]${c} 6789 [2] 0124</p>`,
-          ]) {
-            const shown = text(render(input, [1, 2]));
-            if (shown !== text(run(input))) {
-              failures.push(`U+${c.codePointAt(0)!.toString(16)} ${JSON.stringify(input)}`);
+      it(
+        'leaves the marker visible between digit groups whichever of them is the separator',
+        () => {
+          const failures: string[] = [];
+          for (const c of separators) {
+            for (const input of [
+              `<p>98765${c}[1]${c}43210</p>`,
+              `<p>98765[1]${c}43210</p>`,
+              `<p>98765${c}[1]43210</p>`,
+              `<p>2345 ${c}[1]${c} 6789 [2] 0124</p>`,
+            ]) {
+              const shown = text(render(input, [1, 2]));
+              if (shown !== text(run(input))) {
+                failures.push(`U+${c.codePointAt(0)!.toString(16)} ${JSON.stringify(input)}`);
+              }
             }
           }
-        }
 
-        expect(failures.slice(0, 10)).toEqual([]);
-      });
+          expect(failures.slice(0, 10)).toEqual([]);
+        },
+        SWEEP_TIMEOUT_MS,
+      );
 
-      it('counts a digit written another way (superscript, circled, another script) as a digit', () => {
-        const failures: string[] = [];
-        for (const c of digitLike) {
-          for (const input of [`<p>98765[1]${c}3210</p>`, `<p>9876${c}[1]43210</p>`]) {
-            if (text(render(input, [1])) !== text(run(input))) {
-              failures.push(`U+${c.codePointAt(0)!.toString(16)} ${JSON.stringify(input)}`);
+      it(
+        'counts a digit written another way (superscript, circled, another script) as a digit',
+        () => {
+          const failures: string[] = [];
+          for (const c of digitLike) {
+            for (const input of [`<p>98765[1]${c}3210</p>`, `<p>9876${c}[1]43210</p>`]) {
+              if (text(render(input, [1])) !== text(run(input))) {
+                failures.push(`U+${c.codePointAt(0)!.toString(16)} ${JSON.stringify(input)}`);
+              }
             }
           }
-        }
 
-        expect(failures.slice(0, 10)).toEqual([]);
-      });
+          expect(failures.slice(0, 10)).toEqual([]);
+        },
+        SWEEP_TIMEOUT_MS,
+      );
 
       it('hides the marker beside a colon and leaves a space, which the detector does not read across', () => {
         for (const c of colons) {

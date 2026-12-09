@@ -5,10 +5,20 @@ title = "DocuMind"
 useDefault = true
 
 [allowlist]
-description = "Obvious fake values in StartupGuardTests that prove weak or placeholder signing keys are refused. Everything else in the file is still scanned."
+description = "Obvious fake values in tests, each matched exactly (anchored), so a real secret in the same files is still found. Everything else is still scanned."
 regexes = [
-  'k3Y9-short-but-random-ish',
-  'changeme-changeme-changeme-changeme-1234',
-  'your-256-bit-secret-your-256-bit-secret',
-  'a-very-secret-password-that-is-long-enough',
+  # StartupGuardTests: weak or placeholder signing keys that must be refused.
+  '^k3Y9-short-but-random-ish$',
+  '^changeme-changeme-changeme-changeme-1234$',
+  '^your-256-bit-secret-your-256-bit-secret$',
+  '^a-very-secret-password-that-is-long-enough$',
+  # API integration tests: the wrong password a failed login sends (RateLimitTests appends the attempt number).
+  '^Wrong-Passw0rd-[0-9]*$',
+  # Angular admin UI spec: a password typed into the create-user form.
+  '^a-long-passphrase-1A$',
+  # ai-service tests: the internal API key the test app is built with.
+  '^test-internal-key-0123456789abcdef$',
+  '^internal-key-SENTINEL-0123456789abcdef0123456789$',
+  # DocuMind.Api.csproj: the comment "mapped only when OpenApi:Enabled=true." is a setting name, not a key.
+  '^Enabled=true\.$',
 ]

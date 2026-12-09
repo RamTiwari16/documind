@@ -59,8 +59,22 @@ export function sanitizeAnswerHtml(html: string): DocumentFragment {
     RETURN_DOM_FRAGMENT: true,
   });
 
-  restrictLinks(fragment);
-  return fragment;
+  const checked = requireFragment(fragment);
+  restrictLinks(checked);
+  return checked;
+}
+
+/**
+ * DOMPurify returns null when it cannot parse the input (typed since 3.5; we parse as HTML, so it should not happen), and the input string
+ * itself in an environment it does not support. Neither may be shown: this throws, and `AnswerRenderer` shows the answer as plain text
+ * (inert) instead, never a blank bubble. It checks the type only, it makes nothing safe. Exported for its test.
+ */
+export function requireFragment(value: unknown): DocumentFragment {
+  if (!(value instanceof DocumentFragment)) {
+    throw new TypeError('The sanitiser did not return a document fragment.');
+  }
+
+  return value;
 }
 
 /**

@@ -339,6 +339,23 @@ def test_the_workflow_skips_instead_of_failing_when_the_secret_is_absent() -> No
     assert len(gated) == len(steps) - 1
 
 
+def test_no_step_before_the_checkout_runs_in_a_folder_the_checkout_has_not_created_yet() -> None:
+    # Every nightly run failed in 6 s (2026-12-04 to 12-08): the first step ran in the job's
+    # default `ai-service` folder before the checkout had created it.
+    job = _workflow()["jobs"]["eval"]
+    default_dir = job.get("defaults", {}).get("run", {}).get("working-directory", ".")
+    steps = job["steps"]
+    checkout = next(
+        i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+
+    before = [s for s in steps[:checkout] if "run" in s]
+    assert before  # the "is it configured?" step
+    for step in before:
+        folder = step.get("working-directory", default_dir)
+        assert folder in (".", "${{ github.workspace }}"), step.get("name")
+
+
 def test_the_command_python_is_the_one_the_workflow_calls() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
