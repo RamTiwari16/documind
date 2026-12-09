@@ -253,7 +253,9 @@ Taken from [PROGRESS.md](PROGRESS.md); nothing below is a claim about the curren
   slow answers: the same call took from 1 second to 58 seconds ([ADR-023](docs/adr/023-answer-display-earlier-rewrite-and-dropdowns.md)).
 - **GitHub Actions** first ran after the push of 2026-12-03, and every run failed: `backend`, `ai-service` and `ingestion-integration` passed, `frontend`
   (new npm advisories), `secret-scan` (fake test values), `docker` (a Compose v5 output change) and the nightly evaluation (a step before the checkout) did not.
-  The causes are fixed and each job was run locally the way CI runs it (PROGRESS.md, "CI on GitHub"); **a green run on GitHub itself is not yet recorded**.
+  The causes are fixed (PROGRESS.md, "CI on GitHub"), plus a `filelock` advisory found by the next run. **CI is green on `main` since 2026-12-09** (commit `cc258d7`:
+  `backend`, `ai-service`, `frontend`, `secret-scan`, `ingestion-integration` and `docker`, which builds the images, starts the stack, runs the smoke tests and the whole
+  Playwright suite). The nightly evaluation skips until its `evaluation` environment and secret are set up (R28).
 - **The evaluation** ran locally twice on 2026-11-30 against real Gemini (above). Not covered: Qdrant itself (the evaluation uses an in-memory store), the tools, and the
   nightly workflow in GitHub Actions.
 
