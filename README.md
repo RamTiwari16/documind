@@ -229,7 +229,8 @@ once (about 470 MB). `--no-judge`, `--limit N` and `--sweep-only` need less or n
 On 2026-11-30 two complete runs of `gemini-3.1-flash-lite` gave permission leakage 0, retrieval hit rate 1.00, refusal accuracy 0.97, answer-contains rate 0.92, faithfulness 1.00
 and answer relevance 0.85 to 0.89; the same two cases missed both times. The thresholds were set from those runs and are **provisional**. What the numbers do and do not show is in
 [ADR-021](docs/adr/021-evaluation-suite.md). A scheduled and manual GitHub Actions workflow, [`.github/workflows/eval.yml`](.github/workflows/eval.yml), is the nightly run; it needs the
-`GEMINI_API_KEY` secret (best as an environment secret on a protected `evaluation` environment, with a quota-capped key) and **has never run**, because nothing is pushed.
+`GEMINI_API_KEY` secret (best as an environment secret on a protected `evaluation` environment, with a quota-capped key). The code is on GitHub since 2026-12-03, but
+**the workflow has never evaluated anything**: until 2026-12-09 it failed before its first step (fixed), and without the secret it skips.
 
 ### What has and has not been run
 
@@ -239,8 +240,9 @@ Taken from [PROGRESS.md](PROGRESS.md); nothing below is a claim about the curren
   Application 830, Integration 753 (broker tests excluded in that run), Angular 971 plus 58 architecture tests, compose checker 53 of 53.
   The .NET integration tests ran on LocalDB, not on a TCP SQL Server.
 - **The Docker stack** first ran on 2026-11-18 (images built, 26 of 26 smoke checks through nginx, including a real PDF reaching Ready with the
-  real embedding model). The Playwright suite ran against Docker and nginx in M4b and M5 (55 passed, 1 skipped at M5, 2026-11-24); **it has not run since**, and
-  `e2e/tools.spec.ts` has never run. On **2026-12-01** Docker Desktop started and the stack was built and run again for the first time since M5: all containers came up
+  real embedding model). The Playwright suite ran against Docker and nginx in M4b and M5 (55 passed, 1 skipped at M5, 2026-11-24), and again on **2026-12-09**
+  against a fresh stack built the way the CI `docker` job builds it: 56 passed, 1 skipped (the real-model test), and the 4 failures in `e2e/tools.spec.ts`, which
+  ran for the first time, were test-helper bugs (fixed; 5 of 5 pass). On **2026-12-01** Docker Desktop started and the stack was built and run again for the first time since M5: all containers came up
   (after a start-up race on a restart, see PROGRESS.md), the app and the API answered, nginx does not forward `/internal` (a browser gets the Angular page, a POST gets 405;
   the API's own port answers 401 without the key), the admin screens and two real chat turns were driven in a browser, and Qdrant, the local embedding model and Gemini all
   took part in a real turn. The M6 tool path has still not been run end to end.
@@ -249,7 +251,9 @@ Taken from [PROGRESS.md](PROGRESS.md); nothing below is a claim about the curren
   to every call for about 17 seconds: the circuit breaker opened after five failures and the person saw the fixed "not available right now" message. That is the
   breaker's first run against a failing real model. The Ollama fallback has never run (no local model is configured). The free tier's own latency is the main cause of
   slow answers: the same call took from 1 second to 58 seconds ([ADR-023](docs/adr/023-answer-display-earlier-rewrite-and-dropdowns.md)).
-- **GitHub Actions has never run**: nothing has been pushed. The CI jobs, including the gitleaks scan and the Playwright step, are unproven.
+- **GitHub Actions** first ran after the push of 2026-12-03, and every run failed: `backend`, `ai-service` and `ingestion-integration` passed, `frontend`
+  (new npm advisories), `secret-scan` (fake test values), `docker` (a Compose v5 output change) and the nightly evaluation (a step before the checkout) did not.
+  The causes are fixed and each job was run locally the way CI runs it (PROGRESS.md, "CI on GitHub"); **a green run on GitHub itself is not yet recorded**.
 - **The evaluation** ran locally twice on 2026-11-30 against real Gemini (above). Not covered: Qdrant itself (the evaluation uses an in-memory store), the tools, and the
   nightly workflow in GitHub Actions.
 

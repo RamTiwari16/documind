@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { MarkdownService, provideMarkdown } from 'ngx-markdown';
-import { hideCitationMarkers, restrictedOrEmpty, sanitizeAnswerHtml } from './answer-html';
+import { hideCitationMarkers, requireFragment, sanitizeAnswerHtml } from './answer-html';
 import { AnswerRenderer } from './answer-renderer';
 import detectorSeparators from './pii-separators.json';
 
@@ -184,10 +184,12 @@ describe('sanitizeAnswerHtml: what is removed', () => {
     expect(fragment.querySelector('script')).toBeNull();
   });
 
-  it('shows nothing when the sanitiser could not parse the input (fails closed)', () => {
-    const fragment = restrictedOrEmpty(null);
+  it('refuses a sanitiser result that is not a document fragment (null, or the raw string), so the renderer falls back to plain text', () => {
+    expect(() => requireFragment(null)).toThrow(TypeError);
+    expect(() => requireFragment('<img src=x onerror=alert(1)>')).toThrow(TypeError);
 
-    expect(fragment.childNodes.length).toBe(0);
+    const fragment = document.createDocumentFragment();
+    expect(requireFragment(fragment)).toBe(fragment);
   });
 });
 

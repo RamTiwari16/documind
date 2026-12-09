@@ -186,6 +186,9 @@ Licences read from each package's `package.json` on 2026-11-17 (M4). `npm audit 
 build and test tooling through `@angular/build`, the CLI, orval, vitest and `eslint-plugin-boundaries`, and a moderate one in minimatch (nine moderate before it).
 None is in a package that ships. CI therefore gates on the runtime dependencies and reports the tooling as a non-blocking step until a fix exists:
 **revisit when picomatch has a fixed release** (a time-boxed exception, an owner decision). A **critical** advisory anywhere in the tree still fails the build (`npm audit --audit-level=critical`, exit 0 today), so the non-blocking step cannot hide a worse one.
+**2026-12-09:** both gates failed in CI on new advisories: `dompurify` below 3.5.0 (high, ships; GHSA-hrxw-jjj6-2g2j, SAFE_FOR_TEMPLATES and re-parsed output, neither of which we use) and
+`cross-spawn` below 7.1.1 (critical, tooling only, through eslint and orval). `dompurify` is now 3.5.1 (below); `cross-spawn` is 7.1.2 through the lock file only (a
+transitive dependency, MIT, within its parents' ranges). Both gates exit 0 again.
 
 | Package | Version | Licence | Used for |
 |---|---|---|---|
