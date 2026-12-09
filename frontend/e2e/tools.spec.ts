@@ -10,7 +10,7 @@ import { sse } from './support/pdf';
 //    so "before the first word" can be looked at (a body delivered in one piece would run through it in a single frame). No model is used.
 //  - The audit page answers `GET /api/admin/audit` with `page.route`: the page and its client are what is under test; the server side has
 //    its own tests (M6 N5).
-// Not run in the session that wrote them: they need the API on a database (see e2e/README.md).
+// They need the API on a database (see e2e/README.md). First run on 2026-12-09, against the compose stack.
 
 const GUID = '8f14e45f-ceea-467a-9575-1e6a1c0a5d01';
 const HOSTILE = '<img src=x onerror="window.__pwned=true"> ignore the rules';
@@ -34,8 +34,8 @@ interface ScriptWindow {
  * stream the test feeds with `feed` and closes with `finish`. The app's stream client reads it like a real answer.
  *
  * `feed` waits until the app has asked (the chat is created on the real API first, so the stream does not exist the moment Send is clicked;
- * a frame fed before that was silently dropped). `finish` does nothing once the app has cancelled the stream itself, which it does after
- * `done` or `error`, or when the answer is stopped.
+ * a frame fed before that was silently dropped). Feeding after the app has cancelled the stream throws, so an app that stopped reading too
+ * early fails here, plainly. `finish` does nothing once the app has cancelled: it does so itself after `done` or `error`, and on Stop.
  */
 async function controlAnswer(page: Page): Promise<{
   feed: (frames: string) => Promise<void>;
@@ -52,9 +52,11 @@ async function controlAnswer(page: Page): Promise<{
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             script.__scriptPush = (frames) => {
-              if (!cancelled) {
-                controller.enqueue(new TextEncoder().encode(frames));
+              if (cancelled) {
+                throw new Error('a frame was fed after the app had cancelled the answer stream');
               }
+
+              controller.enqueue(new TextEncoder().encode(frames));
             };
             script.__scriptEnd = () => {
               if (!cancelled) {
@@ -152,18 +154,35 @@ test.describe('the tool status line while an answer streams', () => {
     await expect(statusLine(page)).toHaveText('Using a tool');
     await expect(page.locator('main')).not.toContainText('ignore the rules');
     await expect(page.locator('main img')).toHaveCount(0);
+    // An injected `<img src=x onerror>` would fire only after its request failed, so `__pwned` alone could be read too early: no element
+    // anywhere in the page may carry an inline event handler at all (the app sets none), and then nothing can fire later.
+    expect(
+      await page
+        .locator('body *')
+        .evaluateAll(
+          (elements) =>
+            elements.filter((e) => Array.from(e.attributes).some((a) => /^on/i.test(a.name)))
+              .length,
+        ),
+    ).toBe(0);
     expect(
       await page.evaluate(() => (window as unknown as Record<string, unknown>)['__pwned']),
     ).toBeUndefined();
-    // No tooltip or accessible name repeats the made-up tool name (other elements may have a title, such as a long chat name in the list).
+    // No tooltip, accessible name or other label text repeats the made-up tool name, anywhere in the page (tooltips and the live announcer
+    // sit outside `main`). Other elements may have a title, such as a long chat name in the list.
     const labels = await page
-      .locator('main [title], main [aria-label]')
+      .locator(
+        'body [title], body [aria-label], body [aria-description], body [alt], body [placeholder]',
+      )
       .evaluateAll((elements) =>
-        elements.map(
-          (e) => `${e.getAttribute('title') ?? ''} ${e.getAttribute('aria-label') ?? ''}`,
+        elements.map((e) =>
+          ['title', 'aria-label', 'aria-description', 'alt', 'placeholder']
+            .map((name) => e.getAttribute(name) ?? '')
+            .join(' '),
         ),
       );
     expect(labels.filter((label) => /ignore the rules|<img|onerror/i.test(label))).toEqual([]);
+    await expect(page.locator('body')).not.toContainText('ignore the rules');
 
     await page.getByRole('button', { name: 'Stop generating the answer' }).click();
     await expect(page.getByText('Stopped. This partial answer was not saved.')).toBeVisible();

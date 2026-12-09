@@ -7,7 +7,7 @@ Playwright drives a real browser against a running stack. There are seven specs:
 | `auth-and-access.spec.ts` | Sign-in, `returnUrl`, session restore from the refresh cookie, sign-out, the token kept out of storage, what a Viewer / Manager / Admin can reach, and that the **API** answers 403 to a Viewer | the API + the app (no Docker) |
 | `happy-path.spec.ts` | Upload with live status, delete, a streamed answer with sources, Stop, a blocked answer being discarded, a refused question coming back into the box, hostile model output rendered safely in a real browser | the API + the app; **full stack** for "becomes Ready"; a model key for the real answer |
 | `settings.spec.ts` | The Settings page (M5): what the assistant remembers and knows about the person; deleting a memory; a hostile memory text shown as text | the API + the app (memories are answered with `page.route`) |
-| `tools.spec.ts` | The tool status line while an answer streams and the tool calls in the Admin audit log (M6). **Written and type-checked, never executed**: Docker could not start after M5 | the API + the app |
+| `tools.spec.ts` | The tool status line while an answer streams and the tool calls in the Admin audit log (M6). First run on 2026-12-09 against the compose stack: 5 of 5 pass (4 had failed on test-helper bugs, fixed) | the API + the app |
 | `theme-and-tabs.spec.ts` | The palettes, the day and night toggle and reduced motion (ADR-016) | the app |
 | `admin-look.spec.ts` | The look of the Users page: cards, role pills, entrances, phone width (ADR-016) | the API + the app |
 | `screens-look.spec.ts` | Folders, a folder's documents, Permissions and Audit line up with each other and fit a phone (ADR-016) | the API + the app |

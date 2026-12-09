@@ -23,6 +23,29 @@ def load(path: str) -> dict:
     return yaml.safe_load(text)
 
 
+def env_file_paths(service: dict) -> list[str]:
+    """A service's env files with forward slashes: a string or a list in the raw file, a list of {"path": ...} in `config` output."""
+    value = service.get("env_file") or []
+    entries = value if isinstance(value, list) else [value]
+    return [str(e.get("path", "") if isinstance(e, dict) else e).replace("\\", "/") for e in entries]
+
+
+def env_keys(path) -> list[str]:
+    """The setting names in an env file (`NAME=value` lines; comments skipped)."""
+    return [line.split("=", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.lstrip().startswith("#")]
+
+
+def is_context_token_key(key: str) -> bool:
+    return key.startswith("Tools__") or key.upper().endswith("CONTEXT_TOKEN_KEY") or key.upper() == "TOOLS__CONTEXTTOKENKEY"
+
+
+def is_root_secret(key: str) -> bool:
+    """A setting that belongs to the root .env (the api, the broker, the database), never to ai-service/.env."""
+    upper = key.upper()
+    return (upper.startswith(("RABBITMQ", "MSSQL", "SEED_", "JWT", "CONNECTIONSTRINGS")) or is_context_token_key(key))
+
+
 def host_ip(port) -> str | None:
     if isinstance(port, dict):  # `docker compose config --format json`
         return port.get("host_ip")
@@ -55,6 +78,7 @@ def environment(service: dict) -> dict:
 
 def main(path: str) -> int:
     services = load(path)["services"]
+    repo = Path(__file__).resolve().parent.parent
 
     def networks(name: str) -> set[str]:
         return set(services[name].get("networks") or ["default"])
@@ -110,6 +134,14 @@ def main(path: str) -> int:
           not any(key.startswith(("GEMINI", "INTERNAL_API_KEY")) for key in worker_env))
     check("only the ai-service reads ai-service/.env", bool(services["ai-service"].get("env_file"))
           and not any(services[name].get("env_file") for name in services if name != "ai-service"))
+    # The path too: pointed at the root .env, the ai-service would receive the JWT, context-token, broker and database secrets,
+    # and every check below would still pass (CI reads `config --no-env-resolution`, so the file's keys are not in `environment`).
+    ai_env_files = env_file_paths(services["ai-service"])
+    check("the ai-service's env_file is ai-service/.env and nothing else",
+          bool(ai_env_files) and all(path.endswith("ai-service/.env") for path in ai_env_files))
+    ai_example = env_keys(repo / "ai-service" / ".env.example")
+    check("ai-service/.env.example names no broker, database, JWT, seed or context-token setting",
+          bool(ai_example) and not any(is_root_secret(key) for key in ai_example))
     check("the ai-service has the internal API key", bool(environment(services["ai-service"]).get("INTERNAL_API_KEY")))
     check("the worker gets time to finish its message before compose kills it",
           _seconds(services["ai-worker"].get("stop_grace_period")) >= 35)
@@ -200,7 +232,6 @@ def main(path: str) -> int:
 
     # M6 (tools): the API signs and validates the context tokens with its own key; the ai-service only forwards them and calls back through
     # the `ai` network; nothing else holds the key, the worker still has no secrets, and nginx never proxies the internal route.
-    repo = Path(__file__).resolve().parent.parent
     def source(value: str) -> str:
         """The variable a raw compose value reads (`${NAME:?...}` -> NAME); in `docker compose config` output the value itself."""
         return value[2:].split(":")[0].split("}")[0] if value.startswith("${") else value
@@ -209,9 +240,9 @@ def main(path: str) -> int:
     other_keys = {source(api_env.get(name, "")) for name in ("Jwt__SigningKey", "AiService__InternalApiKey")}
     check("the api has its own context-token key (Tools__ContextTokenKey), different from the JWT signing key and the internal API key",
           bool(tools_key) and source(tools_key) not in other_keys)
+    # Exact names, not a CONTEXT_TOKEN substring: that also matched the ai-service's BUDGET_USER_CONTEXT_TOKENS (a token budget).
     check("only the api receives the context-token key (not the ai-service, the worker or the frontend)",
-          not any("CONTEXT_TOKEN" in key.upper() or key.startswith("Tools__")
-                  for name in services if name != "api" for key in environment(services[name])))
+          not any(is_context_token_key(key) for name in services if name != "api" for key in environment(services[name])))
     check("the ai-service calls the tools back at the api (TOOLS_BASE_URL=http://api:8080) and can reach it",
           str(environment(services["ai-service"]).get("TOOLS_BASE_URL")) == "http://api:8080" and "api" in neighbours("ai-service"))
     check("the worker still gets no tool, key or token setting at all",
