@@ -4,7 +4,8 @@
 Usage:
     python3 scripts/check-compose.py <compose.json | docker-compose.yml>
 
-CI passes the output of `docker compose --profile local-llm config --format json`; locally you can pass the YAML
+CI passes the output of `docker compose --profile local-llm config --no-env-resolution --format json` (without the flag,
+Compose v5 merges env_file into `environment` and drops the env_file key the checks read); locally you can pass the YAML
 file directly (needs PyYAML, which the ai-service virtualenv has). Exits 1 and prints every violated invariant.
 """
 
