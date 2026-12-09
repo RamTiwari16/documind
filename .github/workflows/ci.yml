@@ -221,7 +221,9 @@ jobs:
           docker compose --profile local-llm config --quiet
       - name: Compose security invariants (networks, published ports, hardening, Qdrant auth)
         run: |
-          docker compose --profile local-llm config --format json > compose.json
+          # --no-env-resolution: newer Compose (v5) merges env_file into `environment` and drops the env_file key, which the
+          # "only the ai-service reads ai-service/.env" check needs (and would copy that file's values into compose.json).
+          docker compose --profile local-llm config --no-env-resolution --format json > compose.json
           python3 scripts/check-compose.py compose.json
       - name: Build every image
         run: docker compose build
