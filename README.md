@@ -306,7 +306,7 @@ Google's right to use free-tier prompts.
 - [x] M7 Evaluation and release: the evaluation (runner, 29-case dataset, metrics, thresholds from two real runs, nightly workflow), this README, `docs/architecture.md`,
   `docs/threat-model.md`, `docs/dependencies.md`, two small fixes from the first Docker run ([ADR-022](docs/adr/022-start-up-gate-and-data-protection-keys.md)) and two review rounds of the whole repository
 
-Not yet done (honest list):
+Not yet done:
 
 - [ ] Admin reset password, unlock, deactivate and revoke sessions (an SQL statement in ADR-002 unlocks a locked account; nothing helps after a stolen password)
 - [ ] Per-service RabbitMQ logins and a signed upload message (ADR-007)
