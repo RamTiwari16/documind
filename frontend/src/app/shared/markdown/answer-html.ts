@@ -59,6 +59,18 @@ export function sanitizeAnswerHtml(html: string): DocumentFragment {
     RETURN_DOM_FRAGMENT: true,
   });
 
+  return restrictedOrEmpty(fragment);
+}
+
+/**
+ * DOMPurify 3.5 returns null when it cannot parse the input (malformed XHTML; we parse as HTML, so it should not happen). Fail closed: an
+ * empty answer, never the unsanitised text. Exported for its test only.
+ */
+export function restrictedOrEmpty(fragment: DocumentFragment | null): DocumentFragment {
+  if (fragment === null) {
+    return document.createDocumentFragment();
+  }
+
   restrictLinks(fragment);
   return fragment;
 }
