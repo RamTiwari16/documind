@@ -43,6 +43,8 @@ jobs:
       # not need it.
       - name: Is the evaluation configured?
         id: configured
+        # Runs before the checkout, so not in the job's default `ai-service` folder (it does not exist yet; that failed every run).
+        working-directory: .
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_MODEL_MAIN: ${{ vars.LLM_MODEL_MAIN }}
