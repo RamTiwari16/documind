@@ -75,7 +75,7 @@ of CUDA libraries) is installed by the Docker image but not by `uv sync`, so uni
 | aiormq | 7.2.5 | Apache-2.0 | runtime |
 | charset-normalizer | 3.5.2 | MIT | dev |
 | cloudpickle | 3.1.2 | BSD | `embeddings` extra |
-| filelock | 4.2.10 | MIT | `embeddings` extra |
+| filelock | 4.4.1 | MIT | `embeddings` extra |
 | fsspec | 2026.9.0 | BSD-3-Clause | `embeddings` extra |
 | grpcio | 1.85.1 | Apache-2.0 | runtime |
 | h2 | 4.4.1 | MIT | runtime |
