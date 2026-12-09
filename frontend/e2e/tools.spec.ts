@@ -32,6 +32,10 @@ interface ScriptWindow {
 /**
  * Replaces `fetch` for the question POST only (everything else, the sign-in and the chat creation included, goes through untouched) with a
  * stream the test feeds with `feed` and closes with `finish`. The app's stream client reads it like a real answer.
+ *
+ * `feed` waits until the app has asked (the chat is created on the real API first, so the stream does not exist the moment Send is clicked;
+ * a frame fed before that was silently dropped). `finish` does nothing once the app has cancelled the stream itself, which it does after
+ * `done` or `error`, or when the answer is stopped.
  */
 async function controlAnswer(page: Page): Promise<{
   feed: (frames: string) => Promise<void>;
@@ -44,10 +48,22 @@ async function controlAnswer(page: Page): Promise<{
       const url = input instanceof Request ? input.url : String(input);
       const path = new URL(url, window.location.href).pathname;
       if (init?.method === 'POST' && /^\/api\/chats\/[^/]+\/messages$/.test(path)) {
+        let cancelled = false;
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
-            script.__scriptPush = (frames) => controller.enqueue(new TextEncoder().encode(frames));
-            script.__scriptEnd = () => controller.close();
+            script.__scriptPush = (frames) => {
+              if (!cancelled) {
+                controller.enqueue(new TextEncoder().encode(frames));
+              }
+            };
+            script.__scriptEnd = () => {
+              if (!cancelled) {
+                controller.close();
+              }
+            };
+          },
+          cancel() {
+            cancelled = true;
           },
         });
         return Promise.resolve(
@@ -62,10 +78,18 @@ async function controlAnswer(page: Page): Promise<{
     };
   });
 
+  const asked = () =>
+    page.waitForFunction(() => typeof (window as ScriptWindow).__scriptPush === 'function');
+
   return {
-    feed: (frames) =>
-      page.evaluate((text) => (window as ScriptWindow).__scriptPush?.(text), frames),
-    finish: () => page.evaluate(() => (window as ScriptWindow).__scriptEnd?.()),
+    feed: async (frames) => {
+      await asked();
+      await page.evaluate((text) => (window as ScriptWindow).__scriptPush!(text), frames);
+    },
+    finish: async () => {
+      await asked();
+      await page.evaluate(() => (window as ScriptWindow).__scriptEnd!());
+    },
   };
 }
 
@@ -131,7 +155,15 @@ test.describe('the tool status line while an answer streams', () => {
     expect(
       await page.evaluate(() => (window as unknown as Record<string, unknown>)['__pwned']),
     ).toBeUndefined();
-    expect(await page.locator('main [title], main [aria-label*="ignore"]').count()).toBe(0);
+    // No tooltip or accessible name repeats the made-up tool name (other elements may have a title, such as a long chat name in the list).
+    const labels = await page
+      .locator('main [title], main [aria-label]')
+      .evaluateAll((elements) =>
+        elements.map(
+          (e) => `${e.getAttribute('title') ?? ''} ${e.getAttribute('aria-label') ?? ''}`,
+        ),
+      );
+    expect(labels.filter((label) => /ignore the rules|<img|onerror/i.test(label))).toEqual([]);
 
     await page.getByRole('button', { name: 'Stop generating the answer' }).click();
     await expect(page.getByText('Stopped. This partial answer was not saved.')).toBeVisible();
